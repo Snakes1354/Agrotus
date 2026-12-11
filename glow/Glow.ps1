@@ -262,9 +262,22 @@ function Get-StartupTweaks {
             -Description "Starts with Windows: $command" `
             -Settings @(New-Setting $approved $name 1 1 -Type BinaryBit -Index 0 -Mask 1 -Invert -Template $template)
     }
+    $folderApproved = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder'
+    foreach ($file in @(Get-StartupFolderItems | Sort-Object)) {
+        $list += New-Tweak -Id "startup-folder:$file" -NoRestart -Group Startup -Title ([IO.Path]::GetFileNameWithoutExtension($file)) `
+            -Description "In your Startup folder: $file" `
+            -Settings @(New-Setting $folderApproved $file 1 1 -Type BinaryBit -Index 0 -Mask 1 -Invert -Template $template)
+    }
     $script:StartupTweaks = $list
     $script:StartupLoaded = $true
     $list
+}
+
+# Shortcuts and files in your own Startup folder (shell:startup).
+function Get-StartupFolderItems {
+    $folder = [Environment]::GetFolderPath('Startup')
+    if (-not $folder -or -not (Test-Path -LiteralPath $folder)) { return }
+    Get-ChildItem -LiteralPath $folder -File | Where-Object { $_.Name -ne 'desktop.ini' } | ForEach-Object Name
 }
 
 # The built-in options, built once.
@@ -469,6 +482,11 @@ function Get-StaticTweaks {
             -Title 'No snap layouts pop-up on the maximize button' `
             -Description 'Hovering over a window''s maximize button no longer opens the layouts box. Snapping with the mouse or Windows+arrow keys still works, and Windows+Z still shows the layouts.' `
             -Settings @(New-Setting $adv 'EnableSnapAssistFlyout' 0 1)
+
+        New-Tweak -Id 'no-explorer-ads' -Group Declutter -Recommended `
+            -Title 'No ads in File Explorer' `
+            -Description 'Stops the banners at the top of File Explorer that push OneDrive and Microsoft 365.' `
+            -Settings @(New-Setting $adv 'ShowSyncProviderNotifications' 0 1)
 
         New-Tweak -Id 'desktop-this-pc' -Group Declutter `
             -Title 'This PC on the desktop' `
@@ -1049,6 +1067,9 @@ function Get-Looks {
     foreach ($k in 'dark-mode', 'transparency', 'accent-titlebars', 'accent-taskbar', 'no-suggestions') { $midnight[$k] = $true }
     $wallpaper = $tidyTaskbar.Clone()
     foreach ($k in 'hide-desktop-icons', 'taskbar-autohide', 'hide-spotlight-icon', 'dark-mode', 'transparency') { $wallpaper[$k] = $true }
+    $sunrise = $tidyTaskbar.Clone()
+    foreach ($k in 'transparency', 'accent-titlebars', 'no-suggestions') { $sunrise[$k] = $true }
+    foreach ($k in 'dark-mode', 'accent-taskbar') { $sunrise[$k] = $false }
     $script:LooksCache = @(
         [pscustomobject]@{
             Id = 'clean'; Name = 'Clean & light'; Accent = $null; Switches = $clean
@@ -1061,6 +1082,10 @@ function Get-Looks {
         [pscustomobject]@{
             Id = 'wallpaper'; Name = 'Wallpaper first'; Accent = $null; Switches = $wallpaper
             Description = 'Made for Wallpaper Engine: no desktop icons, a taskbar that hides itself, dark see-through menus.'
+        }
+        [pscustomobject]@{
+            Id = 'sunrise'; Name = 'Sunrise'; Accent = '#F7630C'; Switches = $sunrise
+            Description = 'Light mode with see-through glass and warm orange title bars, on a tidy taskbar.'
         }
         [pscustomobject]@{
             Id = 'max-fps'; Name = 'Max FPS'; Accent = $null
@@ -1176,6 +1201,7 @@ function Get-CheckupFacts {
         GameMode = $true; Recording = $false; HighPerformance = $false; StartupApps = 0
         RefreshNow = 0; RefreshBest = 0; DiskFreeGB = $null; DiskSizeGB = $null
         BusyApps = @(); RestartPending = $false
+        MemoryRated = 0; MemoryRunning = 0
     }
     try {
         $batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop)
@@ -1215,6 +1241,16 @@ function Get-CheckupFacts {
     catch { }
     try { $facts.BusyApps = @(Get-BusyApps) } catch { }
     $facts.RestartPending = Test-RestartPending
+    try {
+        $sticks = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
+        $rated = @($sticks | ForEach-Object { [int]$_.Speed } | Where-Object { $_ -gt 0 })
+        $running = @($sticks | ForEach-Object { [int]$_.ConfiguredClockSpeed } | Where-Object { $_ -gt 0 })
+        if ($rated -and $running) {
+            $facts.MemoryRated = ($rated | Measure-Object -Minimum).Minimum
+            $facts.MemoryRunning = ($running | Measure-Object -Minimum).Minimum
+        }
+    }
+    catch { }
     $facts.GameMode = Get-TweakState (Get-Tweak 'game-mode')
     $facts.Recording = -not (Get-TweakState (Get-Tweak 'no-game-recording'))
     $facts.HighPerformance = Get-TweakState (Get-Tweak 'power-plan')
@@ -1286,6 +1322,9 @@ function Get-CheckupFindings {
     $real = @(Get-RealGpus $Facts.Gpus)
     if ($real.Count -ge 2) {
         $found += New-Finding 'tip' ("This PC has two graphics cards ({0}). If a game runs slowly, make it use the faster one under 'Graphics card for a game' below." -f (($real | ForEach-Object Name) -join ' and '))
+    }
+    if ($Facts.MemoryRunning -gt 0 -and $Facts.MemoryRunning -lt $Facts.MemoryRated * 0.95) {
+        $found += New-Finding 'tip' "Your memory runs at $($Facts.MemoryRunning) MT/s but is rated for $($Facts.MemoryRated). On a desktop PC, turning on XMP (Intel) or EXPO (AMD) in the BIOS lets it run at full speed, which helps in CPU-heavy games."
     }
     if ($Facts.RestartPending) {
         $found += New-Finding 'tip' 'Windows has updates waiting for a restart. Restart before a long gaming session, so updates don''t finish in the background while you play.'
@@ -2756,7 +2795,7 @@ function Get-InfoCards {
             Group = 'Startup'; Title = 'Apps that start with Windows'
             Lines = @(
                 'These apps open by themselves when you sign in, and many keep running in the background. Switch off the ones you would rather open yourself; nothing is uninstalled.'
-                'This lists apps set up for your account. Apps set up for everyone on the PC are in Task Manager > Startup apps.'
+                'This lists apps set up for your account, including your Startup folder. Apps set up for everyone on the PC are in Task Manager > Startup apps.'
                 if (-not @(Get-StartupTweaks).Count) { 'No apps start with Windows for your account right now.' }
             )
         }

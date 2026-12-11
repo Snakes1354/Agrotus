@@ -23,6 +23,7 @@ One click sets several options at once. You still review them and click **Apply*
 - **Clean & light:** everything from Recommended, in light mode.
 - **Midnight:** dark mode, see-through glass and a purple accent on title bars, Start and the taskbar.
 - **Wallpaper first:** made for Wallpaper Engine: no desktop icons, an auto-hiding taskbar, dark see-through menus.
+- **Sunrise:** light mode, see-through glass and warm orange title bars, on a tidy taskbar.
 - **Max FPS:** the gaming options below that help frame rate, without changing how Windows looks.
 - **Classic:** icons on the left, labelled taskbar buttons, the full right-click menu and blue title bars.
 
@@ -62,6 +63,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No tips on the lock screen
 - No doodles, trending searches or highlights in the search box
 - Hide the Spotlight "Learn about this picture" desktop icon *(11)*
+- No OneDrive and Microsoft 365 ads at the top of File Explorer
 - Hide recent files and frequent folders in File Explorer
 - Compact File Explorer, with tighter spacing *(11)*
 - Show hidden files, such as AppData where many games keep saves
@@ -85,7 +87,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No mouse acceleration (steadier aim, not more FPS; after you sign out and back in)
 
 The Gaming tab also has:
-- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), a nearly full Windows drive, apps using a lot of the processor right now, Windows updates waiting for a restart, (it watches for a second, adding up apps like browsers that run as many processes). **Copy results** puts what it found on the clipboard, to paste wherever you ask for help. Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
+- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), a nearly full Windows drive, apps using a lot of the processor right now, Windows updates waiting for a restart, memory running below its rated speed (XMP or EXPO turned off in the BIOS; Windows can't always see the rated speed, so no tip doesn't prove it's on), (it watches for a second, adding up apps like browsers that run as many processes). **Copy results** puts what it found on the clipboard, to paste wherever you ask for help. Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
 - **Graphics card for a game:** on PCs with two graphics cards, like most gaming laptops, choose a game's .exe to always run it on the fast one (the same setting as Settings > System > Display > Graphics). The check-up mentions it when it sees two cards. Undo all takes these away again.
 - **Game session:** switches on the Max FPS options while you play, then puts back exactly what was there before, power plan included. **Add Start menu shortcuts** adds "Glow - Start gaming" and "Glow - Stop gaming", so you can do it without opening Glow.
 
@@ -95,7 +97,7 @@ None of the gaming options change any looks, and none of them restart the taskba
 
 **Startup**
 
-The Startup tab lists the apps that open by themselves when you sign in to your account (Steam, Discord, Spotify and the like). Switch one off and it stops opening by itself; it isn't uninstalled, and you can still open it whenever you like. This is the same switch as Task Manager's Startup apps page, so the two always agree. Apps set up for everyone on the PC only show in Task Manager. Fewer apps running in the background helps games too, so the FPS check-up tells you when six or more start with Windows.
+The Startup tab lists the apps that open by themselves when you sign in to your account (Steam, Discord, Spotify and the like), including anything in your Startup folder. Switch one off and it stops opening by itself; it isn't uninstalled, and you can still open it whenever you like. This is the same switch as Task Manager's Startup apps page, so the two always agree. Apps set up for everyone on the PC only show in Task Manager. Fewer apps running in the background helps games too, so the FPS check-up tells you when six or more start with Windows.
 
 **Open startup apps sooner** skips the roughly ten-second wait Windows adds after you sign in before it opens them.
 
@@ -152,7 +154,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Toggle dark-mode` switches an option to the opposite of how it is now.
 - `-On` and `-Off` switch single options by the ids `-List` shows. Startup apps have ids like `startup:Steam`.
 - `-Schedule 19:00-07:00` turns on the dark mode schedule (dark from, light from); `-Schedule off` turns it off.
-- `-Look` applies a look: `clean`, `midnight`, `wallpaper` or `classic`.
+- `-Look` applies a look: `clean`, `midnight`, `wallpaper`, `sunrise`, `max-fps` or `classic`.
 - `-Accent` sets the accent color. It can be combined with `-Recommended` or `-Load`, and wins over the color in a setup file or look.
 - Add `-NoRestart` to skip restarting the taskbar.
 

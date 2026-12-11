@@ -24,8 +24,11 @@ function Reset-Fake {
     $script:FakeReg = @{}
     $script:FailPath = $null
     $script:DataDir = Join-Path ([IO.Path]::GetTempPath()) ("glow-test-" + [guid]::NewGuid())
+    $script:FakeStartupFolder = @()
     Reset-StartupApps
 }
+$script:FakeStartupFolder = @()
+function Get-StartupFolderItems { $script:FakeStartupFolder }
 
 function Get-RegValueNames {
     param([string]$Path)
@@ -813,7 +816,7 @@ function Facts([hashtable]$Change) {
     $f = [ordered]@{
         OnBattery = $false; WallpaperEngine = $false; FreeMemoryGB = 8.0; TotalMemoryGB = 16.0
         GameMode = $true; Recording = $false; HighPerformance = $true; StartupApps = 2
-        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0; BusyApps = @(); RestartPending = $false
+        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0; BusyApps = @(); RestartPending = $false; MemoryRated = 3200; MemoryRunning = 3200
         Gpus = @([pscustomobject]@{ Name = 'NVIDIA GeForce RTX 4070'; DriverDate = (Get-Date '2026-11-20') })
     }
     foreach ($k in $Change.Keys) { $f[$k] = $Change[$k] }
@@ -1171,6 +1174,32 @@ Test 'check-up: two graphics cards get a tip, and results copy as text' {
 Test 'no most used apps in Start' {
     Invoke-Changes -Desired @{ 'start-no-most-used' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
     Assert ((Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_TrackProgs').Value -eq 0) 'not set'
+}
+
+Test 'startup: apps in the Startup folder get switches too' {
+    $script:FakeStartupFolder = @('Spotify.lnk', 'My script.bat')
+    Reset-StartupApps
+    $t = Tweak 'startup-folder:Spotify.lnk'
+    Assert ($t -and $t.Title -eq 'Spotify' -and $t.Group -eq 'Startup') 'Spotify missing'
+    Assert (Get-TweakState $t) 'starts with Windows by default'
+    Invoke-Changes -Desired @{ 'startup-folder:Spotify.lnk' = $false } -IsWin11 $true -IsAdmin $false | Out-Null
+    $v = [byte[]](Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder' 'Spotify.lnk').Value
+    Assert ($v[0] -eq 3) "off should be 03..., got $($v -join ',')"
+    Assert (-not (Get-CurrentSwitches).Contains('startup-folder:Spotify.lnk')) 'setup files leave them out'
+    Invoke-GlowCommand -Undo -NoRestart 6>$null | Out-Null
+    Assert (Get-TweakState (Tweak 'startup-folder:Spotify.lnk')) 'Undo all should turn it back on'
+}
+
+Test 'check-up: memory running below its rated speed gets a tip' {
+    $f = @(Get-CheckupFindings (Facts @{ MemoryRated = 3600; MemoryRunning = 2133 }) $script:Today)
+    Assert (@($f | Where-Object Text -like '*runs at 2133 MT/s but is rated for 3600*XMP*').Count -eq 1) "no memory tip: $($f.Text -join ' | ')"
+    $f = @(Get-CheckupFindings (Facts @{ MemoryRated = 0; MemoryRunning = 0 }) $script:Today)
+    Assert (@($f | Where-Object Text -like '*MT/s*').Count -eq 0) 'unknown memory speed says nothing'
+}
+
+Test 'no ads in File Explorer is recommended, and the Sunrise look exists' {
+    Assert ((Get-RecommendedSwitches).ContainsKey('no-explorer-ads')) 'should be recommended'
+    Assert ((Find-Look 'sunrise').Accent -eq '#F7630C') 'Sunrise look missing'
 }
 
 Write-Host ""

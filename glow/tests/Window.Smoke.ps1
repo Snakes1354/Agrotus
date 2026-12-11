@@ -141,6 +141,8 @@ foreach ($tab in $tabs.Keys) {
 Step 'every startup app has a switch' {
     $apps = @($script:Rows | Where-Object { $_.Tweak.Id -like 'startup:*' })
     if ($apps.Count -ne 2) { throw "expected 2 startup rows, got $($apps.Count)" }
+    $folder = @($script:Rows | Where-Object { $_.Tweak.Id -like 'startup-folder:*' })
+    Note "Startup folder on this machine: $($folder.Count) item(s)"
 }
 
 Step 'pick each look' {
