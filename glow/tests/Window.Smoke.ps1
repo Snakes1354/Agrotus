@@ -121,6 +121,11 @@ function Step([string]$Name, [scriptblock]$Body) {
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $timer = [Diagnostics.Stopwatch]::StartNew()
 
+# Updates replace a throwaway copy, never this checkout.
+New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+$script:GlowPath = Join-Path $script:DataDir 'Glow.ps1'
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\Glow.ps1') -Destination $script:GlowPath
+
 Step 'build the window' {
     Initialize-GlowWindow
     Note ("Window built in {0:N0} ms with {1} options" -f $timer.ElapsedMilliseconds, @($script:Rows).Count)
@@ -321,6 +326,16 @@ Step 'copy check-up results' {
     if ((Get-Status) -notlike 'Copied*') { Note "Clipboard not available here: $(Get-Status)"; return }
     $text = [Windows.Clipboard]::GetText()
     if ($text -notlike 'Glow FPS check-up*') { throw "clipboard has: $text" }
+}
+
+Step 'update check reaches GitHub and checks the download' {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($script:UpdateTask -and $clock.Elapsed.TotalSeconds -lt 30) { Wait-Ui; Start-Sleep -Milliseconds 200; Complete-UpdateCheck }
+    $p = Get-UpdatePrefs
+    if ($p.result -notin 'current', 'updated') { throw "update check: $($p.result) $($p.message)" }
+    Note "Update check: $($p.result) ($($script:UpdateText.Text))"
+    $script:Window.FindName('NavHistory').IsChecked = $true
+    Save-Picture '13-updates'
 }
 
 Step 'close the window' { $script:Window.Close() }

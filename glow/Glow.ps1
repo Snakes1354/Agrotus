@@ -61,6 +61,9 @@
     Put options back the way they were before Glow changed them, by id,
     e.g. -Reset taskbar-left. Undo all does this for everything.
 
+.PARAMETER Update
+    Check GitHub for a newer Glow and install it.
+
 .PARAMETER Keep
     'on' re-applies your current setup each time you sign in, in case a
     Windows update reset something; 'off' stops that; 'now' re-applies it
@@ -96,6 +99,7 @@ param(
     [string]$GameSession,
     [switch]$Checkup,
     [string]$Keep,
+    [switch]$Update,
     [string]$FastGpu,
     [string]$NormalGpu,
     [switch]$Undo,
@@ -107,6 +111,8 @@ Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
 
 $script:DataDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Glow'
+# This file. Updates replace it, and Windows tasks and shortcuts run it.
+$script:GlowPath = $PSCommandPath
 
 # Caches and window state. Set here so strict mode never sees them unset.
 $script:TweakCache = $null
@@ -124,6 +130,12 @@ $script:HistoryHeaderCount = 0
 $script:SessionButton = $null
 $script:KeepButton = $null
 $script:PageTitle = $null
+$script:UpdateTask = $null
+$script:UpdateTimer = $null
+$script:UpdateReady = $false
+$script:UpdateText = $null
+$script:UpdateToggle = $null
+$script:UpdateRestart = $null
 $script:NavButtons = $null
 $script:PageDescription = $null
 $script:GpuList = $null
@@ -1051,7 +1063,7 @@ function Get-Schedule {
 # PC was off.
 function Register-GlowTask {
     param([string]$Dark, [string]$Light)
-    $arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" -ApplySchedule"
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script:GlowPath`" -ApplySchedule"
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
     $triggers = @(
         New-ScheduledTaskTrigger -Daily -At ([datetime]::ParseExact($Dark, 'HH:mm', $null))
@@ -1115,8 +1127,8 @@ function New-GlowShortcut {
     $shell = New-Object -ComObject WScript.Shell
     $lnk = $shell.CreateShortcut($path)
     $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $lnk.Arguments = ("-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$PSCommandPath`" $Arguments").Trim()
-    $lnk.WorkingDirectory = Split-Path -Parent $PSCommandPath
+    $lnk.Arguments = ("-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$script:GlowPath`" $Arguments").Trim()
+    $lnk.WorkingDirectory = Split-Path -Parent $script:GlowPath
     $lnk.WindowStyle = 7
     $lnk.Description = $Description
     if ($Hotkey) { $lnk.Hotkey = $Hotkey }
@@ -1570,6 +1582,78 @@ function Get-RealGpus($Gpus) {
 }
 
 # ---------------------------------------------------------------------------
+# Updates: Glow fetches the latest Glow.ps1 from GitHub, checks it, keeps
+# the old one as Glow.ps1.bak and puts the new one in its place. Your
+# settings, backup and history live elsewhere and are not touched.
+# ---------------------------------------------------------------------------
+
+$script:UpdateUrl = 'https://raw.githubusercontent.com/Snakes1354/Agrotus/main/glow/Glow.ps1'
+function Get-UpdatePath { Join-Path $script:DataDir 'updates.json' }
+
+function Get-UpdatePrefs {
+    $p = [ordered]@{ auto = $true; lastCheck = ''; result = ''; message = '' }
+    try {
+        if (Test-Path -LiteralPath (Get-UpdatePath)) {
+            $saved = Get-Content -LiteralPath (Get-UpdatePath) -Raw | ConvertFrom-Json
+            foreach ($k in @($p.Keys)) { if ($saved.PSObject.Properties.Name -contains $k) { $p[$k] = $saved.$k } }
+        }
+    }
+    catch { }
+    $p
+}
+function Save-UpdatePrefs($Prefs) {
+    if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+    ConvertTo-Json -InputObject $Prefs | Set-Content -LiteralPath (Get-UpdatePath) -Encoding UTF8
+}
+function Save-UpdateCheck([string]$Result, [string]$Message = '') {
+    $p = Get-UpdatePrefs
+    $p.lastCheck = (Get-Date).ToString('yyyy-MM-dd HH:mm')
+    $p.result = $Result
+    $p.message = $Message
+    Save-UpdatePrefs $p
+}
+function Set-AutoUpdate([bool]$On) {
+    $p = Get-UpdatePrefs
+    $p.auto = $On
+    Save-UpdatePrefs $p
+}
+
+function New-UpdateClient {
+    # Windows PowerShell 5.1 may not offer TLS 1.2 on its own; GitHub needs it.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $client = [Net.WebClient]::new()
+    $client.Headers['User-Agent'] = 'Glow'
+    $client.Encoding = [Text.Encoding]::UTF8
+    $client
+}
+function Get-RemoteGlow { (New-UpdateClient).DownloadString($script:UpdateUrl) }
+function Start-RemoteGlowDownload { (New-UpdateClient).DownloadStringTaskAsync($script:UpdateUrl) }
+
+# Installs $Text as the new Glow.ps1 if it is a whole, working Glow and
+# differs from this one. Returns 'current' or 'updated'; throws otherwise.
+function Install-GlowUpdate {
+    param([string]$Text, [string]$ScriptPath = $script:GlowPath)
+    if (-not $ScriptPath) { throw "Can't tell where Glow is." }
+    $new = ($Text.TrimStart([char]0xFEFF) -replace "`r`n", "`n")
+    if ($new.Length -lt 50000 -or $new -notmatch 'function Get-WindowXaml' -or $new -notmatch 'function Invoke-GlowCommand') {
+        throw "The download isn't a whole copy of Glow."
+    }
+    if ($new -match '[^\x00-\x7F]') { throw "The download has characters Glow can't use." }
+    $errors = $null
+    [void][Management.Automation.Language.Parser]::ParseInput($new, [ref]$null, [ref]$errors)
+    if (@($errors).Count) { throw "The download doesn't run: $(@($errors)[0].Message)" }
+    $old = ([IO.File]::ReadAllText($ScriptPath) -replace "`r`n", "`n")
+    if ($old -eq $new) { return 'current' }
+    $crlf = $new -replace "`n", "`r`n"
+    $temp = "$ScriptPath.new"
+    [IO.File]::WriteAllText($temp, $crlf, [Text.Encoding]::ASCII)
+    Copy-Item -LiteralPath $ScriptPath -Destination "$ScriptPath.bak" -Force
+    Move-Item -LiteralPath $temp -Destination $ScriptPath -Force
+    Add-HistoryEntry -Source 'Update' -Items @('Glow was updated to the latest version')
+    'updated'
+}
+
+# ---------------------------------------------------------------------------
 # Keep my settings: big Windows updates sometimes put settings back to
 # Windows' own. With this on, Glow re-applies your setup when you sign in.
 # ---------------------------------------------------------------------------
@@ -1579,7 +1663,7 @@ function Get-KeepPath { Join-Path $script:DataDir 'keep.glow.json' }
 function Test-KeepSettings { Test-Path -LiteralPath (Get-KeepPath) }
 
 function Register-KeepTask {
-    $arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" -Keep now"
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script:GlowPath`" -Keep now"
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
     $trigger.Delay = 'PT1M'
@@ -1672,7 +1756,7 @@ function Invoke-GlowCommand {
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
         [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle, [string[]]$Reset,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
-        [string]$Keep, [string]$FastGpu, [string]$NormalGpu, [switch]$Undo, [switch]$NoRestart
+        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [switch]$Undo, [switch]$NoRestart
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -1743,6 +1827,20 @@ function Invoke-GlowCommand {
         Update-KeepFile
         if ($failed) { return 1 }
         return 0
+    }
+
+    if ($Update) {
+        try {
+            $result = Install-GlowUpdate (Get-RemoteGlow)
+            Save-UpdateCheck $result
+            Write-Host $(if ($result -eq 'updated') { 'Glow was updated. The new version runs the next time you open it.' } else { 'Glow is up to date.' })
+            return 0
+        }
+        catch {
+            Save-UpdateCheck 'failed' $_.Exception.Message
+            Write-Warning "Couldn't update: $($_.Exception.Message)"
+            return 1
+        }
     }
 
     if ($FastGpu -or $NormalGpu) {
@@ -2272,6 +2370,8 @@ function Get-WindowXaml {
         </Grid>
 
         <StackPanel DockPanel.Dock="Bottom">
+          <Button x:Name="UpdateButton" Style="{StaticResource PrimaryButton}" Content="Restart to update"
+                  Margin="0,0,0,12" Visibility="Collapsed" ToolTip="A new version of Glow is installed"/>
           <Border Height="1" Background="#1C1C27" Margin="4,0,4,10"/>
           <Button x:Name="ShortcutButton" Style="{StaticResource SideButton}" Tag="&#xE718;" Content="Add to Start" ToolTip="Put Glow in your Start menu"/>
           <Button x:Name="LoadButton" Style="{StaticResource SideButton}" Tag="&#xE8E5;" Content="Load setup" ToolTip="Ctrl+O"/>
@@ -3154,6 +3254,88 @@ function Invoke-ChooseGpuGame {
     catch { Set-Status "Couldn't set it: $($_.Exception.Message)" }
 }
 
+function New-UpdateCard {
+    param($Window)
+    $shell = New-CardShell 'Updates' 'Glow checks GitHub for a newer version when you open it and installs it by itself. The old version is kept next to it as Glow.ps1.bak.'
+    $script:UpdateText = [Windows.Controls.TextBlock]::new()
+    $script:UpdateText.FontSize = 12
+    $script:UpdateText.TextWrapping = 'Wrap'
+    $script:UpdateText.Margin = '0,0,0,8'
+    [void]$shell.Panel.Children.Add($script:UpdateText)
+    $buttons = [Windows.Controls.StackPanel]::new()
+    $buttons.Orientation = 'Horizontal'
+    $check = New-SmallButton $Window 'Check now'
+    $check.Add_Click({ Start-UpdateCheck -Force })
+    $script:UpdateToggle = New-SmallButton $Window 'Turn off automatic updates'
+    $script:UpdateToggle.Add_Click({
+            Set-AutoUpdate (-not (Get-UpdatePrefs).auto)
+            Update-UpdateCard
+        })
+    [void]$buttons.Children.Add($check)
+    [void]$buttons.Children.Add($script:UpdateToggle)
+    [void]$shell.Panel.Children.Add($buttons)
+    $shell.Card
+}
+function Update-UpdateCard {
+    if (-not $script:UpdateText) { return }
+    $p = Get-UpdatePrefs
+    $script:UpdateToggle.Content = if ($p.auto) { 'Turn off automatic updates' } else { 'Turn on automatic updates' }
+    $line = if ($script:UpdateTask) { 'Checking for a new version...' }
+    elseif ($script:UpdateReady) { 'A new version is installed. Restart Glow to use it.' }
+    elseif ($p.result -eq 'current') { "Up to date (checked $($p.lastCheck))." }
+    elseif ($p.result -eq 'updated') { "Updated $($p.lastCheck)." }
+    elseif ($p.result -eq 'failed') { "Couldn't check $($p.lastCheck): $($p.message)" }
+    else { 'Not checked yet.' }
+    if (-not $p.auto) { $line = "Automatic updates are off. $line" }
+    $script:UpdateText.Text = $line
+    $script:UpdateText.Foreground = ConvertTo-Brush $(if ($script:UpdateReady) { '#5AC98A' } elseif ($p.result -eq 'failed') { '#F2A65A' } else { '#9A9AB0' })
+    if ($script:UpdateRestart) { $script:UpdateRestart.Visibility = if ($script:UpdateReady) { 'Visible' } else { 'Collapsed' } }
+}
+
+# Downloads in the background; a timer picks up the result, so the window
+# never waits for the network.
+function Start-UpdateCheck([switch]$Force) {
+    if ($script:UpdateTask) { return }
+    $p = Get-UpdatePrefs
+    if (-not $Force) {
+        if (-not $p.auto) { return }
+        # Not more than once an hour.
+        $last = [datetime]::MinValue
+        if ($p.lastCheck -and [datetime]::TryParse($p.lastCheck, [ref]$last) -and ((Get-Date) - $last).TotalMinutes -lt 60 -and $p.result -ne 'failed') { return }
+    }
+    try { $script:UpdateTask = Start-RemoteGlowDownload }
+    catch { Save-UpdateCheck 'failed' $_.Exception.Message; Update-UpdateCard; return }
+    Update-UpdateCard
+    $script:UpdateTimer = [Windows.Threading.DispatcherTimer]::new()
+    $script:UpdateTimer.Interval = [TimeSpan]::FromMilliseconds(400)
+    $script:UpdateTimer.Add_Tick({ Complete-UpdateCheck })
+    $script:UpdateTimer.Start()
+}
+function Complete-UpdateCheck {
+    $task = $script:UpdateTask
+    if (-not $task -or -not $task.IsCompleted) { return }
+    $script:UpdateTimer.Stop()
+    $script:UpdateTask = $null
+    try {
+        if ($task.IsFaulted) { throw $task.Exception.GetBaseException() }
+        $result = Install-GlowUpdate $task.Result
+        Save-UpdateCheck $result
+        if ($result -eq 'updated') {
+            $script:UpdateReady = $true
+            Set-Status 'A new version of Glow is installed. Click Restart to update in the sidebar to use it.'
+        }
+    }
+    catch { Save-UpdateCheck 'failed' $_.Exception.Message }
+    Update-UpdateCard
+}
+function Restart-Glow {
+    try {
+        Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$script:GlowPath`"")
+        $script:Window.Close()
+    }
+    catch { Set-Status "Couldn't restart Glow: $($_.Exception.Message)" }
+}
+
 function New-DarkKeyCard {
     param($Window)
     $shell = New-CardShell 'Switch dark mode with a key' "Adds 'Glow - Dark mode on or off' to your Start menu, with the keyboard shortcut Ctrl+Alt+D. Press it anywhere to switch between dark and light mode. If the dark mode schedule is on, it switches again at the next scheduled time."
@@ -3380,7 +3562,7 @@ $script:PageText = @{
     Handy     = @('Handy', 'Small things that save time every day.')
     Gaming    = @('Gaming', 'Find what slows your games down, and get more FPS.')
     Startup   = @('Startup', 'Choose which apps open by themselves when you sign in.')
-    History   = @('History', 'What Glow changed and when.')
+    History   = @('History', 'Updates, settings Glow keeps for you, and what Glow changed and when.')
 }
 
 # The title and line at the top of the page.
@@ -3553,7 +3735,7 @@ function Invoke-AddToStart {
 }
 
 function Restart-AsAdmin {
-    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$script:GlowPath`"")
     try {
         Start-Process powershell.exe -Verb RunAs -ArgumentList $argList
         $script:Window.Close()
@@ -3667,6 +3849,9 @@ function Initialize-GlowWindow {
         $script:InfoCards += $card
     }
 
+    $update = New-UpdateCard -Window $script:Window
+    [void]$list.Children.Add($update)
+    Add-ExtraCard $update 'History' 'Updates update new version github check automatic'
     $keep = New-KeepCard -Window $script:Window
     [void]$list.Children.Add($keep)
     Add-ExtraCard $keep 'History' 'Keep my settings windows update reset sign in put back'
@@ -3728,6 +3913,10 @@ function Initialize-GlowWindow {
     Show-Group 'Looks'
     Restore-UiPrefs
     Set-Status ''
+    $script:UpdateRestart = $script:Window.FindName('UpdateButton')
+    $script:UpdateRestart.Add_Click({ Restart-Glow })
+    Update-UpdateCard
+    try { Start-UpdateCheck } catch { }
 }
 
 # ---------------------------------------------------------------------------
@@ -3742,15 +3931,15 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
-    $GameSession -or $Checkup -or $Keep -or $FastGpu -or $NormalGpu -or $Undo) {
+    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Undo) {
     exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
-            -Checkup:$Checkup -Keep $Keep -FastGpu $FastGpu -NormalGpu $NormalGpu -Undo:$Undo -NoRestart:$NoRestart)
+            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Undo:$Undo -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
-    Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
+    Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$script:GlowPath`"")
     return
 }
 

@@ -137,6 +137,14 @@ Windows settings can't add much speed to a game that's already limited by your g
 - Glow remembers its size, position and the section you had open.
 - Keyboard shortcuts: **Ctrl+1** to **Ctrl+9** open the sections, **Ctrl+Enter** apply, **Ctrl+S** save setup, **Ctrl+O** load setup, **Ctrl+F** search, **Esc** clears the search.
 
+## Updates
+
+Glow updates itself. When you open it, it checks GitHub in the background for a newer version (at most once an hour). If there is one, it makes sure the download is complete and runs, keeps the old version next to it as `Glow.ps1.bak`, and puts the new one in its place. Click **Restart to update** in the sidebar to use it straight away, or it's simply there the next time you open Glow. Your settings, backup and history aren't touched.
+
+The **Updates** card on the History page shows when Glow last checked, has **Check now**, and can turn automatic updates off. From the command line: `-Update`.
+
+Updates come from `glow/Glow.ps1` on the `main` branch of this repository, so anything pushed there reaches your PC. If you edit Glow.ps1 yourself, turn automatic updates off, or your changes will be replaced.
+
 ## History
 
 The **History** tab lists what Glow changed and when, newest first: from the window, the command line, the dark mode schedule or a game session. It keeps the last 200 entries.
@@ -172,6 +180,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-GameSession start` / `-GameSession stop` start and end a game session.
 - `-Keep on` / `-Keep off` turn Keep my settings on and off; `-Keep now` puts your setup back straight away.
 - `-FastGpu 'C:\Games\Game.exe'` runs a game on the fast graphics card; `-NormalGpu` with the same path lets Windows choose again.
+- `-Update` checks for a new version and installs it.
 - `-Reset taskbar-left` puts one option back the way it was before Glow.
 - `-Toggle dark-mode` switches an option to the opposite of how it is now.
 - `-On` and `-Off` switch single options by the ids `-List` shows. Startup apps have ids like `startup:Steam`.

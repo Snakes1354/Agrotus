@@ -1286,6 +1286,65 @@ Test 'update options need admin and put Windows back when switched off' {
     Assert (-not (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' 'DODownloadMode').Exists) 'policy should be removed'
 }
 
+function New-GlowCopy {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $path = Join-Path $script:DataDir 'Glow.ps1'
+    $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\Glow.ps1')) -replace "`r`n", "`n" -replace "`n", "`r`n"
+    [IO.File]::WriteAllText($path, $text, [Text.Encoding]::ASCII)
+    $path
+}
+
+Test 'update: the same version, even with other line endings, is up to date' {
+    $path = New-GlowCopy
+    $lf = [IO.File]::ReadAllText($path) -replace "`r`n", "`n"
+    Assert ((Install-GlowUpdate $lf -ScriptPath $path) -eq 'current') 'should be current'
+    Assert (-not (Test-Path "$path.bak")) 'nothing should be replaced'
+}
+
+Test 'update: a newer version replaces Glow and keeps the old one' {
+    $path = New-GlowCopy
+    $old = [IO.File]::ReadAllText($path)
+    $newer = ($old -replace "`r`n", "`n") + "`n# a newer version`n"
+    Assert ((Install-GlowUpdate $newer -ScriptPath $path) -eq 'updated') 'should update'
+    $now = [IO.File]::ReadAllText($path)
+    Assert ($now.Contains("# a newer version`r`n")) 'new text should be there, with Windows line endings'
+    Assert ([IO.File]::ReadAllText("$path.bak") -eq $old) 'the old version should be kept as .bak'
+    Assert (-not (Test-Path "$path.new")) 'no leftover temporary file'
+    Assert ((Read-History)[0].source -eq 'Update') 'should be in the history'
+}
+
+Test 'update: broken or partial downloads are refused and Glow is left alone' {
+    $path = New-GlowCopy
+    $old = [IO.File]::ReadAllText($path)
+    foreach ($bad in @('404: Not Found', ($old.Substring(0, 60000)), ($old + "`nfunction Broken {`n"), ($old + "`n# caf" + [char]0xE9 + "`n"))) {
+        $threw = $false
+        try { Install-GlowUpdate $bad -ScriptPath $path | Out-Null } catch { $threw = $true }
+        Assert $threw "should refuse: $($bad.Substring(0, [Math]::Min(30, $bad.Length)))"
+        Assert ([IO.File]::ReadAllText($path) -eq $old) 'Glow must be unchanged'
+    }
+}
+
+Test 'command line: -Update installs and records the check' {
+    $script:GlowPath = New-GlowCopy
+    $text = ([IO.File]::ReadAllText($script:GlowPath) -replace "`r`n", "`n") + "`n# newer`n"
+    function Get-RemoteGlow { $text }
+    try {
+        Assert ((Invoke-GlowCommand -Update 6>$null) -eq 0) 'update failed'
+        Assert ((Get-UpdatePrefs).result -eq 'updated') "result: $((Get-UpdatePrefs).result)"
+        Assert ((Invoke-GlowCommand -Update 6>$null) -eq 0 -and (Get-UpdatePrefs).result -eq 'current') 'second time should be current'
+        function Get-RemoteGlow { throw 'No internet' }
+        Assert ((Invoke-GlowCommand -Update 6>$null 3>$null) -eq 1) 'no internet should exit 1'
+        Assert ((Get-UpdatePrefs).message -eq 'No internet') 'failure should be remembered'
+    }
+    finally { $script:GlowPath = Join-Path $PSScriptRoot '..\Glow.ps1' }
+}
+
+Test 'update: automatic updates can be switched off' {
+    Assert ((Get-UpdatePrefs).auto) 'on by default'
+    Set-AutoUpdate $false
+    Assert (-not (Get-UpdatePrefs).auto) 'should be off'
+}
+
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green
