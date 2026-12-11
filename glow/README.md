@@ -63,6 +63,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No tips on the lock screen
 - No doodles, trending searches or highlights in the search box
 - Hide the Spotlight "Learn about this picture" desktop icon *(11)*
+- Silent notifications: they still pop up, without the sound
 - No OneDrive and Microsoft 365 ads at the top of File Explorer
 - Hide recent files and frequent folders in File Explorer
 - Compact File Explorer, with tighter spacing *(11)*
@@ -118,9 +119,11 @@ Windows settings can't add much speed to a game that's already limited by your g
 ## Handy extras
 
 - **Add to Start** puts Glow in your Start menu, so you can open it without finding the folder.
-- **Search** (top right) finds any option across all the tabs.
-- Options you've changed but not applied yet get a purple outline.
-- Keyboard shortcuts: **Ctrl+Enter** apply, **Ctrl+S** save setup, **Ctrl+O** load setup, **Ctrl+F** search, **Esc** clears the search.
+- **Search** (top of the sidebar) finds any option across all the sections.
+- Options you've changed but not applied yet get a purple outline, and each section in the sidebar shows how many are waiting.
+- Labels on options show what's special about them: **Recommended**, **Windows 11**, **Needs admin**, **Restarts taskbar**.
+- Glow remembers its size, position and the section you had open.
+- Keyboard shortcuts: **Ctrl+1** to **Ctrl+8** open the sections, **Ctrl+Enter** apply, **Ctrl+S** save setup, **Ctrl+O** load setup, **Ctrl+F** search, **Esc** clears the search.
 
 ## History
 

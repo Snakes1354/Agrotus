@@ -183,6 +183,28 @@ Step 'search' {
     $script:SearchBox.Text = ''
 }
 
+Step 'sidebar counts changes not applied yet' {
+    $script:Window.FindName('NavHandy').IsChecked = $true
+    $row = $script:Rows | Where-Object { $_.Tweak.Id -eq 'clipboard-history' }
+    $row.Switch.IsChecked = -not [bool]$row.Switch.IsChecked
+    Wait-Ui
+    $nav = $script:NavButtons['Handy']
+    $badge = $nav.Template.FindName('Badge', $nav)
+    if ($badge.Visibility -ne 'Visible') { throw 'no count on Handy' }
+    if ($nav.Template.FindName('BadgeText', $nav).Text -ne '1') { throw "count says $($nav.Template.FindName('BadgeText', $nav).Text)" }
+    Save-Picture '9b-badges'
+    $row.Switch.IsChecked = -not [bool]$row.Switch.IsChecked
+    Wait-Ui
+    if ($badge.Visibility -ne 'Collapsed') { throw 'count should go away when nothing is waiting' }
+}
+
+Step 'remembers the window' {
+    $script:Window.FindName('NavGaming').IsChecked = $true
+    Save-UiPrefs
+    $p = Read-UiPrefs
+    if ($p.section -ne 'Gaming' -or $p.width -lt 800) { throw "saved: $($p | ConvertTo-Json -Compress)" }
+}
+
 Step 'apply' {
     $steam = $script:Rows | Where-Object { $_.Tweak.Id -eq 'startup:Steam' }
     $steam.Switch.IsChecked = $false

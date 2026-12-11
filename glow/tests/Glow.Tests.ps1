@@ -1223,6 +1223,14 @@ Test 'Handy tab options switch on and off without restarting the taskbar' {
     Assert ((Get-RegValue 'HKCU:\Control Panel\Keyboard' 'InitialKeyboardIndicators').Value -eq '0') 'Num Lock back to Windows default'
 }
 
+Test 'silent notifications removes its setting when switched off' {
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings'
+    Invoke-Changes -Desired @{ 'no-notification-sounds' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    Assert ((Get-RegValue $key 'NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND').Value -eq 0) 'not set'
+    Invoke-Changes -Desired @{ 'no-notification-sounds' = $false } -IsWin11 $true -IsAdmin $false | Out-Null
+    Assert (-not (Get-RegValue $key 'NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND').Exists) 'should be back to Windows default'
+}
+
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green

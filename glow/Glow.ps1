@@ -119,6 +119,7 @@ $script:HistoryHeaderCount = 0
 $script:SessionButton = $null
 $script:KeepButton = $null
 $script:PageTitle = $null
+$script:NavButtons = $null
 $script:PageDescription = $null
 $script:GpuList = $null
 $script:CheckupCopy = $null
@@ -484,6 +485,11 @@ function Get-StaticTweaks {
             -Title 'No snap layouts pop-up on the maximize button' `
             -Description 'Hovering over a window''s maximize button no longer opens the layouts box. Snapping with the mouse or Windows+arrow keys still works, and Windows+Z still shows the layouts.' `
             -Settings @(New-Setting $adv 'EnableSnapAssistFlyout' 0 1)
+
+        New-Tweak -Id 'no-notification-sounds' -NoRestart -Group Declutter `
+            -Title 'Silent notifications' `
+            -Description 'Notifications still pop up, without the sound. Handy while you play or watch something. You may need to sign out and back in.' `
+            -Settings @(New-Setting 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings' 'NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND' 0 $null)
 
         New-Tweak -Id 'no-explorer-ads' -Group Declutter -Recommended `
             -Title 'No ads in File Explorer' `
@@ -1896,11 +1902,21 @@ function Get-WindowXaml {
           <ControlTemplate TargetType="RadioButton">
             <Grid>
               <Border x:Name="Bd" CornerRadius="8" Padding="12,9" Background="Transparent">
-                <StackPanel Orientation="Horizontal">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
                   <TextBlock x:Name="Icon" Text="{TemplateBinding Tag}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                              FontSize="15" Width="22" Margin="0,0,10,0" VerticalAlignment="Center" Foreground="#7E7E96"/>
-                  <ContentPresenter VerticalAlignment="Center"/>
-                </StackPanel>
+                  <ContentPresenter Grid.Column="1" VerticalAlignment="Center"/>
+                  <Border x:Name="Badge" Grid.Column="2" Visibility="Collapsed" CornerRadius="9" MinWidth="20" Height="18"
+                          Padding="6,0" Background="{StaticResource AccentGlow}" VerticalAlignment="Center">
+                    <TextBlock x:Name="BadgeText" FontSize="11" FontWeight="SemiBold" Foreground="White"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                </Grid>
               </Border>
               <Border x:Name="Marker" Width="3" Height="16" CornerRadius="2" HorizontalAlignment="Left"
                       Background="{StaticResource AccentGlow}" Visibility="Collapsed"/>
@@ -2198,9 +2214,33 @@ function New-TweakRow {
     $desc.TextWrapping = 'Wrap'
     $desc.Margin = '0,3,0,0'
 
+    # Small labels after the title: why this option is special.
+    $head = [Windows.Controls.WrapPanel]::new()
+    [void]$head.Children.Add($title)
+    $title.Margin = '0,0,8,0'
+    $chips = @()
+    if ($Tweak.Recommended) { $chips += , @('Recommended', '#2A2350', '#C8BEFF') }
+    if ($Tweak.Win11Only) { $chips += , @('Windows 11', '#1E2A3A', '#9CC8F0') }
+    if ($Tweak.NeedsAdmin) { $chips += , @('Needs admin', '#3A2A1C', '#F2C08A') }
+    if ($Tweak.NeedsRestart) { $chips += , @('Restarts taskbar', '#23232F', '#9A9AB0') }
+    foreach ($c in $chips) {
+        $chip = [Windows.Controls.Border]::new()
+        $chip.CornerRadius = '4'
+        $chip.Padding = '6,1'
+        $chip.Margin = '0,1,6,1'
+        $chip.VerticalAlignment = 'Center'
+        $chip.Background = ConvertTo-Brush $c[1]
+        $label = [Windows.Controls.TextBlock]::new()
+        $label.Text = $c[0]
+        $label.FontSize = 10.5
+        $label.Foreground = ConvertTo-Brush $c[2]
+        $chip.Child = $label
+        [void]$head.Children.Add($chip)
+    }
+
     $text = [Windows.Controls.StackPanel]::new()
     $text.Margin = '0,0,16,0'
-    [void]$text.Children.Add($title)
+    [void]$text.Children.Add($head)
     [void]$text.Children.Add($desc)
 
     $switch = [Windows.Controls.CheckBox]::new()
@@ -3087,6 +3127,76 @@ function Update-Buttons {
     foreach ($r in $pending) { if ($r.Tweak.NeedsRestart) { $restart = $true } }
     $script:RestartNote.Text = if ($restart) { 'Applying restarts the taskbar, so open File Explorer windows will close.' } else { '' }
     $script:UndoButton.IsEnabled = $script:HasBackup -or [bool]$script:ScheduleCurrent
+    Update-NavBadges -Pending $pending -SchedulePending $schedulePending
+}
+
+# Sections, in sidebar order; Ctrl+1 to Ctrl+8 open them.
+$script:NavOrder = @('Looks', 'Taskbar', 'Effects', 'Declutter', 'Handy', 'Gaming', 'Startup', 'History')
+
+# The little count on each sidebar section of changes not applied yet.
+function Update-NavBadges {
+    param($Pending, [bool]$SchedulePending)
+    if (-not $script:NavButtons) { return }
+    $counts = @{}
+    foreach ($r in @($Pending)) { $counts[$r.Tweak.Group] = [int]$counts[$r.Tweak.Group] + 1 }
+    $effects = [int]$counts['Effects'] + $(if ($script:AccentPending) { 1 } else { 0 }) + $(if ($SchedulePending) { 1 } else { 0 })
+    $counts['Effects'] = $effects
+    foreach ($group in $script:NavOrder) {
+        $nav = $script:NavButtons[$group]
+        [void]$nav.ApplyTemplate()
+        $badge = $nav.Template.FindName('Badge', $nav)
+        if (-not $badge) { continue }
+        $n = [int]$counts[$group]
+        $badge.Visibility = if ($n -gt 0) { 'Visible' } else { 'Collapsed' }
+        $nav.Template.FindName('BadgeText', $nav).Text = [string]$n
+    }
+}
+
+# Window size, place and section, remembered between runs.
+function Get-UiPath { Join-Path $script:DataDir 'window.json' }
+function Read-UiPrefs {
+    try {
+        if (-not (Test-Path -LiteralPath (Get-UiPath))) { return $null }
+        Get-Content -LiteralPath (Get-UiPath) -Raw | ConvertFrom-Json
+    }
+    catch { $null }
+}
+function Save-UiPrefs {
+    try {
+        $w = $script:Window
+        $bounds = if ($w.WindowState -eq 'Maximized') { $w.RestoreBounds } else { [Windows.Rect]::new($w.Left, $w.Top, $w.ActualWidth, $w.ActualHeight) }
+        $data = [ordered]@{
+            left = [int]$bounds.Left; top = [int]$bounds.Top; width = [int]$bounds.Width; height = [int]$bounds.Height
+            maximized = ($w.WindowState -eq 'Maximized'); section = $script:CurrentGroup
+        }
+        if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+        ConvertTo-Json -InputObject $data | Set-Content -LiteralPath (Get-UiPath) -Encoding UTF8
+    }
+    catch { }
+}
+function Restore-UiPrefs {
+    $p = Read-UiPrefs
+    if (-not $p) { return }
+    try {
+        $w = $script:Window
+        $screenLeft = [Windows.SystemParameters]::VirtualScreenLeft
+        $screenTop = [Windows.SystemParameters]::VirtualScreenTop
+        $screenRight = $screenLeft + [Windows.SystemParameters]::VirtualScreenWidth
+        $screenBottom = $screenTop + [Windows.SystemParameters]::VirtualScreenHeight
+        # Only where it still fits on the screens you have now.
+        if ($p.width -ge $w.MinWidth -and $p.height -ge $w.MinHeight -and
+            $p.left -ge $screenLeft - 8 -and $p.top -ge $screenTop - 8 -and
+            $p.left + 120 -le $screenRight -and $p.top + 60 -le $screenBottom) {
+            $w.WindowStartupLocation = 'Manual'
+            $w.Left = $p.left
+            $w.Top = $p.top
+            $w.Width = [Math]::Min($p.width, $screenRight - $screenLeft)
+            $w.Height = [Math]::Min($p.height, $screenBottom - $screenTop)
+        }
+        if ($p.maximized) { $w.WindowState = 'Maximized' }
+        if ($script:NavOrder -contains $p.section) { $script:NavButtons[[string]$p.section].IsChecked = $true }
+    }
+    catch { }
 }
 
 $script:PageText = @{
@@ -3403,12 +3513,23 @@ function Initialize-GlowWindow {
                 'S' { $e.Handled = $true; Invoke-SaveSetup }
                 'O' { $e.Handled = $true; Invoke-LoadSetup }
                 'F' { $e.Handled = $true; [void]$script:SearchBox.Focus(); $script:SearchBox.SelectAll() }
+                default {
+                    if ($e.Key.ToString() -match '^D([1-8])$') {
+                        $e.Handled = $true
+                        $script:NavButtons[$script:NavOrder[[int]$Matches[1] - 1]].IsChecked = $true
+                    }
+                }
             }
         })
+    $script:Window.Add_Closing({ Save-UiPrefs })
+
+    $script:NavButtons = [ordered]@{}
+    foreach ($g in $script:NavOrder) { $script:NavButtons[$g] = $script:Window.FindName("Nav$g") }
 
     $script:CurrentGroup = 'Looks'
     Update-Rows
     Show-Group 'Looks'
+    Restore-UiPrefs
     Set-Status ''
 }
 
