@@ -60,6 +60,9 @@ function Set-ActivePowerScheme([string]$Guid) { $script:PowerScheme = $Guid }
 function New-GlowShortcut { param([string]$Name, [string]$Arguments, [string]$Description) }
 function Confirm-Glow([string]$Text, [string]$Title) { $true }
 
+# Windows always has the taskbar's own settings; a blank stand-in doesn't.
+$taskbar = [byte[]]::new(48); $taskbar[0] = 48; $taskbar[8] = 2
+Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3' 'Settings' $taskbar 'Binary'
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 Set-RegValue $run 'Steam' '"C:\Program Files (x86)\Steam\steam.exe" -silent' 'String'
 Set-RegValue $run 'Discord' '"C:\Users\Me\AppData\Local\Discord\Update.exe" --processStart Discord.exe' 'String'

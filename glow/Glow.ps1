@@ -86,6 +86,7 @@ $script:DataDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData'
 
 # Caches and window state. Set here so strict mode never sees them unset.
 $script:TweakCache = $null
+$script:NativeError = ''
 $script:AllTweaks = $null
 $script:StartupTweaks = @()
 $script:StartupLoaded = $false
@@ -631,11 +632,24 @@ function Save-Backup {
 }
 
 # A record of what a setting holds now, so it can be put back exactly.
+# Windows PowerShell 5.1 can save a list as {"value":[...],"Count":n}
+# instead of [...]. A fresh copy of the list saves plainly, and reading
+# takes either shape, so older backups still work.
+function ConvertTo-PlainValue($Value) {
+    if ($Value -is [array]) { return ,([object[]]@(foreach ($x in $Value) { $x })) }
+    $Value
+}
+function ConvertFrom-SavedValue($Value) {
+    if ($Value -is [psobject] -and $Value.PSObject.Properties.Name -contains 'value' -and
+        $Value.PSObject.Properties.Name -contains 'Count') { return ,@($Value.value) }
+    $Value
+}
+
 function New-BackupEntry($Setting) {
     $cur = Get-SettingRaw $Setting
     [pscustomobject]@{
         Path = $Setting.Path; Name = $Setting.Name; Exists = $cur.Exists
-        Value = $cur.Value; Kind = $cur.Kind; CleanupKey = $Setting.CleanupKey
+        Value = (ConvertTo-PlainValue $cur.Value); Kind = $cur.Kind; CleanupKey = $Setting.CleanupKey
     }
 }
 
@@ -655,7 +669,7 @@ function Restore-Entries {
                 Set-ActivePowerScheme $e.Value
             }
             elseif ($e.Exists) {
-                $v = $e.Value
+                $v = ConvertFrom-SavedValue $e.Value
                 if ($e.Kind -eq 'Binary') { $v = [byte[]]@($v) }
                 elseif ($e.Kind -eq 'MultiString') { $v = [string[]]@($v) }
                 Set-RegValue $e.Path $e.Name $v $e.Kind
@@ -1390,6 +1404,7 @@ function Initialize-Native {
         return $true
     }
     catch {
+        $script:NativeError = $_.Exception.Message
         try { Add-Type -TypeDefinition $script:NativeSource; return $true } catch { return $false }
     }
 }

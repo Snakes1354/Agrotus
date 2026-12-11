@@ -644,11 +644,11 @@ Test 'only changes that need it restart the taskbar' {
 Test 'native code compiles once, then loads from the saved copy' {
     $glow = Join-Path $PSScriptRoot '..\Glow.ps1'
     New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
-    $probe = ". '$glow' -NoGui; `$script:DataDir = '$($script:DataDir)'; `$ok = Initialize-Native; `$t = [bool]('GlowNative.Win32' -as [type]); `"`$ok `$t`""
+    $probe = ". '$glow' -NoGui; `$script:DataDir = '$($script:DataDir)'; `$ok = Initialize-Native; `$t = [bool]('GlowNative.Win32' -as [type]); `"`$ok `$t`"; if (`$script:NativeError) { `"error: `$(`$script:NativeError)`" }"
     $shell = (Get-Process -Id $PID).Path
     $first = Measure-Command { $out1 = & $shell -NoProfile -Command $probe }
     $dll = @(Get-ChildItem -LiteralPath $script:DataDir -Filter 'GlowNative-*.dll')
-    Assert ($dll.Count -eq 1) "expected one saved DLL, found $($dll.Count)"
+    Assert ($dll.Count -eq 1) "expected one saved DLL, found $($dll.Count); output: $($out1 -join ' / ')"
     $second = Measure-Command { $out2 = & $shell -NoProfile -Command $probe }
     Assert ("$out1" -eq 'True True' -and "$out2" -eq 'True True') "native code not ready: '$out1' / '$out2'"
     Assert (@(Get-ChildItem -LiteralPath $script:DataDir -Filter 'GlowNative-*.dll').Count -eq 1) 'second run should reuse the DLL'
@@ -893,6 +893,24 @@ Test 'Undo all also ends a game session' {
     Invoke-GlowCommand -Undo -NoRestart 6>$null | Out-Null
     Assert (-not (Test-GameSession)) 'session file should be gone'
     Assert ($script:PowerScheme -eq $script:Balanced) 'power plan should be restored'
+}
+
+Test 'undo reads lists saved in the Windows PowerShell 5.1 shape' {
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3'
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $entry = '{"Path":"PATH","Name":"Settings","Exists":true,"Value":{"value":[48,0,0,0,254,255,255,255,2,0,0,0],"Count":12},"Kind":"Binary","CleanupKey":""}'
+    "[$($entry.Replace('PATH', $key.Replace('\', '\\')))]" | Set-Content -LiteralPath (Get-BackupPath) -Encoding UTF8
+    $errors = @(Restore-Backup)
+    Assert ($errors.Count -eq 0) "restore errors: $($errors -join ' | ')"
+    $v = [byte[]](Get-RegValue $key 'Settings').Value
+    Assert ("$v" -eq '48 0 0 0 254 255 255 255 2 0 0 0') "restored $v"
+}
+
+Test 'backups save lists plainly' {
+    $s = New-Setting 'HKCU:\Software\Glow\Test' 'Bytes' 0 0 -Type Binary
+    Set-RegValue $s.Path $s.Name ([byte[]](1, 2, 3)) 'Binary'
+    $json = ConvertTo-Json -InputObject @(New-BackupEntry $s) -Depth 5 -Compress
+    Assert ($json.Contains('"Value":[1,2,3]')) "saved as $json"
 }
 
 # --- Startup apps -------------------------------------------------------------------
