@@ -646,10 +646,12 @@ Test 'native code compiles once, then loads from the saved copy' {
     New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
     $probe = ". '$glow' -NoGui; `$script:DataDir = '$($script:DataDir)'; `$ok = Initialize-Native; `$t = [bool]('GlowNative.Win32' -as [type]); `"`$ok `$t`"; if (`$script:NativeError) { `"error: `$(`$script:NativeError)`" }"
     $shell = (Get-Process -Id $PID).Path
-    $first = Measure-Command { $out1 = & $shell -NoProfile -Command $probe }
+    # Passed encoded: Windows PowerShell 5.1 drops quotes from a plain -Command.
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
+    $first = Measure-Command { $out1 = & $shell -NoProfile -EncodedCommand $encoded }
     $dll = @(Get-ChildItem -LiteralPath $script:DataDir -Filter 'GlowNative-*.dll')
     Assert ($dll.Count -eq 1) "expected one saved DLL, found $($dll.Count); output: $($out1 -join ' / ')"
-    $second = Measure-Command { $out2 = & $shell -NoProfile -Command $probe }
+    $second = Measure-Command { $out2 = & $shell -NoProfile -EncodedCommand $encoded }
     Assert ("$out1" -eq 'True True' -and "$out2" -eq 'True True') "native code not ready: '$out1' / '$out2'"
     Assert (@(Get-ChildItem -LiteralPath $script:DataDir -Filter 'GlowNative-*.dll').Count -eq 1) 'second run should reuse the DLL'
     Write-Host ("        first run {0:N0} ms, second run {1:N0} ms" -f $first.TotalMilliseconds, $second.TotalMilliseconds)
