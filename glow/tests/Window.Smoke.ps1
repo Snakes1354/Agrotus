@@ -65,7 +65,9 @@ function Unregister-KeepTask { }
 $script:PowerScheme = '381b4222-f694-41f0-9685-ff5bb260df2e'
 function Get-ActivePowerScheme { $script:PowerScheme }
 function Set-ActivePowerScheme([string]$Guid) { $script:PowerScheme = $Guid }
-function New-GlowShortcut { param([string]$Name, [string]$Arguments, [string]$Description) }
+$script:RealNewShortcut = ${function:New-GlowShortcut}
+$script:Shortcuts = @()
+function New-GlowShortcut { param([string]$Name, [string]$Arguments, [string]$Description, [string]$Hotkey) $script:Shortcuts += "$Name|$Arguments|$Hotkey" }
 function Confirm-Glow([string]$Text, [string]$Title) { $true }
 
 # Windows always has the taskbar's own settings; a blank stand-in doesn't.
@@ -214,6 +216,19 @@ Step 'run the check-up in the window' {
     Wait-Ui
     if ((Get-Status) -ne 'Check-up done.') { throw "status: $(Get-Status)" }
     Save-Picture '11-checkup'
+}
+
+Step 'dark mode key shortcut' {
+    Invoke-DarkKeyShortcut
+    if ($script:Shortcuts[-1] -ne 'Glow - Dark mode on or off|-Toggle dark-mode|Ctrl+Alt+D') { throw "made: $($script:Shortcuts[-1])" }
+    if (-not $env:GITHUB_ACTIONS) { return }
+    # On GitHub's throwaway machine, make the real one and read it back.
+    $path = & $script:RealNewShortcut -Name 'Glow smoke test' -Arguments '-Toggle dark-mode' -Hotkey 'Ctrl+Alt+D'
+    $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
+    $hotkey = $lnk.Hotkey
+    Remove-Item -LiteralPath $path -Force
+    if ($hotkey -notmatch 'Ctrl' -or $hotkey -notmatch 'Alt' -or $hotkey -notmatch '\+D$') { throw "the shortcut's key reads back as '$hotkey'" }
+    Note "Real shortcut made with key $hotkey"
 }
 
 Step 'Task Scheduler accepts the real tasks' {

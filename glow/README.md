@@ -50,7 +50,9 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Snappier menus (after you sign out and back in)
 - Fewer animations: windows minimize and restore straight away (fully after you sign out and back in)
 - Always show scrollbars full size *(11)*
+- Sharp sign-in screen: no blur behind the password box (needs administrator)
 - **Dark mode schedule:** dark mode from an evening time, light mode from a morning time, switched automatically. Windows Task Scheduler runs Glow at those times (and catches up if your PC was off), so keep the Glow folder where it is. A PowerShell window may flash for a moment when it switches.
+- **Dark mode key:** adds "Glow - Dark mode on or off" to the Start menu with the shortcut **Ctrl+Alt+D**, so you can switch between dark and light from anywhere.
 - **Accent color picker:** 12 preset colors, or type any hex code like `#7C6CF2`. Picking a color stops Windows choosing one from your wallpaper, and switches on "Accent color on title bars and borders" so you can see it.
 
 **Declutter**
@@ -64,6 +66,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Show hidden files, such as AppData where many games keep saves
 - No " - Shortcut" on the end of new shortcuts
 - No snap layouts pop-up on the maximize button (snapping still works) *(11)*
+- This PC on the desktop
 - Open File Explorer to This PC
 - Show file extensions
 - No Sticky Keys pop-up when you press Shift five times (after you sign out and back in)
@@ -72,6 +75,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 **Gaming**
 - Game Mode (on by default; this makes sure it is)
 - No background game recording by Xbox Game Bar
+- The controller's Xbox button doesn't open Game Bar over your game
 - Optimizations for windowed games: less lag and often more FPS in older DirectX games in windowed or borderless mode *(11)*
 - High performance power plan (more power use and heat on laptops)
 - Hardware-accelerated GPU scheduling: needs administrator and a PC restart; helps some games, does nothing for others
@@ -79,7 +83,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No mouse acceleration (steadier aim, not more FPS; after you sign out and back in)
 
 The Gaming tab also has:
-- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), a nearly full Windows drive, and apps using a lot of the processor right now (it watches for a second, adding up apps like browsers that run as many processes). Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
+- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), a nearly full Windows drive, apps using a lot of the processor right now, Windows updates waiting for a restart, (it watches for a second, adding up apps like browsers that run as many processes). Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
 - **Game session:** switches on the Max FPS options while you play, then puts back exactly what was there before, power plan included. **Add Start menu shortcuts** adds "Glow - Start gaming" and "Glow - Stop gaming", so you can do it without opening Glow.
 
 It also shows how to make **Wallpaper Engine pause while you play**, which usually gives back more FPS than any Windows setting.
@@ -141,6 +145,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Checkup` runs the FPS check-up and prints what it finds.
 - `-GameSession start` / `-GameSession stop` start and end a game session.
 - `-Keep on` / `-Keep off` turn Keep my settings on and off; `-Keep now` puts your setup back straight away.
+- `-Toggle dark-mode` switches an option to the opposite of how it is now.
 - `-On` and `-Off` switch single options by the ids `-List` shows. Startup apps have ids like `startup:Steam`.
 - `-Schedule 19:00-07:00` turns on the dark mode schedule (dark from, light from); `-Schedule off` turns it off.
 - `-Look` applies a look: `clean`, `midnight`, `wallpaper` or `classic`.

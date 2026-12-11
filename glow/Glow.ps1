@@ -47,6 +47,9 @@
 .PARAMETER Checkup
     Look for things that slow games down on this PC.
 
+.PARAMETER Toggle
+    Switch options to the opposite of how they are now, e.g. -Toggle dark-mode
+
 .PARAMETER Keep
     'on' re-applies your current setup each time you sign in, in case a
     Windows update reset something; 'off' stops that; 'now' re-applies it
@@ -75,6 +78,7 @@ param(
     [string]$Look,
     [string[]]$On,
     [string[]]$Off,
+    [string[]]$Toggle,
     [string]$Schedule,
     [switch]$ApplySchedule,
     [string]$GameSession,
@@ -379,6 +383,11 @@ function Get-StaticTweaks {
             -Description "Scrollbars stay full size instead of shrinking to a thin line when you're not using them, so they're easier to see and grab. Takes effect in apps you open afterwards." `
             -Settings @(New-Setting 'HKCU:\Control Panel\Accessibility' 'DynamicScrollbars' 0 1)
 
+        New-Tweak -Id 'sharp-sign-in' -NoRestart -NeedsAdmin -Group Effects `
+            -Title 'Sharp sign-in screen' `
+            -Description 'The picture behind the password box stays sharp instead of blurred. Takes effect the next time you sign in.' `
+            -Settings @(New-Setting 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'DisableAcrylicBackgroundOnLogon' 1 $null)
+
         New-Tweak -Id 'accent-taskbar' -Group Effects `
             -Title 'Accent color on Start and taskbar' `
             -Description 'Tints the taskbar and Start menu with your accent color. Needs dark mode.' `
@@ -444,6 +453,11 @@ function Get-StaticTweaks {
             -Description 'Hovering over a window''s maximize button no longer opens the layouts box. Snapping with the mouse or Windows+arrow keys still works, and Windows+Z still shows the layouts.' `
             -Settings @(New-Setting $adv 'EnableSnapAssistFlyout' 0 1)
 
+        New-Tweak -Id 'desktop-this-pc' -Group Declutter `
+            -Title 'This PC on the desktop' `
+            -Description 'Puts the This PC icon on the desktop, for quick access to your drives. Does nothing while desktop icons are hidden.' `
+            -Settings @(New-Setting $desktopIcons '{20D04FE0-3AEA-1069-A2D8-08002B30309D}' 0 1)
+
         New-Tweak -Id 'show-hidden-files' -Group Declutter `
             -Title 'Show hidden files' `
             -Description 'File Explorer shows hidden files and folders, faded, such as AppData where many games keep saves and settings.' `
@@ -474,6 +488,11 @@ function Get-StaticTweaks {
             -Title 'Game Mode' `
             -Description 'Windows gives the game priority and holds back updates and notifications while you play. On by default; this makes sure it is.' `
             -Settings @(New-Setting 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 1 1)
+
+        New-Tweak -Id 'no-xbox-button' -NoRestart -Group Gaming `
+            -Title "Controller's Xbox button doesn't open Game Bar" `
+            -Description 'Pressing the Xbox button on a controller no longer pops Game Bar over your game, handy in Steam and launchers that use the button themselves.' `
+            -Settings @(New-Setting 'HKCU:\Software\Microsoft\GameBar' 'UseNexusForGameBarEnabled' 0 1)
 
         New-Tweak -Id 'no-game-recording' -NoRestart -Group Gaming `
             -Title 'No background game recording' `
@@ -915,7 +934,9 @@ function New-GlowShortcut {
     param(
         [string]$Name = 'Glow',
         [string]$Arguments = '',
-        [string]$Description = 'Make Windows look better'
+        [string]$Description = 'Make Windows look better',
+        # A key combination that runs the shortcut from anywhere, e.g. 'Ctrl+Alt+D'.
+        [string]$Hotkey = ''
     )
     $path = Join-Path ([Environment]::GetFolderPath('Programs')) "$Name.lnk"
     $shell = New-Object -ComObject WScript.Shell
@@ -925,6 +946,7 @@ function New-GlowShortcut {
     $lnk.WorkingDirectory = Split-Path -Parent $PSCommandPath
     $lnk.WindowStyle = 7
     $lnk.Description = $Description
+    if ($Hotkey) { $lnk.Hotkey = $Hotkey }
     $lnk.Save()
     $path
 }
@@ -1090,6 +1112,12 @@ function Format-HistoryEntry($Entry) {
 # Apps using a lot of processor right now, measured over a second and
 # added up per app (a browser runs as many processes): name and percent of
 # the whole processor, busiest first.
+# Windows Update has installed something that needs a restart to finish.
+function Test-RestartPending {
+    (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
+    (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+}
+
 function Get-BusyApps {
     param([int]$Milliseconds = 1000)
     $skip = @('Idle', 'System', 'Registry', 'Memory Compression', 'Secure System', 'dwm', 'csrss', 'audiodg', 'powershell', 'pwsh')
@@ -1125,7 +1153,7 @@ function Get-CheckupFacts {
         FreeMemoryGB = $null; TotalMemoryGB = $null
         GameMode = $true; Recording = $false; HighPerformance = $false; StartupApps = 0
         RefreshNow = 0; RefreshBest = 0; DiskFreeGB = $null; DiskSizeGB = $null
-        BusyApps = @()
+        BusyApps = @(); RestartPending = $false
     }
     try {
         $batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop)
@@ -1164,6 +1192,7 @@ function Get-CheckupFacts {
     }
     catch { }
     try { $facts.BusyApps = @(Get-BusyApps) } catch { }
+    $facts.RestartPending = Test-RestartPending
     $facts.GameMode = Get-TweakState (Get-Tweak 'game-mode')
     $facts.Recording = -not (Get-TweakState (Get-Tweak 'no-game-recording'))
     $facts.HighPerformance = Get-TweakState (Get-Tweak 'power-plan')
@@ -1223,6 +1252,9 @@ function Get-CheckupFindings {
     }
     foreach ($app in @($Facts.BusyApps)) {
         $found += New-Finding 'tip' "$($app.Name) is using $($app.Percent)% of your processor right now. If you don't need it while you play, close it first."
+    }
+    if ($Facts.RestartPending) {
+        $found += New-Finding 'tip' 'Windows has updates waiting for a restart. Restart before a long gaming session, so updates don''t finish in the background while you play.'
     }
     if ($Facts.StartupApps -ge 6) {
         $found += New-Finding 'tip' "$($Facts.StartupApps) apps start with Windows and keep running in the background. Turn off the ones you don't need on the Startup tab."
@@ -1377,7 +1409,7 @@ function Import-GlowProfile {
 function Invoke-GlowCommand {
     param(
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
-        [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off,
+        [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
         [string]$Keep, [switch]$Undo, [switch]$NoRestart
     )
@@ -1501,13 +1533,13 @@ function Invoke-GlowCommand {
     }
     $known = @{}
     foreach ($t in Get-Tweaks) { $known[$t.Id] = $true }
-    foreach ($pair in @(@($On, $true), @($Off, $false))) {
+    foreach ($pair in @(@($On, $true), @($Off, $false), @($Toggle, 'toggle'))) {
         foreach ($id in @($pair[0] | Where-Object { $_ } | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
             if (-not $known.ContainsKey($id)) {
                 Write-Warning "There's no option called '$id'. Run with -List to see them all."
                 return 1
             }
-            $desired[$id] = $pair[1]
+            $desired[$id] = if ($pair[1] -eq 'toggle') { -not (Get-TweakState (Get-Tweak $id)) } else { $pair[1] }
         }
     }
     if ($Load) {
@@ -2471,6 +2503,22 @@ function Invoke-SessionToggle {
     finally { $script:Window.Cursor = $null }
 }
 
+function New-DarkKeyCard {
+    param($Window)
+    $shell = New-CardShell 'Switch dark mode with a key' "Adds 'Glow - Dark mode on or off' to your Start menu, with the keyboard shortcut Ctrl+Alt+D. Press it anywhere to switch between dark and light mode. If the dark mode schedule is on, it switches again at the next scheduled time."
+    $button = New-SmallButton $Window 'Add the Ctrl+Alt+D shortcut'
+    $button.HorizontalAlignment = 'Left'
+    $button.Add_Click({ Invoke-DarkKeyShortcut })
+    [void]$shell.Panel.Children.Add($button)
+    $shell.Card
+}
+function Invoke-DarkKeyShortcut {
+    try {
+        [void](New-GlowShortcut -Name 'Glow - Dark mode on or off' -Arguments '-Toggle dark-mode' -Description 'Switch between dark and light mode' -Hotkey 'Ctrl+Alt+D')
+        Set-Status 'Added. Press Ctrl+Alt+D to switch between dark and light mode (it can take a few seconds to start working).'
+    }
+    catch { Set-Status "Couldn't add the shortcut: $($_.Exception.Message)" }
+}
 function Invoke-SessionShortcuts {
     try {
         [void](New-GlowShortcut -Name 'Glow - Start gaming' -Arguments '-GameSession start' -Description 'Switch on the Max FPS options')
@@ -2829,6 +2877,9 @@ function Initialize-GlowWindow {
         if ($t.Id -eq $lastEffects) {
             [void]$list.Children.Add($script:AccentCard)
             [void]$list.Children.Add($script:ScheduleCard)
+            $key = New-DarkKeyCard -Window $script:Window
+            [void]$list.Children.Add($key)
+            Add-ExtraCard $key 'Effects' 'Dark mode shortcut key keyboard Ctrl+Alt+D switch toggle light'
         }
     }
 
@@ -2901,10 +2952,10 @@ if ($env:OS -ne 'Windows_NT') {
     return
 }
 
-if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Schedule -or $ApplySchedule -or
+if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Schedule -or $ApplySchedule -or
     $GameSession -or $Checkup -or $Keep -or $Undo) {
     exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
-            -On $On -Off $Off -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
+            -On $On -Off $Off -Toggle $Toggle -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
             -Checkup:$Checkup -Keep $Keep -Undo:$Undo -NoRestart:$NoRestart)
 }
 

@@ -813,7 +813,7 @@ function Facts([hashtable]$Change) {
     $f = [ordered]@{
         OnBattery = $false; WallpaperEngine = $false; FreeMemoryGB = 8.0; TotalMemoryGB = 16.0
         GameMode = $true; Recording = $false; HighPerformance = $true; StartupApps = 2
-        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0; BusyApps = @()
+        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0; BusyApps = @(); RestartPending = $false
         Gpus = @([pscustomobject]@{ Name = 'NVIDIA GeForce RTX 4070'; DriverDate = (Get-Date '2026-11-20') })
     }
     foreach ($k in $Change.Keys) { $f[$k] = $Change[$k] }
@@ -1094,6 +1094,31 @@ Test 'keep my settings: Undo all and -Keep off turn it off' {
     Assert ((Invoke-GlowCommand -Keep off 6>$null) -eq 0 -and -not (Test-KeepSettings)) '-Keep off failed'
     Assert ((Invoke-GlowCommand -Keep sometimes 6>$null 3>$null) -eq 1) 'bad value should exit 1'
     Assert ((Invoke-GlowCommand -Keep now 6>$null) -eq 0) '-Keep now with nothing kept is fine'
+}
+
+Test 'command line: -Toggle flips an option each time' {
+    Assert (-not (Get-TweakState (Tweak 'dark-mode'))) 'starts in light mode'
+    Assert ((Invoke-GlowCommand -Toggle dark-mode 6>$null) -eq 0) 'first toggle failed'
+    Assert (Get-TweakState (Tweak 'dark-mode')) 'should be dark now'
+    Invoke-GlowCommand -Toggle dark-mode 6>$null | Out-Null
+    Assert (-not (Get-TweakState (Tweak 'dark-mode'))) 'should be light again'
+    Assert ($script:Restarts -eq 0) 'dark mode never needs a taskbar restart'
+    Assert ((Invoke-GlowCommand -Toggle 'no-such-thing' 6>$null 3>$null) -eq 1) 'unknown option should exit 1'
+}
+
+Test 'check-up: a restart waiting for updates gets a tip' {
+    $f = @(Get-CheckupFindings (Facts @{ RestartPending = $true }) $script:Today)
+    Assert (@($f | Where-Object Text -like '*waiting for a restart*').Count -eq 1) "no restart tip: $($f.Text -join ' | ')"
+}
+
+Test 'sign-in screen, This PC and Xbox button options' {
+    Assert ((Tweak 'sharp-sign-in').NeedsAdmin) 'the sign-in screen is a whole-PC setting'
+    $r = Invoke-Changes -Desired @{ 'sharp-sign-in' = $true } -IsWin11 $true -IsAdmin $false
+    Assert (@($r.Skipped).Count -eq 1) 'should be skipped without admin'
+    Invoke-Changes -Desired @{ 'sharp-sign-in' = $true; 'desktop-this-pc' = $true; 'no-xbox-button' = $true } -IsWin11 $true -IsAdmin $true | Out-Null
+    foreach ($id in 'sharp-sign-in', 'desktop-this-pc', 'no-xbox-button') { Assert (Get-TweakState (Tweak $id)) "$id should be on" }
+    Invoke-Changes -Desired @{ 'sharp-sign-in' = $false } -IsWin11 $true -IsAdmin $true | Out-Null
+    Assert (-not (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'DisableAcrylicBackgroundOnLogon').Exists) 'turning off should remove the policy'
 }
 
 Write-Host ""
