@@ -75,7 +75,7 @@ Test 'tweak list is well formed' {
         Assert (@($t.Settings).Count -gt 0) "$($t.Id) has no settings"
         foreach ($s in $t.Settings) {
             Assert ($s.Path -like 'HKCU:\*') "$($t.Id) writes outside HKCU: $($s.Path)"
-            Assert ($s.Type -in 'DWord', 'String') "$($t.Id) has odd type $($s.Type)"
+            Assert ($s.Type -in 'DWord', 'String', 'BinaryBit') "$($t.Id) has odd type $($s.Type)"
         }
     }
     Assert (@($all | Where-Object Recommended).Count -gt 0) 'nothing is recommended'
@@ -173,7 +173,7 @@ Test 'backup survives a round trip through JSON' {
 Test 'window XAML is valid XML with every named control' {
     [xml]$x = Get-WindowXaml
     $names = $x.SelectNodes('//*[@*[local-name()="Name"]]') | ForEach-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') }
-    foreach ($n in 'TweakList', 'ApplyButton', 'UndoButton', 'RecommendedButton', 'AdminButton', 'StatusText', 'NavTaskbar', 'NavEffects', 'NavDeclutter', 'SaveButton', 'LoadButton') {
+    foreach ($n in 'TweakList', 'ApplyButton', 'UndoButton', 'RecommendedButton', 'AdminButton', 'StatusText', 'NavTaskbar', 'NavEffects', 'NavDeclutter', 'SaveButton', 'LoadButton', 'NavLooks', 'SearchBox', 'SearchHint') {
         Assert ($names -contains $n) "missing control $n"
     }
 }
@@ -348,6 +348,67 @@ Test 'command line: -Accent, and -Load applies a saved accent' {
     Assert ((Get-CurrentAccent) -eq '#00B294') 'a bad accent should change nothing'
     $code = Invoke-GlowCommand -Load (Join-Path $script:DataDir 'missing.json') -NoRestart 6>$null 3>$null
     Assert ($code -eq 1) "a missing file should exit with 1, got $code"
+}
+
+$script:Rects = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3'
+function New-Rects([byte]$Flags) { $b = New-Object byte[] 48; $b[0] = 0x30; $b[8] = $Flags; $b[40] = 0x99; , $b }
+
+Test 'auto-hide flips only the auto-hide bit' {
+    $t = Tweak 'taskbar-autohide'
+    Set-RegValue $script:Rects 'Settings' (New-Rects 0x7A) 'Binary'
+    Assert (-not (Get-TweakState $t)) 'should start off'
+    Assert (@(Set-Tweak $t $true).Count -eq 0) 'enable reported errors'
+    $v = (Get-RegValue $script:Rects 'Settings').Value
+    Assert ($v[8] -eq 0x7B -and $v[0] -eq 0x30 -and $v[40] -eq 0x99 -and $v.Length -eq 48) "bytes wrong: $($v[8])"
+    Assert (Get-TweakState $t) 'should be on'
+    Set-Tweak $t $false | Out-Null
+    Assert ((Get-RegValue $script:Rects 'Settings').Value[8] -eq 0x7A) 'should be back to 0x7A'
+}
+
+Test 'auto-hide works with the Windows 10 values too' {
+    $t = Tweak 'taskbar-autohide'
+    Set-RegValue $script:Rects 'Settings' (New-Rects 0x02) 'Binary'
+    Set-Tweak $t $true | Out-Null
+    Assert ((Get-RegValue $script:Rects 'Settings').Value[8] -eq 0x03) 'should be 0x03'
+}
+
+Test 'auto-hide explains itself when Windows has no taskbar settings yet' {
+    $errors = @(Set-Tweak (Tweak 'taskbar-autohide') $true)
+    Assert ($errors.Count -eq 2 -and $errors[1] -like '*Automatically hide the taskbar*') "errors: $($errors -join ' | ')"
+    Assert (-not (Get-TweakState (Tweak 'taskbar-autohide'))) 'should read as off'
+}
+
+Test 'undo puts the taskbar settings back' {
+    Set-RegValue $script:Rects 'Settings' (New-Rects 0x7A) 'Binary'
+    Invoke-Changes -Desired @{ 'taskbar-autohide' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    Restore-Backup | Out-Null
+    Assert ((Get-RegValue $script:Rects 'Settings').Value[8] -eq 0x7A) 'not restored'
+}
+
+Test 'looks only use real options and valid colors' {
+    $ids = @{}; foreach ($t in Get-Tweaks) { $ids[$t.Id] = $true }
+    $looks = @(Get-Looks)
+    Assert ($looks.Count -ge 4) 'expected at least 4 looks'
+    Assert (@($looks | ForEach-Object Id | Sort-Object -Unique).Count -eq $looks.Count) 'look ids not unique'
+    foreach ($l in $looks) {
+        foreach ($k in $l.Switches.Keys) { Assert $ids.ContainsKey($k) "$($l.Id) uses unknown option $k" }
+        if ($l.Accent) { Assert ((ConvertTo-AccentHex $l.Accent) -eq $l.Accent) "$($l.Id) has a bad accent" }
+    }
+    $wp = Find-Look 'wallpaper'
+    Assert ($wp.Switches['hide-desktop-icons'] -and $wp.Switches['taskbar-autohide']) 'wallpaper look should hide icons and taskbar'
+    Assert ($null -eq $wp.Accent) 'wallpaper look should not force a color'
+    Assert ((Find-Look 'Midnight').Id -eq 'midnight') 'find by name'
+}
+
+Test 'command line: -Look applies switches and accent' {
+    Assert ((Invoke-GlowCommand -Look midnight -NoRestart 6>$null) -eq 0) 'look failed'
+    Assert (Get-TweakState (Tweak 'dark-mode')) 'dark mode should be on'
+    Assert ((Get-CurrentAccent) -eq '#7C6CF2') 'accent should be purple'
+    Invoke-GlowCommand -Look classic -Accent '#10893E' -NoRestart 6>$null | Out-Null
+    Assert ((Get-CurrentAccent) -eq '#10893E') '-Accent should win over the look'
+    Assert (Get-TweakState (Tweak 'classic-menu')) 'classic menu should be on'
+    $code = Invoke-GlowCommand -Look 'sparkles' -NoRestart 6>$null 3>$null
+    Assert ($code -eq 1) "unknown look should exit 1, got $code"
 }
 
 Write-Host ""

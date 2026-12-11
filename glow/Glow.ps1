@@ -24,6 +24,9 @@
 .PARAMETER Accent
     Set the accent color, as a hex code like #7C6CF2.
 
+.PARAMETER Look
+    Apply one of the ready-made looks: clean, midnight, wallpaper or classic.
+
 .PARAMETER Undo
     Put every setting Glow changed back the way it was.
 
@@ -43,6 +46,7 @@ param(
     [string]$Load,
     [string]$Save,
     [string]$Accent,
+    [string]$Look,
     [switch]$Undo,
     [switch]$NoRestart,
     [switch]$NoGui
@@ -116,11 +120,14 @@ function New-Setting {
         # the tweak off removes the value".
         $Default,
         [string]$Type = 'DWord',
-        [string]$CleanupKey = ''
+        [string]$CleanupKey = '',
+        # For Type BinaryBit: which byte of the binary value, and which bit.
+        [int]$Index = -1,
+        [int]$Mask = 0
     )
     [pscustomobject]@{
         Path = $Path; Name = $Name; On = $On; Default = $Default
-        Type = $Type; CleanupKey = $CleanupKey
+        Type = $Type; CleanupKey = $CleanupKey; Index = $Index; Mask = $Mask
     }
 }
 
@@ -161,6 +168,12 @@ function Get-Tweaks {
             -Title 'Move taskbar icons to the left' `
             -Description 'Line the taskbar up on the left, like older versions of Windows.' `
             -Settings @(New-Setting $adv 'TaskbarAl' 0 1)
+
+        New-Tweak -Id 'taskbar-autohide' -Group Taskbar `
+            -Title 'Auto-hide the taskbar' `
+            -Description 'The taskbar slides away until you move the mouse to the bottom of the screen, so your wallpaper fills it.' `
+            -Hint 'If this did not work, turn on "Automatically hide the taskbar" in Settings > Personalization > Taskbar.' `
+            -Settings @(New-Setting "$explorer\StuckRects3" 'Settings' 1 0 -Type BinaryBit -Index 8 -Mask 1)
 
         New-Tweak -Id 'hide-search' -Group Taskbar -Recommended `
             -Title 'Hide the search box' `
@@ -309,6 +322,11 @@ function Get-TweakState {
     param($Tweak)
     foreach ($s in $Tweak.Settings) {
         $cur = Get-RegValue $s.Path $s.Name
+        if ($s.Type -eq 'BinaryBit') {
+            if (-not $cur.Exists -or @($cur.Value).Count -le $s.Index) { return $false }
+            if (($cur.Value[$s.Index] -band $s.Mask) -eq 0) { return $false }
+            continue
+        }
         $val = if ($cur.Exists) { $cur.Value } else { $s.Default }
         if ($null -eq $val -or "$val" -ne "$($s.On)") { return $false }
     }
@@ -320,7 +338,17 @@ function Set-Tweak {
     $errors = @()
     foreach ($s in $Tweak.Settings) {
         try {
-            if ($Enable) {
+            if ($s.Type -eq 'BinaryBit') {
+                $cur = Get-RegValue $s.Path $s.Name
+                if (-not $cur.Exists -or @($cur.Value).Count -le $s.Index) {
+                    throw "Windows hasn't created this setting yet."
+                }
+                $bytes = [byte[]]@($cur.Value)
+                if ($Enable) { $bytes[$s.Index] = $bytes[$s.Index] -bor $s.Mask }
+                else { $bytes[$s.Index] = $bytes[$s.Index] -band (255 - $s.Mask) }
+                Set-RegValue $s.Path $s.Name $bytes 'Binary'
+            }
+            elseif ($Enable) {
                 Set-RegValue $s.Path $s.Name $s.On $s.Type
             }
             elseif ($null -eq $s.Default) {
@@ -536,6 +564,50 @@ function Get-RecommendedSwitches {
     $switches
 }
 
+# Ready-made combinations of switches and an accent color. A look only sets
+# the options it lists and leaves the rest alone.
+function Get-Looks {
+    $clean = Get-RecommendedSwitches
+    $clean['dark-mode'] = $false
+    $clean['explorer-this-pc'] = $true
+    $tidyTaskbar = @{
+        'hide-search' = $true; 'hide-taskview' = $true; 'hide-widgets' = $true
+        'hide-chat' = $true; 'hide-copilot' = $true; 'no-search-highlights' = $true
+    }
+    $midnight = $tidyTaskbar.Clone()
+    foreach ($k in 'dark-mode', 'transparency', 'accent-titlebars', 'accent-taskbar', 'no-suggestions') { $midnight[$k] = $true }
+    $wallpaper = $tidyTaskbar.Clone()
+    foreach ($k in 'hide-desktop-icons', 'taskbar-autohide', 'hide-spotlight-icon', 'dark-mode', 'transparency') { $wallpaper[$k] = $true }
+    @(
+        [pscustomobject]@{
+            Id = 'clean'; Name = 'Clean & light'; Accent = $null; Switches = $clean
+            Description = 'Everything from Recommended, in light mode: a tidy taskbar and Start, no ads, no clutter.'
+        }
+        [pscustomobject]@{
+            Id = 'midnight'; Name = 'Midnight'; Accent = '#7C6CF2'; Switches = $midnight
+            Description = 'Dark mode with see-through glass, and a purple accent on title bars, Start and the taskbar.'
+        }
+        [pscustomobject]@{
+            Id = 'wallpaper'; Name = 'Wallpaper first'; Accent = $null; Switches = $wallpaper
+            Description = 'Made for Wallpaper Engine: no desktop icons, a taskbar that hides itself, dark see-through menus.'
+        }
+        [pscustomobject]@{
+            Id = 'classic'; Name = 'Classic'; Accent = '#0078D4'
+            Description = 'Feels like older Windows: icons on the left, labelled taskbar buttons, the full right-click menu and blue title bars.'
+            Switches = @{
+                'taskbar-left' = $true; 'taskbar-never-combine' = $true; 'classic-menu' = $true
+                'explorer-this-pc' = $true; 'clock-seconds' = $true; 'dark-mode' = $false
+                'accent-titlebars' = $true; 'accent-taskbar' = $false
+            }
+        }
+    )
+}
+
+function Find-Look {
+    param([string]$Name)
+    Get-Looks | Where-Object { $_.Id -eq $Name -or $_.Name -eq $Name } | Select-Object -First 1
+}
+
 function Export-GlowProfile {
     param([string]$Path, [System.Collections.IDictionary]$Switches, [string]$Accent)
     $data = [ordered]@{ app = 'Glow'; version = 1; switches = $Switches }
@@ -573,7 +645,7 @@ function Import-GlowProfile {
 function Invoke-GlowCommand {
     param(
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
-        [string]$Accent, [switch]$Undo, [switch]$NoRestart
+        [string]$Accent, [string]$Look, [switch]$Undo, [switch]$NoRestart
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -612,7 +684,17 @@ function Invoke-GlowCommand {
     }
 
     $desired = @{}
+    $lookAccent = $null
     if ($Recommended) { $desired = Get-RecommendedSwitches }
+    if ($Look) {
+        $chosen = Find-Look $Look
+        if (-not $chosen) {
+            Write-Warning "There's no look called '$Look'. Try: $((Get-Looks | ForEach-Object Id) -join ', ')"
+            return 1
+        }
+        foreach ($k in $chosen.Switches.Keys) { $desired[$k] = $chosen.Switches[$k] }
+        if ($chosen.Accent -and -not $Accent) { $lookAccent = $chosen.Accent }
+    }
     if ($Load) {
         try { $file = Import-GlowProfile -Path $Load }
         catch { Write-Warning "Couldn't load ${Load}: $($_.Exception.Message)"; return 1 }
@@ -620,6 +702,7 @@ function Invoke-GlowCommand {
         foreach ($k in $file.Switches.Keys) { $desired[$k] = $file.Switches[$k] }
         if ($file.Accent -and -not $Accent) { $Accent = $file.Accent }
     }
+    if (-not $Accent -and $lookAccent) { $Accent = $lookAccent }
     $result = Invoke-Changes -Desired $desired -IsWin11 $isWin11 -IsAdmin $isAdmin -Accent $Accent
     foreach ($s in $result.Skipped) { Write-Warning "Skipped $s" }
     foreach ($e in $result.Errors) { Write-Warning $e }
@@ -803,16 +886,29 @@ function Get-WindowXaml {
                    Foreground="#A8A8BC" Margin="0,2,0,0" TextWrapping="Wrap"/>
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,8,0,0">
-        <Button x:Name="LoadButton" Style="{StaticResource BaseButton}" Content="Load setup"/>
-        <Button x:Name="SaveButton" Style="{StaticResource BaseButton}" Content="Save setup"/>
+        <Button x:Name="LoadButton" Style="{StaticResource BaseButton}" Content="Load setup" ToolTip="Ctrl+O"/>
+        <Button x:Name="SaveButton" Style="{StaticResource BaseButton}" Content="Save setup" ToolTip="Ctrl+S"/>
       </StackPanel>
     </Grid>
 
-    <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,18,0,14">
-      <RadioButton x:Name="NavTaskbar" Style="{StaticResource NavButton}" Content="Taskbar &amp; Start" IsChecked="True"/>
-      <RadioButton x:Name="NavEffects" Style="{StaticResource NavButton}" Content="Window effects"/>
-      <RadioButton x:Name="NavDeclutter" Style="{StaticResource NavButton}" Content="Declutter"/>
-    </StackPanel>
+    <Grid Grid.Row="1" Margin="0,18,0,14">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <WrapPanel Grid.Column="0" VerticalAlignment="Center">
+        <RadioButton x:Name="NavLooks" Style="{StaticResource NavButton}" Content="Looks" IsChecked="True"/>
+        <RadioButton x:Name="NavTaskbar" Style="{StaticResource NavButton}" Content="Taskbar &amp; Start"/>
+        <RadioButton x:Name="NavEffects" Style="{StaticResource NavButton}" Content="Window effects"/>
+        <RadioButton x:Name="NavDeclutter" Style="{StaticResource NavButton}" Content="Declutter"/>
+      </WrapPanel>
+      <Grid Grid.Column="1" Width="190" VerticalAlignment="Center" Margin="12,0,0,0">
+        <TextBox x:Name="SearchBox" Padding="10,6" Background="#1E1E2A" Foreground="#ECECF4"
+                 BorderBrush="#33334A" CaretBrush="#ECECF4" VerticalContentAlignment="Center"/>
+        <TextBlock x:Name="SearchHint" Text="Search options (Ctrl+F)" Foreground="#6A6A80"
+                   Margin="13,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+      </Grid>
+    </Grid>
 
     <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
       <StackPanel x:Name="TweakList"/>
@@ -832,7 +928,7 @@ function Get-WindowXaml {
         <Button x:Name="AdminButton" Style="{StaticResource BaseButton}" Content="Run as admin" Visibility="Collapsed"/>
         <Button x:Name="RecommendedButton" Style="{StaticResource BaseButton}" Content="Recommended"/>
         <Button x:Name="UndoButton" Style="{StaticResource BaseButton}" Content="Undo all"/>
-        <Button x:Name="ApplyButton" Style="{StaticResource PrimaryButton}" Content="Apply"/>
+        <Button x:Name="ApplyButton" Style="{StaticResource PrimaryButton}" Content="Apply" ToolTip="Ctrl+Enter"/>
       </StackPanel>
     </Grid>
   </Grid>
@@ -1037,7 +1133,125 @@ function Get-PendingCount {
     (Get-PendingRows).Count + $(if ($script:AccentPending) { 1 } else { 0 })
 }
 
+function New-LookCard {
+    param($Window, $Look)
+
+    $bar = New-Object Windows.Controls.Border
+    $bar.Width = 6
+    $bar.CornerRadius = '3'
+    $bar.Margin = '0,2,14,2'
+    $bar.Background = ConvertTo-Brush $(if ($Look.Accent) { $Look.Accent } else { '#55556E' })
+
+    $title = New-Object Windows.Controls.TextBlock
+    $title.Text = $Look.Name
+    $title.FontSize = 15
+    $title.FontWeight = [Windows.FontWeights]::SemiBold
+
+    $desc = New-Object Windows.Controls.TextBlock
+    $desc.Text = $Look.Description
+    $desc.Foreground = ConvertTo-Brush '#9A9AB0'
+    $desc.FontSize = 12
+    $desc.TextWrapping = 'Wrap'
+    $desc.Margin = '0,3,0,0'
+
+    $text = New-Object Windows.Controls.StackPanel
+    $text.Margin = '0,0,16,0'
+    [void]$text.Children.Add($title)
+    [void]$text.Children.Add($desc)
+
+    $use = New-Object Windows.Controls.Button
+    $use.Style = $Window.FindResource('BaseButton')
+    $use.Content = 'Use this look'
+    $use.VerticalAlignment = 'Center'
+    $use.Tag = $Look
+    $use.Add_Click({ param($src, $e) Use-Look $src.Tag })
+
+    $grid = New-Object Windows.Controls.Grid
+    foreach ($w in 'Auto', '*', 'Auto') {
+        $cd = New-Object Windows.Controls.ColumnDefinition
+        $cd.Width = $w
+        [void]$grid.ColumnDefinitions.Add($cd)
+    }
+    [Windows.Controls.Grid]::SetColumn($text, 1)
+    [Windows.Controls.Grid]::SetColumn($use, 2)
+    foreach ($c in $bar, $text, $use) { [void]$grid.Children.Add($c) }
+
+    $card = New-Object Windows.Controls.Border
+    $card.CornerRadius = '10'
+    $card.Background = ConvertTo-Brush '#1E1E2A'
+    $card.BorderBrush = ConvertTo-Brush '#2A2A3A'
+    $card.BorderThickness = '1'
+    $card.Padding = '14,14'
+    $card.Margin = '0,0,0,8'
+    $card.Child = $grid
+    $card
+}
+
+# Sets the switches (and accent) to a set of choices without applying them.
+# Returns the titles of options this PC can't use.
+function Set-Choices {
+    param([hashtable]$Switches, [string]$Accent)
+    $skipped = @()
+    foreach ($r in $script:Rows) {
+        if (-not $Switches.ContainsKey($r.Tweak.Id)) { continue }
+        $want = [bool]$Switches[$r.Tweak.Id]
+        if ($r.Switch.IsEnabled) { $r.Switch.IsChecked = $want }
+        elseif ($want -ne $r.IsOn) { $skipped += $r.Tweak.Title }
+    }
+    if ($Accent) {
+        $script:AccentPending = if ($Accent -eq $script:AccentCurrent) { $null } else { $Accent }
+        Update-AccentCard
+    }
+    Update-Buttons
+    $skipped
+}
+
+function Use-Look($Look) {
+    $skipped = @(Set-Choices -Switches $Look.Switches -Accent $Look.Accent)
+    $msg = "Picked the $($Look.Name) look. Click Apply to use it."
+    if ((Get-PendingCount) -eq 0) { $msg = "You already have the $($Look.Name) look." }
+    if ($skipped) { $msg += "`nNot available on this PC: " + ($skipped -join ', ') }
+    Set-Status $msg
+}
+
+function Update-Highlights {
+    $pendingBrush = ConvertTo-Brush '#7C6CF2'
+    $normalBrush = ConvertTo-Brush '#2A2A3A'
+    foreach ($r in $script:Rows) {
+        $isPending = $r.Switch.IsEnabled -and ([bool]$r.Switch.IsChecked -ne $r.IsOn)
+        $r.Card.BorderBrush = if ($isPending) { $pendingBrush } else { $normalBrush }
+    }
+    $script:AccentCard.BorderBrush = if ($script:AccentPending) { $pendingBrush } else { $normalBrush }
+}
+
+function Test-Match([string]$Text, [string]$Query) {
+    $Text.IndexOf($Query, [StringComparison]::OrdinalIgnoreCase) -ge 0
+}
+
+# Shows the current tab, or everything that matches the search box.
+function Update-Visibility {
+    $q = $script:SearchBox.Text.Trim()
+    $script:SearchHint.Visibility = if ($script:SearchBox.Text) { 'Collapsed' } else { 'Visible' }
+    $shown = 0
+    foreach ($r in $script:Rows) {
+        $visible = if ($q) { (Test-Match "$($r.Tweak.Title) $($r.Tweak.Description)" $q) } else { $r.Tweak.Group -eq $script:CurrentGroup }
+        $r.Card.Visibility = if ($visible) { 'Visible' } else { 'Collapsed' }
+        if ($visible) { $shown++ }
+    }
+    $accentVisible = if ($q) { Test-Match 'Accent color colour hex wallpaper' $q } else { $script:CurrentGroup -eq 'Effects' }
+    $script:AccentCard.Visibility = if ($accentVisible) { 'Visible' } else { 'Collapsed' }
+    if ($accentVisible) { $shown++ }
+    foreach ($c in $script:LookCards) {
+        $visible = if ($q) { Test-Match "$($c.Tag.Name) $($c.Tag.Description) look" $q } else { $script:CurrentGroup -eq 'Looks' }
+        $c.Visibility = if ($visible) { 'Visible' } else { 'Collapsed' }
+        if ($visible) { $shown++ }
+    }
+    $script:NoResults.Text = "Nothing matches '$q'."
+    $script:NoResults.Visibility = if ($q -and $shown -eq 0) { 'Visible' } else { 'Collapsed' }
+}
+
 function Update-Buttons {
+    Update-Highlights
     $n = Get-PendingCount
     $script:ApplyButton.IsEnabled = $n -gt 0
     $script:ApplyButton.Content = if ($n -eq 0) { 'Apply' } elseif ($n -eq 1) { 'Apply 1 change' } else { "Apply $n changes" }
@@ -1045,10 +1259,9 @@ function Update-Buttons {
 }
 
 function Show-Group([string]$Group) {
-    foreach ($r in $script:Rows) {
-        $r.Card.Visibility = if ($r.Tweak.Group -eq $Group) { 'Visible' } else { 'Collapsed' }
-    }
-    $script:AccentCard.Visibility = if ($Group -eq 'Effects') { 'Visible' } else { 'Collapsed' }
+    $script:CurrentGroup = $Group
+    if ($script:SearchBox.Text) { $script:SearchBox.Text = '' }
+    Update-Visibility
 }
 
 function Set-Status([string]$Text) { $script:StatusText.Text = $Text }
@@ -1129,18 +1342,7 @@ function Invoke-LoadSetup {
     if (-not $dlg.ShowDialog($script:Window)) { return }
     try { $file = Import-GlowProfile -Path $dlg.FileName }
     catch { Set-Status "Couldn't load that file: $($_.Exception.Message)"; return }
-    $skipped = @()
-    foreach ($r in $script:Rows) {
-        if (-not $file.Switches.ContainsKey($r.Tweak.Id)) { continue }
-        $want = $file.Switches[$r.Tweak.Id]
-        if ($r.Switch.IsEnabled) { $r.Switch.IsChecked = $want }
-        elseif ($want -ne $r.IsOn) { $skipped += $r.Tweak.Title }
-    }
-    if ($file.Accent) {
-        $script:AccentPending = if ($file.Accent -eq $script:AccentCurrent) { $null } else { $file.Accent }
-        Update-AccentCard
-        Update-Buttons
-    }
+    $skipped = @(Set-Choices -Switches $file.Switches -Accent $file.Accent)
     $msg = "Loaded $([IO.Path]::GetFileName($dlg.FileName)). Click Apply to use it."
     if ($skipped) { $msg += "`nNot available on this PC: " + ($skipped -join ', ') }
     if ($file.Unknown) { $msg += "`nIgnored options this version of Glow doesn't know: " + ($file.Unknown -join ', ') }
@@ -1187,6 +1389,17 @@ function Show-GlowWindow {
     $script:IsAdmin = Test-IsAdmin
     $isAdmin = $script:IsAdmin
 
+    $script:SearchBox = $script:Window.FindName('SearchBox')
+    $script:SearchHint = $script:Window.FindName('SearchHint')
+
+    $script:LookCards = @()
+    foreach ($look in Get-Looks) {
+        $card = New-LookCard -Window $script:Window -Look $look
+        $card.Tag = $look
+        [void]$list.Children.Add($card)
+        $script:LookCards += $card
+    }
+
     $script:Rows = @()
     $script:AccentCard = New-AccentCard -Window $script:Window
     $lastEffects = (Get-Tweaks | Where-Object Group -eq 'Effects' | Select-Object -Last 1).Id
@@ -1201,10 +1414,16 @@ function Show-GlowWindow {
         if ($t.Id -eq $lastEffects) { [void]$list.Children.Add($script:AccentCard) }
     }
 
+    $script:NoResults = New-Object Windows.Controls.TextBlock
+    $script:NoResults.Foreground = ConvertTo-Brush '#9A9AB0'
+    $script:NoResults.Margin = '4,8,0,0'
+    [void]$list.Children.Add($script:NoResults)
+
     if (-not $isAdmin -and ($script:Rows | Where-Object { $_.Tweak.NeedsAdmin })) {
         $adminButton.Visibility = 'Visible'
     }
 
+    $script:Window.FindName('NavLooks').Add_Checked({ Show-Group 'Looks' })
     $script:Window.FindName('NavTaskbar').Add_Checked({ Show-Group 'Taskbar' })
     $script:Window.FindName('NavEffects').Add_Checked({ Show-Group 'Effects' })
     $script:Window.FindName('NavDeclutter').Add_Checked({ Show-Group 'Declutter' })
@@ -1215,9 +1434,22 @@ function Show-GlowWindow {
     $script:Window.FindName('SaveButton').Add_Click({ Invoke-SaveSetup })
     $script:Window.FindName('LoadButton').Add_Click({ Invoke-LoadSetup })
     $script:Window.Add_SourceInitialized({ param($src, $e) Enable-DarkTitleBar $src })
+    $script:SearchBox.Add_TextChanged({ Update-Visibility })
+    $script:SearchBox.Add_KeyDown({ param($src, $e) if ($e.Key -eq 'Escape') { $src.Text = '' } })
+    $script:Window.Add_PreviewKeyDown({
+            param($src, $e)
+            if ([Windows.Input.Keyboard]::Modifiers -ne 'Control') { return }
+            switch ($e.Key.ToString()) {
+                'Return' { $e.Handled = $true; Invoke-Apply }
+                'S' { $e.Handled = $true; Invoke-SaveSetup }
+                'O' { $e.Handled = $true; Invoke-LoadSetup }
+                'F' { $e.Handled = $true; [void]$script:SearchBox.Focus(); $script:SearchBox.SelectAll() }
+            }
+        })
 
+    $script:CurrentGroup = 'Looks'
     Update-Rows
-    Show-Group 'Taskbar'
+    Show-Group 'Looks'
     Set-Status ''
     [void]$script:Window.ShowDialog()
 }
@@ -1233,8 +1465,8 @@ if ($env:OS -ne 'Windows_NT') {
     return
 }
 
-if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Undo) {
-    exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Undo:$Undo -NoRestart:$NoRestart)
+if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $Undo) {
+    exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look -Undo:$Undo -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.

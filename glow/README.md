@@ -8,7 +8,7 @@ Glow never touches your wallpaper, so it works alongside Wallpaper Engine.
 
 1. Download this repository (on GitHub: **Code → Download ZIP**) and unzip it.
 2. Open the `glow` folder and double-click **`Glow.cmd`**.
-3. Flip the switches you want, or click **Recommended**, then click **Apply**.
+3. Pick a look on the **Looks** tab, or flip the switches you want (or click **Recommended**), then click **Apply**.
 
 Nothing to install, and it doesn't need administrator rights except for one option (see below).
 
@@ -16,9 +16,21 @@ If Windows shows "Windows protected your PC", click **More info → Run anyway**
 
 When you click **Apply**, the taskbar restarts for a moment so the changes show up. Any open File Explorer windows will close.
 
+## Looks
+
+One click sets several options at once. You still review them and click **Apply**:
+
+- **Clean & light:** everything from Recommended, in light mode.
+- **Midnight:** dark mode, see-through glass and a purple accent on title bars, Start and the taskbar.
+- **Wallpaper first:** made for Wallpaper Engine: no desktop icons, an auto-hiding taskbar, dark see-through menus.
+- **Classic:** icons on the left, labelled taskbar buttons, the full right-click menu and blue title bars.
+
+A look only changes the options it's about and leaves the rest as they are.
+
 ## What it can change
 
 **Taskbar & Start**
+- Auto-hide the taskbar
 - Move taskbar icons to the left *(Windows 11)*
 - Show labels, never combine taskbar buttons
 - Show seconds on the clock
@@ -47,6 +59,12 @@ When you click **Apply**, the taskbar restarts for a moment so the changes show 
 
 Options marked *(11)* are greyed out on Windows 10.
 
+## Handy extras
+
+- **Search** (top right) finds any option across all the tabs.
+- Options you've changed but not applied yet get a purple outline.
+- Keyboard shortcuts: **Ctrl+Enter** apply, **Ctrl+S** save setup, **Ctrl+O** load setup, **Ctrl+F** search, **Esc** clears the search.
+
 ## Save and load your setup
 
 Click **Save setup** to save your switches and accent color to a `.glow.json` file. Click **Load setup** to load one, on this PC or another, then click **Apply**. Options that don't exist on that PC (for example, Windows 11 options on Windows 10) are skipped, and Glow tells you which.
@@ -59,6 +77,7 @@ Everything also works without the window, from PowerShell in the `glow` folder:
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -List
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Recommended
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Accent '#7C6CF2'
+powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Look wallpaper
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Save my-setup.glow.json
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Load my-setup.glow.json
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
@@ -66,7 +85,8 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 
 - `-List` shows every option and whether it's on.
 - `-Recommended` and `-Load` switch options on (and `-Load` switches them off too, to match the file).
-- `-Accent` sets the accent color. It can be combined with `-Recommended` or `-Load`, and wins over the color in a setup file.
+- `-Look` applies a look: `clean`, `midnight`, `wallpaper` or `classic`.
+- `-Accent` sets the accent color. It can be combined with `-Recommended` or `-Load`, and wins over the color in a setup file or look.
 - Add `-NoRestart` to skip restarting the taskbar.
 
 ## Undo
