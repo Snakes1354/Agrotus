@@ -14,7 +14,7 @@ Nothing to install, and it doesn't need administrator rights except for one opti
 
 If Windows shows "Windows protected your PC", click **More info → Run anyway**. That appears for any downloaded script.
 
-When you click **Apply**, the taskbar restarts for a moment so the changes show up. Any open File Explorer windows will close.
+Some changes need the taskbar to restart for a moment, which closes any open File Explorer windows. Glow warns you above the buttons when that's going to happen. Changes like dark mode, transparency and title bar colors apply straight away without a restart.
 
 ## Looks
 
@@ -25,7 +25,7 @@ One click sets several options at once. You still review them and click **Apply*
 - **Wallpaper first:** made for Wallpaper Engine: no desktop icons, an auto-hiding taskbar, dark see-through menus.
 - **Classic:** icons on the left, labelled taskbar buttons, the full right-click menu and blue title bars.
 
-A look only changes the options it's about and leaves the rest as they are.
+A look only changes the options it's about and leaves the rest as they are. Each look says how many things it would change on your PC.
 
 ## What it can change
 
@@ -36,6 +36,7 @@ A look only changes the options it's about and leaves the rest as they are.
 - Show seconds on the clock
 - End task from the taskbar right-click menu *(11)*
 - Hide the search box, Task View, Widgets *(11)*, Chat *(11)* and Copilot *(11)* buttons
+- Hide badges (unread counts and dots) on taskbar apps *(11)*
 - Show more pinned apps in Start *(11)*
 - Hide recommendations in Start *(11)*
 - No web results in Start search: needs administrator; click **Run as admin** in Glow
@@ -51,13 +52,15 @@ A look only changes the options it's about and leaves the rest as they are.
 
 **Declutter**
 - Hide desktop icons (good with Wallpaper Engine; your files stay in the Desktop folder)
-- Stop suggestions and ads in Start, Settings and tips
+- Stop suggestions and ads in Start, Settings and tips, including the "Get even more out of Windows" screen
 - No tips on the lock screen
 - No doodles, trending searches or highlights in the search box
 - Hide the Spotlight "Learn about this picture" desktop icon *(11)*
 - Hide recent files and frequent folders in File Explorer
 - Compact File Explorer, with tighter spacing *(11)*
 - Open File Explorer to This PC
+- Show file extensions
+- No Sticky Keys pop-up when you press Shift five times (after you sign out and back in)
 - Full right-click menu, without "Show more options" *(11)*
 
 Options marked *(11)* are greyed out on Windows 10.
@@ -104,6 +107,12 @@ Before Glow changes a setting for the first time, it saves the original value to
 Glow only changes settings for your own Windows account (the `HKEY_CURRENT_USER` part of the registry). The "no web results" option writes a per-user policy, which is why it needs administrator rights.
 
 If Windows refuses a change (newer Windows 11 versions lock the Widgets setting, for example), Glow tells you, with a tip on where to change it in Settings instead.
+
+## Speed
+
+- Glow compiles a little native code (for the dark title bar and color refresh) the first time it runs and keeps it in `%LOCALAPPDATA%\Glow`, so later starts skip that step.
+- Flipping switches, picking a look or loading a setup updates the window once, not once per switch.
+- The taskbar only restarts when a change needs it.
 
 ## Tests
 

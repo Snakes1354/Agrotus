@@ -58,11 +58,25 @@ function Send-ColorChange { }
 # Stand-in window controls, so the window's logic runs without WPF.
 function F([hashtable]$Properties) { [pscustomobject]$Properties }
 function ConvertTo-Brush([string]$Color) { $Color }
+# A switch that, like WPF's Checked/Unchecked events, updates the buttons
+# whenever its value changes.
+function New-FakeSwitch([bool]$Enabled) {
+    $o = [pscustomobject]@{ IsEnabled = $Enabled; Value = $false }
+    $o | Add-Member -MemberType ScriptProperty -Name IsChecked -Value { $this.Value } -SecondValue {
+        param($v)
+        if ([bool]$v -ne $this.Value) { $this.Value = [bool]$v; Update-Buttons }
+    }
+    $o
+}
+
 function Set-FakeWindow {
     $script:AccentCurrent = $null; $script:AccentPending = $null
     $script:ScheduleCurrent = $null; $script:CurrentGroup = 'Looks'
-    $script:IsWin11 = $true; $script:IsAdmin = $false
+    $script:IsWin11 = $true; $script:IsAdmin = $false; $script:HasBackup = $false
     $script:Window = F @{ Cursor = $null }
+    $script:RestartNote = F @{ Text = '' }
+    $script:LookCountText = @{}
+    foreach ($l in Get-Looks) { $script:LookCountText[$l.Id] = F @{ Text = '' } }
     $script:Window | Add-Member -MemberType ScriptMethod -Name Activate -Value { $true }
     $script:ApplyButton = F @{ IsEnabled = $false; Content = '' }
     $script:UndoButton = F @{ IsEnabled = $false }
@@ -84,7 +98,7 @@ function Set-FakeWindow {
             F @{
                 Tweak = $_; IsOn = $false
                 Card = (F @{ Visibility = ''; BorderBrush = '' })
-                Switch = (F @{ IsChecked = $false; IsEnabled = (-not (Get-Availability $_ $true $false)) })
+                Switch = (New-FakeSwitch (-not (Get-Availability $_ $true $false)))
             }
         })
 }
@@ -582,6 +596,68 @@ Test 'window: a bad schedule time stops Apply before anything changes' {
     Invoke-Apply
     Assert ($script:StatusText.Text -like "Dark mode schedule:*isn't a time*") "status: $($script:StatusText.Text)"
     Assert (-not (Get-TweakState (Tweak 'clock-seconds'))) 'nothing should have changed'
+}
+
+Test 'only changes that need it restart the taskbar' {
+    Assert (-not (Invoke-Changes -Desired @{ 'dark-mode' = $true } -IsWin11 $true -IsAdmin $false).NeedsRestart) 'dark mode should not need a restart'
+    Assert ((Invoke-Changes -Desired @{ 'clock-seconds' = $true } -IsWin11 $true -IsAdmin $false).NeedsRestart) 'clock seconds should need a restart'
+    Assert ((Invoke-Changes -IsWin11 $true -IsAdmin $false -Accent '#E81123').NeedsRestart) 'accent should need a restart'
+    Assert ((Invoke-GlowCommand -On 'transparency,no-sticky-keys' 6>$null) -eq 0) 'command failed'
+    Assert ($script:Restarts -eq 0) "restarted $script:Restarts times for changes that don't need it"
+}
+
+Test 'native code compiles once, then loads from the saved copy' {
+    $glow = Join-Path $PSScriptRoot '..\Glow.ps1'
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $probe = ". '$glow' -NoGui; `$script:DataDir = '$($script:DataDir)'; `$ok = Initialize-Native; `$t = [bool]('GlowNative.Win32' -as [type]); `"`$ok `$t`""
+    $first = Measure-Command { $out1 = pwsh -NoProfile -Command $probe }
+    $dll = @(Get-ChildItem -LiteralPath $script:DataDir -Filter 'GlowNative-*.dll')
+    Assert ($dll.Count -eq 1) "expected one saved DLL, found $($dll.Count)"
+    $second = Measure-Command { $out2 = pwsh -NoProfile -Command $probe }
+    Assert ("$out1" -eq 'True True' -and "$out2" -eq 'True True') "native code not ready: '$out1' / '$out2'"
+    Assert (@(Get-ChildItem -LiteralPath $script:DataDir -Filter 'GlowNative-*.dll').Count -eq 1) 'second run should reuse the DLL'
+    Write-Host ("        first run {0:N0} ms, second run {1:N0} ms" -f $first.TotalMilliseconds, $second.TotalMilliseconds)
+}
+
+Test 'window: loading and picking a look update the buttons once' {
+    foreach ($id in 'dark-mode', 'clock-seconds', 'hide-search', 'show-extensions') { Set-Tweak (Tweak $id) $true | Out-Null }
+    Set-FakeWindow
+    $before = $script:ButtonUpdates
+    Update-Rows
+    Assert ($script:ButtonUpdates - $before -eq 1) "first load updated the buttons $($script:ButtonUpdates - $before) times"
+    $before = $script:ButtonUpdates
+    Use-Look (Find-Look 'classic')
+    Assert ($script:ButtonUpdates - $before -eq 1) "picking a look updated the buttons $($script:ButtonUpdates - $before) times"
+    $before = $script:ButtonUpdates
+    Invoke-Recommended
+    Assert ($script:ButtonUpdates - $before -eq 1) "Recommended updated the buttons $($script:ButtonUpdates - $before) times"
+}
+
+Test 'window: the restart warning only shows when it applies' {
+    Set-FakeWindow; Update-Rows
+    (Row 'dark-mode').Switch.IsChecked = $true
+    Assert ($script:RestartNote.Text -eq '') 'dark mode alone should not warn'
+    (Row 'clock-seconds').Switch.IsChecked = $true
+    Assert ($script:RestartNote.Text -like '*File Explorer windows will close*') 'clock seconds should warn'
+    Invoke-Apply
+    Assert ($script:Restarts -eq 1 -and $script:RestartNote.Text -eq '') 'after applying, no warning'
+}
+
+Test 'window: looks say how much they would change' {
+    Set-FakeWindow; Update-Rows
+    Assert ($script:LookCountText['midnight'].Text -match '^Changes \d+ things on this PC$') "midnight says '$($script:LookCountText['midnight'].Text)'"
+    Use-Look (Find-Look 'midnight'); Invoke-Apply
+    Assert ($script:LookCountText['midnight'].Text -eq 'You have this look already') "after applying: '$($script:LookCountText['midnight'].Text)'"
+}
+
+Test 'speed: window logic stays quick' {
+    foreach ($t in Get-Tweaks) { if ($t.Settings[0].Type -ne 'BinaryBit') { Set-Tweak $t $true | Out-Null } }
+    Set-FakeWindow
+    $load = (Measure-Command { Update-Rows; Update-Visibility }).TotalMilliseconds
+    $flip = (Measure-Command { (Row 'clock-seconds').Switch.IsChecked = $false }).TotalMilliseconds
+    $look = (Measure-Command { Use-Look (Find-Look 'classic') }).TotalMilliseconds
+    Write-Host ("        load {0:N0} ms, flip {1:N0} ms, look {2:N0} ms" -f $load, $flip, $look)
+    Assert ($load -lt 1000 -and $flip -lt 200 -and $look -lt 500) 'too slow'
 }
 
 Write-Host ""

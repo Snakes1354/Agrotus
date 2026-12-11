@@ -75,6 +75,15 @@ $ErrorActionPreference = 'Stop'
 
 $script:DataDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Glow'
 
+# Caches and window state. Set here so strict mode never sees them unset.
+$script:TweakCache = $null
+$script:LooksCache = $null
+$script:BrushCache = @{}
+$script:LookCountText = @{}
+$script:Batch = 0
+$script:ButtonUpdates = 0
+$script:HasBackup = $false
+
 # ---------------------------------------------------------------------------
 # Registry access. Kept to three small functions so the tests can swap them.
 # ---------------------------------------------------------------------------
@@ -159,16 +168,20 @@ function New-Tweak {
         [switch]$Win11Only,
         [switch]$NeedsAdmin,
         [switch]$Recommended,
+        # Windows picks this change up without restarting Explorer.
+        [switch]$NoRestart,
         [string]$Hint = ''
     )
     [pscustomobject]@{
         Id = $Id; Group = $Group; Title = $Title; Description = $Description
         Settings = $Settings; Win11Only = [bool]$Win11Only; NeedsAdmin = [bool]$NeedsAdmin
-        Recommended = [bool]$Recommended; Hint = $Hint
+        Recommended = [bool]$Recommended; NeedsRestart = -not $NoRestart; Hint = $Hint
     }
 }
 
+# The list is built once and reused; nothing changes it afterwards.
 function Get-Tweaks {
+    if ($script:TweakCache) { return $script:TweakCache }
     $adv     = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
     $explorer = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer'
     $search  = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search'
@@ -180,7 +193,7 @@ function Get-Tweaks {
     $policy  = 'HKCU:\Software\Policies\Microsoft\Windows\Explorer'
     $menuKey = 'HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}'
 
-    @(
+    $script:TweakCache = @(
         # --- Taskbar & Start -------------------------------------------------
         New-Tweak -Id 'taskbar-left' -Group Taskbar -Win11Only `
             -Title 'Move taskbar icons to the left' `
@@ -213,6 +226,11 @@ function Get-Tweaks {
             -Title 'Hide the Chat button' `
             -Description 'Removes the Teams Chat button that some versions of Windows 11 add.' `
             -Settings @(New-Setting $adv 'TaskbarMn' 0 1)
+
+        New-Tweak -Id 'hide-badges' -Group Taskbar -Win11Only `
+            -Title 'Hide badges on taskbar apps' `
+            -Description 'No unread counts or alert dots on taskbar icons.' `
+            -Settings @(New-Setting $adv 'TaskbarBadges' 0 1)
 
         New-Tweak -Id 'hide-copilot' -Group Taskbar -Win11Only -Recommended `
             -Title 'Hide the Copilot button' `
@@ -253,7 +271,7 @@ function Get-Tweaks {
             -Settings @(New-Setting $policy 'DisableSearchBoxSuggestions' 1 $null)
 
         # --- Window effects --------------------------------------------------
-        New-Tweak -Id 'dark-mode' -Group Effects -Recommended `
+        New-Tweak -Id 'dark-mode' -NoRestart -Group Effects -Recommended `
             -Title 'Dark mode' `
             -Description 'Dark taskbar, Start menu, File Explorer and apps.' `
             -Settings @(
@@ -261,17 +279,17 @@ function Get-Tweaks {
                 New-Setting $theme 'SystemUsesLightTheme' 0 1
             )
 
-        New-Tweak -Id 'transparency' -Group Effects -Recommended `
+        New-Tweak -Id 'transparency' -NoRestart -Group Effects -Recommended `
             -Title 'Transparency effects' `
             -Description 'See-through, blurred taskbar, Start menu and window backgrounds.' `
             -Settings @(New-Setting $theme 'EnableTransparency' 1 1)
 
-        New-Tweak -Id 'accent-titlebars' -Group Effects -Recommended `
+        New-Tweak -Id 'accent-titlebars' -NoRestart -Group Effects -Recommended `
             -Title 'Accent color on title bars and borders' `
             -Description 'Tints the top bar and edge of the active window with your accent color.' `
             -Settings @(New-Setting $dwm 'ColorPrevalence' 1 0)
 
-        New-Tweak -Id 'faster-menus' -Group Effects `
+        New-Tweak -Id 'faster-menus' -NoRestart -Group Effects `
             -Title 'Snappier menus' `
             -Description 'Menus open faster when you hover over them. Takes effect after you sign out and back in.' `
             -Settings @(New-Setting 'HKCU:\Control Panel\Desktop' 'MenuShowDelay' '100' '400' -Type String)
@@ -287,7 +305,7 @@ function Get-Tweaks {
             -Description 'A clean desktop that shows off your wallpaper. Your files stay in the Desktop folder.' `
             -Settings @(New-Setting $adv 'HideIcons' 1 0)
 
-        New-Tweak -Id 'no-suggestions' -Group Declutter -Recommended `
+        New-Tweak -Id 'no-suggestions' -NoRestart -Group Declutter -Recommended `
             -Title 'Stop suggestions and ads' `
             -Description 'No suggested apps in Start, tips popping up, or "finish setting up" nags.' `
             -Settings @(
@@ -296,10 +314,11 @@ function Get-Tweaks {
                 New-Setting $cdm 'SubscribedContent-338389Enabled' 0 1
                 New-Setting $cdm 'SubscribedContent-353694Enabled' 0 1
                 New-Setting $cdm 'SubscribedContent-353696Enabled' 0 1
+                New-Setting 'HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement' 'ScoobeSystemSettingEnabled' 0 1
                 New-Setting $cdm 'SoftLandingEnabled' 0 1
             )
 
-        New-Tweak -Id 'no-lockscreen-tips' -Group Declutter -Recommended `
+        New-Tweak -Id 'no-lockscreen-tips' -NoRestart -Group Declutter -Recommended `
             -Title 'No tips on the lock screen' `
             -Description 'Removes fun facts and tips from the lock screen.' `
             -Settings @(
@@ -330,6 +349,16 @@ function Get-Tweaks {
             -Description 'Tighter spacing in File Explorer, so you see more files at once.' `
             -Settings @(New-Setting $adv 'UseCompactMode' 1 0)
 
+        New-Tweak -Id 'show-extensions' -Group Declutter `
+            -Title 'Show file extensions' `
+            -Description 'See .jpg, .pdf or .exe at the end of file names, so you can tell files apart.' `
+            -Settings @(New-Setting $adv 'HideFileExt' 0 1)
+
+        New-Tweak -Id 'no-sticky-keys' -NoRestart -Group Declutter `
+            -Title 'No Sticky Keys pop-up' `
+            -Description 'Pressing Shift five times (easy to do in games) no longer asks about Sticky Keys. Takes effect after you sign out and back in.' `
+            -Settings @(New-Setting 'HKCU:\Control Panel\Accessibility\StickyKeys' 'Flags' '506' '510' -Type String)
+
         New-Tweak -Id 'explorer-this-pc' -Group Declutter `
             -Title 'Open File Explorer to This PC' `
             -Description 'Start on your drives instead of the Home page.' `
@@ -340,6 +369,7 @@ function Get-Tweaks {
             -Description 'Right-click shows every option straight away, without "Show more options".' `
             -Settings @(New-Setting "$menuKey\InprocServer32" '' '' $null -Type String -CleanupKey $menuKey)
     )
+    $script:TweakCache
 }
 
 # ---------------------------------------------------------------------------
@@ -537,7 +567,7 @@ function Get-CurrentAccent {
 # A tweak-shaped wrapper so the accent settings go through the same backup.
 function Get-AccentTweak {
     param([string]$Hex)
-    [pscustomobject]@{ Id = 'accent'; Title = 'Accent color'; Hint = ''; Settings = @(Get-AccentSettings $Hex) }
+    [pscustomobject]@{ Id = 'accent'; Title = 'Accent color'; Hint = ''; NeedsRestart = $true; Settings = @(Get-AccentSettings $Hex) }
 }
 
 # ---------------------------------------------------------------------------
@@ -689,7 +719,9 @@ function Invoke-Changes {
         Save-Backup -Tweaks @($todo | ForEach-Object { $_.Tweak })
         foreach ($c in $todo) { $errors += @(Set-Tweak $c.Tweak $c.Enable) }
     }
-    [pscustomobject]@{ Changed = $todo.Count; Errors = $errors; Skipped = $skipped }
+    $needsRestart = $false
+    foreach ($c in $todo) { if ($c.Tweak.NeedsRestart) { $needsRestart = $true } }
+    [pscustomobject]@{ Changed = $todo.Count; NeedsRestart = $needsRestart; Errors = $errors; Skipped = $skipped }
 }
 
 function Get-CurrentSwitches {
@@ -707,6 +739,7 @@ function Get-RecommendedSwitches {
 # Ready-made combinations of switches and an accent color. A look only sets
 # the options it lists and leaves the rest alone.
 function Get-Looks {
+    if ($script:LooksCache) { return $script:LooksCache }
     $clean = Get-RecommendedSwitches
     $clean['dark-mode'] = $false
     $clean['explorer-this-pc'] = $true
@@ -718,7 +751,7 @@ function Get-Looks {
     foreach ($k in 'dark-mode', 'transparency', 'accent-titlebars', 'accent-taskbar', 'no-suggestions') { $midnight[$k] = $true }
     $wallpaper = $tidyTaskbar.Clone()
     foreach ($k in 'hide-desktop-icons', 'taskbar-autohide', 'hide-spotlight-icon', 'dark-mode', 'transparency') { $wallpaper[$k] = $true }
-    @(
+    $script:LooksCache = @(
         [pscustomobject]@{
             Id = 'clean'; Name = 'Clean & light'; Accent = $null; Switches = $clean
             Description = 'Everything from Recommended, in light mode: a tidy taskbar and Start, no ads, no clutter.'
@@ -741,6 +774,7 @@ function Get-Looks {
             }
         }
     )
+    $script:LooksCache
 }
 
 function Find-Look {
@@ -884,7 +918,8 @@ function Invoke-GlowCommand {
     $result = Invoke-Changes -Desired $desired -IsWin11 $isWin11 -IsAdmin $isAdmin -Accent $Accent
     foreach ($s in $result.Skipped) { Write-Warning "Skipped $s" }
     foreach ($e in $result.Errors) { Write-Warning $e }
-    if ($result.Changed -and -not $NoRestart) { Restart-Explorer }
+    if ($result.NeedsRestart -and -not $NoRestart) { Restart-Explorer }
+    elseif ($result.Changed) { Send-ColorChange }
     $plural = if ($result.Changed -eq 1) { '' } else { 's' }
     Write-Host "Applied $($result.Changed) change$plural."
     if ($result.Errors) { return 1 }
@@ -925,17 +960,47 @@ function Restart-Explorer {
     Send-ColorChange
 }
 
+$script:NativeSource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace GlowNative {
+    public static class Win32 {
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);
+    }
+}
+'@
+
+# Compiling C# takes a second or more in Windows PowerShell, so it's done
+# once and the result kept next to the backup. Returns $true when ready.
+function Initialize-Native {
+    if ('GlowNative.Win32' -as [type]) { return $true }
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:NativeSource))[0..5] | ForEach-Object { $_.ToString('x2') })
+        $dll = Join-Path $script:DataDir "GlowNative-$hash.dll"
+        if (-not (Test-Path -LiteralPath $dll)) {
+            if (-not (Test-Path -LiteralPath $script:DataDir)) {
+                New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+            }
+            Add-Type -TypeDefinition $script:NativeSource -OutputAssembly $dll -OutputType Library
+        }
+        if (-not ('GlowNative.Win32' -as [type])) { Add-Type -Path $dll }
+        return $true
+    }
+    catch {
+        try { Add-Type -TypeDefinition $script:NativeSource; return $true } catch { return $false }
+    }
+}
+
 # Tells open windows that the theme colors changed, so title bars update.
 function Send-ColorChange {
     try {
-        if (-not ('GlowNative.Broadcast' -as [type])) {
-            Add-Type -Namespace GlowNative -Name Broadcast -MemberDefinition @'
-[DllImport("user32.dll", CharSet = CharSet.Unicode)]
-public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);
-'@
-        }
+        if (-not (Initialize-Native)) { return }
         $result = [UIntPtr]::Zero
-        [void][GlowNative.Broadcast]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'ImmersiveColorSet', 2, 2000, [ref]$result)
+        [void][GlowNative.Win32]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'ImmersiveColorSet', 2, 2000, [ref]$result)
     }
     catch { }
 }
@@ -1100,7 +1165,7 @@ function Get-WindowXaml {
       </Grid.ColumnDefinitions>
       <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
         <TextBlock x:Name="StatusText" TextWrapping="Wrap" Foreground="#ECECF4"/>
-        <TextBlock Text="Applying restarts the taskbar, so open File Explorer windows will close."
+        <TextBlock x:Name="RestartNote"
                    Foreground="#7A7A90" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -1116,47 +1181,53 @@ function Get-WindowXaml {
 }
 
 function ConvertTo-Brush([string]$Color) {
-    (New-Object Windows.Media.BrushConverter).ConvertFromString($Color)
+    $brush = $script:BrushCache[$Color]
+    if (-not $brush) {
+        $brush = [Windows.Media.BrushConverter]::new().ConvertFromString($Color)
+        $brush.Freeze()
+        $script:BrushCache[$Color] = $brush
+    }
+    $brush
 }
 
 function New-TweakRow {
     param($Window, $Tweak, [string]$Unavailable)
 
-    $title = New-Object Windows.Controls.TextBlock
+    $title = [Windows.Controls.TextBlock]::new()
     $title.Text = $Tweak.Title
     $title.FontSize = 14
     $title.FontWeight = [Windows.FontWeights]::SemiBold
     $title.TextWrapping = 'Wrap'
 
-    $desc = New-Object Windows.Controls.TextBlock
+    $desc = [Windows.Controls.TextBlock]::new()
     $desc.Text = if ($Unavailable) { "$($Tweak.Description) ($Unavailable)" } else { $Tweak.Description }
     $desc.Foreground = ConvertTo-Brush '#9A9AB0'
     $desc.FontSize = 12
     $desc.TextWrapping = 'Wrap'
     $desc.Margin = '0,3,0,0'
 
-    $text = New-Object Windows.Controls.StackPanel
+    $text = [Windows.Controls.StackPanel]::new()
     $text.Margin = '0,0,16,0'
     [void]$text.Children.Add($title)
     [void]$text.Children.Add($desc)
 
-    $switch = New-Object Windows.Controls.CheckBox
+    $switch = [Windows.Controls.CheckBox]::new()
     $switch.Style = $Window.FindResource('Switch')
     $switch.VerticalAlignment = 'Center'
     $switch.IsEnabled = -not $Unavailable
     [Windows.Controls.Grid]::SetColumn($switch, 1)
 
-    $grid = New-Object Windows.Controls.Grid
-    $c0 = New-Object Windows.Controls.ColumnDefinition
+    $grid = [Windows.Controls.Grid]::new()
+    $c0 = [Windows.Controls.ColumnDefinition]::new()
     $c0.Width = '*'
-    $c1 = New-Object Windows.Controls.ColumnDefinition
+    $c1 = [Windows.Controls.ColumnDefinition]::new()
     $c1.Width = 'Auto'
     [void]$grid.ColumnDefinitions.Add($c0)
     [void]$grid.ColumnDefinitions.Add($c1)
     [void]$grid.Children.Add($text)
     [void]$grid.Children.Add($switch)
 
-    $card = New-Object Windows.Controls.Border
+    $card = [Windows.Controls.Border]::new()
     $card.CornerRadius = '10'
     $card.Background = ConvertTo-Brush '#1E1E2A'
     $card.BorderBrush = ConvertTo-Brush '#2A2A3A'
@@ -1180,22 +1251,22 @@ function New-TweakRow {
 function New-AccentCard {
     param($Window)
 
-    $title = New-Object Windows.Controls.TextBlock
+    $title = [Windows.Controls.TextBlock]::new()
     $title.Text = 'Accent color'
     $title.FontSize = 14
     $title.FontWeight = [Windows.FontWeights]::SemiBold
 
-    $desc = New-Object Windows.Controls.TextBlock
+    $desc = [Windows.Controls.TextBlock]::new()
     $desc.Text = 'Used by the accent switches above. Picking one stops Windows choosing a color from your wallpaper.'
     $desc.Foreground = ConvertTo-Brush '#9A9AB0'
     $desc.FontSize = 12
     $desc.TextWrapping = 'Wrap'
     $desc.Margin = '0,3,0,10'
 
-    $swatches = New-Object Windows.Controls.WrapPanel
+    $swatches = [Windows.Controls.WrapPanel]::new()
     $script:Swatches = @()
     foreach ($hex in $script:AccentPresets) {
-        $b = New-Object Windows.Controls.Button
+        $b = [Windows.Controls.Button]::new()
         $b.Template = $Window.FindResource('Swatch')
         $b.Width = 34
         $b.Height = 34
@@ -1210,13 +1281,13 @@ function New-AccentCard {
         $script:Swatches += $b
     }
 
-    $label = New-Object Windows.Controls.TextBlock
+    $label = [Windows.Controls.TextBlock]::new()
     $label.Text = 'Or a hex code:'
     $label.Foreground = ConvertTo-Brush '#9A9AB0'
     $label.VerticalAlignment = 'Center'
     $label.Margin = '0,0,8,0'
 
-    $script:AccentBox = New-Object Windows.Controls.TextBox
+    $script:AccentBox = [Windows.Controls.TextBox]::new()
     $script:AccentBox.Width = 90
     $script:AccentBox.Padding = '6,4'
     $script:AccentBox.Background = ConvertTo-Brush '#14141C'
@@ -1226,33 +1297,33 @@ function New-AccentCard {
     $script:AccentBox.VerticalContentAlignment = 'Center'
     $script:AccentBox.Add_KeyDown({ param($src, $e) if ($e.Key -eq 'Return') { Select-Accent $src.Text } })
 
-    $use = New-Object Windows.Controls.Button
+    $use = [Windows.Controls.Button]::new()
     $use.Style = $Window.FindResource('BaseButton')
     $use.Content = 'Use'
     $use.Padding = '12,5'
     $use.Add_Click({ Select-Accent $script:AccentBox.Text })
 
-    $script:AccentPreview = New-Object Windows.Controls.Border
+    $script:AccentPreview = [Windows.Controls.Border]::new()
     $script:AccentPreview.Width = 26
     $script:AccentPreview.Height = 26
     $script:AccentPreview.CornerRadius = '6'
     $script:AccentPreview.Margin = '10,0,0,0'
 
-    $script:AccentNow = New-Object Windows.Controls.TextBlock
+    $script:AccentNow = [Windows.Controls.TextBlock]::new()
     $script:AccentNow.Foreground = ConvertTo-Brush '#9A9AB0'
     $script:AccentNow.FontSize = 12
     $script:AccentNow.VerticalAlignment = 'Center'
     $script:AccentNow.Margin = '12,0,0,0'
 
-    $custom = New-Object Windows.Controls.StackPanel
+    $custom = [Windows.Controls.StackPanel]::new()
     $custom.Orientation = 'Horizontal'
     $custom.Margin = '0,4,0,0'
     foreach ($c in $label, $script:AccentBox, $use, $script:AccentPreview, $script:AccentNow) { [void]$custom.Children.Add($c) }
 
-    $stack = New-Object Windows.Controls.StackPanel
+    $stack = [Windows.Controls.StackPanel]::new()
     foreach ($c in $title, $desc, $swatches, $custom) { [void]$stack.Children.Add($c) }
 
-    $card = New-Object Windows.Controls.Border
+    $card = [Windows.Controls.Border]::new()
     $card.CornerRadius = '10'
     $card.Background = ConvertTo-Brush '#1E1E2A'
     $card.BorderBrush = ConvertTo-Brush '#2A2A3A'
@@ -1264,7 +1335,7 @@ function New-AccentCard {
 }
 
 function New-TimeBox([string]$Text) {
-    $box = New-Object Windows.Controls.TextBox
+    $box = [Windows.Controls.TextBox]::new()
     $box.Width = 64
     $box.Padding = '6,4'
     $box.Text = $Text
@@ -1278,7 +1349,7 @@ function New-TimeBox([string]$Text) {
 }
 
 function New-Label([string]$Text, [string]$Margin) {
-    $l = New-Object Windows.Controls.TextBlock
+    $l = [Windows.Controls.TextBlock]::new()
     $l.Text = $Text
     $l.Foreground = ConvertTo-Brush '#9A9AB0'
     $l.VerticalAlignment = 'Center'
@@ -1289,12 +1360,12 @@ function New-Label([string]$Text, [string]$Margin) {
 function New-ScheduleCard {
     param($Window)
 
-    $title = New-Object Windows.Controls.TextBlock
+    $title = [Windows.Controls.TextBlock]::new()
     $title.Text = 'Dark mode schedule'
     $title.FontSize = 14
     $title.FontWeight = [Windows.FontWeights]::SemiBold
 
-    $desc = New-Object Windows.Controls.TextBlock
+    $desc = [Windows.Controls.TextBlock]::new()
     $desc.Text = 'Dark mode in the evening, light mode in the morning, switched automatically. Windows runs Glow from this folder to do it, so keep the folder where it is.'
     $desc.Foreground = ConvertTo-Brush '#9A9AB0'
     $desc.FontSize = 12
@@ -1303,17 +1374,17 @@ function New-ScheduleCard {
 
     $script:SchedDark = New-TimeBox '19:00'
     $script:SchedLight = New-TimeBox '07:00'
-    $times = New-Object Windows.Controls.StackPanel
+    $times = [Windows.Controls.StackPanel]::new()
     $times.Orientation = 'Horizontal'
     foreach ($c in (New-Label 'Dark from' '0,0,8,0'), $script:SchedDark, (New-Label 'Light from' '16,0,8,0'), $script:SchedLight) {
         [void]$times.Children.Add($c)
     }
 
-    $text = New-Object Windows.Controls.StackPanel
+    $text = [Windows.Controls.StackPanel]::new()
     $text.Margin = '0,0,16,0'
     foreach ($c in $title, $desc, $times) { [void]$text.Children.Add($c) }
 
-    $script:SchedSwitch = New-Object Windows.Controls.CheckBox
+    $script:SchedSwitch = [Windows.Controls.CheckBox]::new()
     $script:SchedSwitch.Style = $Window.FindResource('Switch')
     $script:SchedSwitch.VerticalAlignment = 'Top'
     $script:SchedSwitch.Margin = '0,2,0,0'
@@ -1321,16 +1392,16 @@ function New-ScheduleCard {
     $script:SchedSwitch.Add_Unchecked({ Update-Buttons })
     [Windows.Controls.Grid]::SetColumn($script:SchedSwitch, 1)
 
-    $grid = New-Object Windows.Controls.Grid
+    $grid = [Windows.Controls.Grid]::new()
     foreach ($w in '*', 'Auto') {
-        $cd = New-Object Windows.Controls.ColumnDefinition
+        $cd = [Windows.Controls.ColumnDefinition]::new()
         $cd.Width = $w
         [void]$grid.ColumnDefinitions.Add($cd)
     }
     [void]$grid.Children.Add($text)
     [void]$grid.Children.Add($script:SchedSwitch)
 
-    $card = New-Object Windows.Controls.Border
+    $card = [Windows.Controls.Border]::new()
     $card.CornerRadius = '10'
     $card.Background = ConvertTo-Brush '#1E1E2A'
     $card.BorderBrush = ConvertTo-Brush '#2A2A3A'
@@ -1391,20 +1462,49 @@ function Select-Accent([string]$Text) {
     Update-Buttons
 }
 
+# Reads every option from the registry and resets the window to match.
+# Switch events are held back until the end, so the buttons update once.
 function Update-Rows {
-    foreach ($r in $script:Rows) {
-        $r.IsOn = Get-TweakState $r.Tweak
-        $r.Switch.IsChecked = $r.IsOn
+    $script:Batch++
+    try {
+        foreach ($r in $script:Rows) {
+            $r.IsOn = Get-TweakState $r.Tweak
+            $r.Switch.IsChecked = $r.IsOn
+        }
+        $script:AccentCurrent = Get-CurrentAccent
+        $script:AccentPending = $null
+        $script:HasBackup = Test-Backup
+        Update-AccentCard
+        Update-ScheduleCard
+        Update-LookCounts
     }
-    $script:AccentCurrent = Get-CurrentAccent
-    $script:AccentPending = $null
-    Update-AccentCard
-    Update-ScheduleCard
+    finally { $script:Batch-- }
     Update-Buttons
 }
 
+# How many things each look would change on this PC.
+function Update-LookCounts {
+    $byId = @{}
+    foreach ($r in $script:Rows) { $byId[$r.Tweak.Id] = $r }
+    foreach ($look in Get-Looks) {
+        $label = $script:LookCountText[$look.Id]
+        if (-not $label) { continue }
+        $n = 0
+        foreach ($id in $look.Switches.Keys) {
+            $r = $byId[$id]
+            if ($r -and $r.Switch.IsEnabled -and $r.IsOn -ne [bool]$look.Switches[$id]) { $n++ }
+        }
+        if ($look.Accent -and $look.Accent -ne $script:AccentCurrent) { $n++ }
+        $label.Text = if ($n -eq 0) { 'You have this look already' }
+        elseif ($n -eq 1) { 'Changes 1 thing on this PC' }
+        else { "Changes $n things on this PC" }
+    }
+}
+
 function Get-PendingRows {
-    @($script:Rows | Where-Object { $_.Switch.IsEnabled -and ([bool]$_.Switch.IsChecked -ne $_.IsOn) })
+    foreach ($r in $script:Rows) {
+        if ($r.Switch.IsEnabled -and ([bool]$r.Switch.IsChecked -ne $r.IsOn)) { $r }
+    }
 }
 
 function Get-PendingCount {
@@ -1414,39 +1514,46 @@ function Get-PendingCount {
 function New-LookCard {
     param($Window, $Look)
 
-    $bar = New-Object Windows.Controls.Border
+    $bar = [Windows.Controls.Border]::new()
     $bar.Width = 6
     $bar.CornerRadius = '3'
     $bar.Margin = '0,2,14,2'
     $bar.Background = ConvertTo-Brush $(if ($Look.Accent) { $Look.Accent } else { '#55556E' })
 
-    $title = New-Object Windows.Controls.TextBlock
+    $title = [Windows.Controls.TextBlock]::new()
     $title.Text = $Look.Name
     $title.FontSize = 15
     $title.FontWeight = [Windows.FontWeights]::SemiBold
 
-    $desc = New-Object Windows.Controls.TextBlock
+    $desc = [Windows.Controls.TextBlock]::new()
     $desc.Text = $Look.Description
     $desc.Foreground = ConvertTo-Brush '#9A9AB0'
     $desc.FontSize = 12
     $desc.TextWrapping = 'Wrap'
     $desc.Margin = '0,3,0,0'
 
-    $text = New-Object Windows.Controls.StackPanel
+    $count = [Windows.Controls.TextBlock]::new()
+    $count.Foreground = ConvertTo-Brush '#B4A9FF'
+    $count.FontSize = 11
+    $count.Margin = '0,6,0,0'
+    $script:LookCountText[$Look.Id] = $count
+
+    $text = [Windows.Controls.StackPanel]::new()
     $text.Margin = '0,0,16,0'
     [void]$text.Children.Add($title)
     [void]$text.Children.Add($desc)
+    [void]$text.Children.Add($count)
 
-    $use = New-Object Windows.Controls.Button
+    $use = [Windows.Controls.Button]::new()
     $use.Style = $Window.FindResource('BaseButton')
     $use.Content = 'Use this look'
     $use.VerticalAlignment = 'Center'
     $use.Tag = $Look
     $use.Add_Click({ param($src, $e) Use-Look $src.Tag })
 
-    $grid = New-Object Windows.Controls.Grid
+    $grid = [Windows.Controls.Grid]::new()
     foreach ($w in 'Auto', '*', 'Auto') {
-        $cd = New-Object Windows.Controls.ColumnDefinition
+        $cd = [Windows.Controls.ColumnDefinition]::new()
         $cd.Width = $w
         [void]$grid.ColumnDefinitions.Add($cd)
     }
@@ -1454,7 +1561,7 @@ function New-LookCard {
     [Windows.Controls.Grid]::SetColumn($use, 2)
     foreach ($c in $bar, $text, $use) { [void]$grid.Children.Add($c) }
 
-    $card = New-Object Windows.Controls.Border
+    $card = [Windows.Controls.Border]::new()
     $card.CornerRadius = '10'
     $card.Background = ConvertTo-Brush '#1E1E2A'
     $card.BorderBrush = ConvertTo-Brush '#2A2A3A'
@@ -1470,16 +1577,20 @@ function New-LookCard {
 function Set-Choices {
     param([hashtable]$Switches, [string]$Accent)
     $skipped = @()
-    foreach ($r in $script:Rows) {
-        if (-not $Switches.ContainsKey($r.Tweak.Id)) { continue }
-        $want = [bool]$Switches[$r.Tweak.Id]
-        if ($r.Switch.IsEnabled) { $r.Switch.IsChecked = $want }
-        elseif ($want -ne $r.IsOn) { $skipped += $r.Tweak.Title }
+    $script:Batch++
+    try {
+        foreach ($r in $script:Rows) {
+            if (-not $Switches.ContainsKey($r.Tweak.Id)) { continue }
+            $want = [bool]$Switches[$r.Tweak.Id]
+            if ($r.Switch.IsEnabled) { $r.Switch.IsChecked = $want }
+            elseif ($want -ne $r.IsOn) { $skipped += $r.Tweak.Title }
+        }
+        if ($Accent) {
+            $script:AccentPending = if ($Accent -eq $script:AccentCurrent) { $null } else { $Accent }
+            Update-AccentCard
+        }
     }
-    if ($Accent) {
-        $script:AccentPending = if ($Accent -eq $script:AccentCurrent) { $null } else { $Accent }
-        Update-AccentCard
-    }
+    finally { $script:Batch-- }
     Update-Buttons
     $skipped
 }
@@ -1493,6 +1604,7 @@ function Use-Look($Look) {
 }
 
 function Update-Highlights {
+    param([bool]$SchedulePending)
     $pendingBrush = ConvertTo-Brush '#7C6CF2'
     $normalBrush = ConvertTo-Brush '#2A2A3A'
     foreach ($r in $script:Rows) {
@@ -1500,7 +1612,7 @@ function Update-Highlights {
         $r.Card.BorderBrush = if ($isPending) { $pendingBrush } else { $normalBrush }
     }
     $script:AccentCard.BorderBrush = if ($script:AccentPending) { $pendingBrush } else { $normalBrush }
-    $script:ScheduleCard.BorderBrush = if (Test-SchedulePending) { $pendingBrush } else { $normalBrush }
+    $script:ScheduleCard.BorderBrush = if ($SchedulePending) { $pendingBrush } else { $normalBrush }
 }
 
 function Test-Match([string]$Text, [string]$Query) {
@@ -1533,11 +1645,18 @@ function Update-Visibility {
 }
 
 function Update-Buttons {
-    Update-Highlights
-    $n = Get-PendingCount
+    if ($script:Batch -gt 0) { return }
+    $script:ButtonUpdates++
+    $pending = @(Get-PendingRows)
+    $schedulePending = Test-SchedulePending
+    Update-Highlights -SchedulePending $schedulePending
+    $n = $pending.Count + $(if ($script:AccentPending) { 1 } else { 0 }) + $(if ($schedulePending) { 1 } else { 0 })
     $script:ApplyButton.IsEnabled = $n -gt 0
     $script:ApplyButton.Content = if ($n -eq 0) { 'Apply' } elseif ($n -eq 1) { 'Apply 1 change' } else { "Apply $n changes" }
-    $script:UndoButton.IsEnabled = (Test-Backup) -or [bool]$script:ScheduleCurrent
+    $restart = [bool]$script:AccentPending
+    foreach ($r in $pending) { if ($r.Tweak.NeedsRestart) { $restart = $true } }
+    $script:RestartNote.Text = if ($restart) { 'Applying restarts the taskbar, so open File Explorer windows will close.' } else { '' }
+    $script:UndoButton.IsEnabled = $script:HasBackup -or [bool]$script:ScheduleCurrent
 }
 
 function Show-Group([string]$Group) {
@@ -1568,7 +1687,8 @@ function Invoke-Apply {
         $result = Invoke-Changes -Desired $desired -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin -Accent $script:AccentPending
         $errors = @($result.Errors)
         $n = $result.Changed
-        if ($result.Changed) { Restart-Explorer }
+        if ($result.NeedsRestart) { Restart-Explorer }
+        elseif ($result.Changed) { Send-ColorChange }
         if ($schedulePending) {
             try {
                 if ($scheduleOn) { Set-DarkSchedule -Dark $dark -Light $light } else { Set-DarkSchedule }
@@ -1617,16 +1737,14 @@ function Invoke-Undo {
 }
 
 function Invoke-Recommended {
-    foreach ($r in $script:Rows) {
-        if ($r.Switch.IsEnabled -and $r.Tweak.Recommended) { $r.Switch.IsChecked = $true }
-    }
+    [void](Set-Choices -Switches (Get-RecommendedSwitches))
     Set-Status 'Recommended options are switched on. Click Apply to use them.'
 }
 
 $script:SetupFilter = 'Glow setup (*.glow.json)|*.glow.json|All files (*.*)|*.*'
 
 function Invoke-SaveSetup {
-    $dlg = New-Object Microsoft.Win32.SaveFileDialog
+    $dlg = [Microsoft.Win32.SaveFileDialog]::new()
     $dlg.Filter = $script:SetupFilter
     $dlg.FileName = 'My Glow setup.glow.json'
     if (-not $dlg.ShowDialog($script:Window)) { return }
@@ -1641,7 +1759,7 @@ function Invoke-SaveSetup {
 }
 
 function Invoke-LoadSetup {
-    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg = [Microsoft.Win32.OpenFileDialog]::new()
     $dlg.Filter = $script:SetupFilter
     if (-not $dlg.ShowDialog($script:Window)) { return }
     try { $file = Import-GlowProfile -Path $dlg.FileName }
@@ -1674,15 +1792,10 @@ function Restart-AsAdmin {
 
 function Enable-DarkTitleBar($Window) {
     try {
-        if (-not ('GlowNative.Dwm' -as [type])) {
-            Add-Type -Namespace GlowNative -Name Dwm -MemberDefinition @'
-[DllImport("dwmapi.dll")]
-public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
-'@
-        }
-        $handle = (New-Object Windows.Interop.WindowInteropHelper $Window).Handle
+        if (-not (Initialize-Native)) { return }
+        $handle = [Windows.Interop.WindowInteropHelper]::new($Window).Handle
         $on = 1
-        [void][GlowNative.Dwm]::DwmSetWindowAttribute($handle, 20, [ref]$on, 4)
+        [void][GlowNative.Win32]::DwmSetWindowAttribute($handle, 20, [ref]$on, 4)
     }
     catch { }
 }
@@ -1694,6 +1807,7 @@ function Show-GlowWindow {
     $script:ApplyButton = $script:Window.FindName('ApplyButton')
     $script:UndoButton = $script:Window.FindName('UndoButton')
     $script:StatusText = $script:Window.FindName('StatusText')
+    $script:RestartNote = $script:Window.FindName('RestartNote')
     $adminButton = $script:Window.FindName('AdminButton')
     $list = $script:Window.FindName('TweakList')
 
@@ -1706,6 +1820,8 @@ function Show-GlowWindow {
     $script:AccentPending = $null
     $script:ScheduleCurrent = $null
     $script:CurrentGroup = 'Looks'
+    $script:HasBackup = $false
+    $script:LookCountText = @{}
 
     $script:SearchBox = $script:Window.FindName('SearchBox')
     $script:SearchHint = $script:Window.FindName('SearchHint')
@@ -1736,7 +1852,7 @@ function Show-GlowWindow {
         }
     }
 
-    $script:NoResults = New-Object Windows.Controls.TextBlock
+    $script:NoResults = [Windows.Controls.TextBlock]::new()
     $script:NoResults.Foreground = ConvertTo-Brush '#9A9AB0'
     $script:NoResults.Margin = '4,8,0,0'
     [void]$list.Children.Add($script:NoResults)
