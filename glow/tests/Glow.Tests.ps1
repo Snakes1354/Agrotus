@@ -596,7 +596,7 @@ Test 'window: picking a look marks changes as pending' {
     Assert ($script:AccentPending -eq '#7C6CF2') 'accent should be pending'
     Assert ($script:ApplyButton.IsEnabled -and $script:ApplyButton.Content -like 'Apply * changes') "button says '$($script:ApplyButton.Content)'"
     Assert ((Row 'dark-mode').Card.BorderBrush -eq '#7C6CF2') 'pending card should be outlined'
-    Assert ((Row 'taskbar-left').Card.BorderBrush -eq '#2A2A3A') 'untouched card should not be outlined'
+    Assert ((Row 'taskbar-left').Card.BorderBrush -eq '#262633') 'untouched card should not be outlined'
     Assert ($script:StatusText.Text -like '*Midnight*Apply*') "status: $($script:StatusText.Text)"
 }
 

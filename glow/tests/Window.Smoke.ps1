@@ -132,6 +132,8 @@ Step 'show the window' {
     $script:Window.WindowStartupLocation = 'Manual'
     $script:Window.Left = 0
     $script:Window.Top = 0
+    $script:Window.Width = 1020
+    $script:Window.Height = 720
     $script:Window.Show()
     Wait-Ui
 }

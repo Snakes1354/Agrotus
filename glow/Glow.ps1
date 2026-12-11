@@ -118,6 +118,8 @@ $script:HistoryPanel = $null
 $script:HistoryHeaderCount = 0
 $script:SessionButton = $null
 $script:KeepButton = $null
+$script:PageTitle = $null
+$script:PageDescription = $null
 $script:GpuList = $null
 $script:CheckupCopy = $null
 $script:CheckupText = ''
@@ -1844,23 +1846,33 @@ function Get-WindowXaml {
     @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Glow" Width="760" Height="700" MinWidth="600" MinHeight="500"
-        WindowStartupLocation="CenterScreen" Background="#14141C" Foreground="#ECECF4"
-        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True">
+        Title="Glow" Width="1020" Height="720" MinWidth="840" MinHeight="560"
+        WindowStartupLocation="CenterScreen" Background="#0E0E15" Foreground="#F0F0F7"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
   <Window.Resources>
+    <SolidColorBrush x:Key="Accent" Color="#7C6CF2"/>
+    <LinearGradientBrush x:Key="AccentGlow" StartPoint="0,0" EndPoint="1,1">
+      <GradientStop Color="#8B7BFF" Offset="0"/>
+      <GradientStop Color="#D06CF0" Offset="1"/>
+    </LinearGradientBrush>
+
     <Style x:Key="Switch" TargetType="CheckBox">
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="CheckBox">
             <Grid Width="44" Height="22" Background="Transparent">
-              <Border x:Name="Track" CornerRadius="11" Background="#2C2C3C" BorderBrush="#55556E" BorderThickness="1"/>
+              <Border x:Name="Track" CornerRadius="11" Background="#262636" BorderBrush="#4A4A62" BorderThickness="1"/>
               <Ellipse x:Name="Knob" Width="14" Height="14" Fill="#B8B8CC" HorizontalAlignment="Left" Margin="4,0,0,0"/>
             </Grid>
             <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Track" Property="BorderBrush" Value="#6A6A86"/>
+              </Trigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Track" Property="Background" Value="#7C6CF2"/>
-                <Setter TargetName="Track" Property="BorderBrush" Value="#7C6CF2"/>
+                <Setter TargetName="Track" Property="Background" Value="{StaticResource AccentGlow}"/>
+                <Setter TargetName="Track" Property="BorderBrush" Value="Transparent"/>
                 <Setter TargetName="Knob" Property="Fill" Value="White"/>
                 <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
                 <Setter TargetName="Knob" Property="Margin" Value="0,0,4,0"/>
@@ -1875,23 +1887,60 @@ function Get-WindowXaml {
     </Style>
 
     <Style x:Key="NavButton" TargetType="RadioButton">
-      <Setter Property="Foreground" Value="#A8A8BC"/>
-      <Setter Property="Margin" Value="0,0,8,0"/>
+      <Setter Property="Foreground" Value="#A4A4BA"/>
+      <Setter Property="Margin" Value="0,0,0,2"/>
       <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontSize" Value="13.5"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="Bd" CornerRadius="16" Padding="16,7" Background="Transparent" BorderBrush="#33334A" BorderThickness="1">
-              <ContentPresenter/>
+            <Grid>
+              <Border x:Name="Bd" CornerRadius="8" Padding="12,9" Background="Transparent">
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock x:Name="Icon" Text="{TemplateBinding Tag}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                             FontSize="15" Width="22" Margin="0,0,10,0" VerticalAlignment="Center" Foreground="#7E7E96"/>
+                  <ContentPresenter VerticalAlignment="Center"/>
+                </StackPanel>
+              </Border>
+              <Border x:Name="Marker" Width="3" Height="16" CornerRadius="2" HorizontalAlignment="Left"
+                      Background="{StaticResource AccentGlow}" Visibility="Collapsed"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="#191924"/>
+                <Setter Property="Foreground" Value="#E4E4EE"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="#211E38"/>
+                <Setter TargetName="Marker" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="Icon" Property="Foreground" Value="#B4A9FF"/>
+                <Setter Property="Foreground" Value="White"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="SideButton" TargetType="Button">
+      <Setter Property="Foreground" Value="#9090A8"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Margin" Value="0,0,0,2"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" CornerRadius="8" Padding="12,7" Background="Transparent">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="{TemplateBinding Tag}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                           FontSize="13" Width="22" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                <ContentPresenter VerticalAlignment="Center"/>
+              </StackPanel>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Bd" Property="BorderBrush" Value="#55556E"/>
-              </Trigger>
-              <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Bd" Property="Background" Value="#2E2A55"/>
-                <Setter TargetName="Bd" Property="BorderBrush" Value="#7C6CF2"/>
-                <Setter Property="Foreground" Value="White"/>
+                <Setter TargetName="Bd" Property="Background" Value="#191924"/>
+                <Setter Property="Foreground" Value="#E4E4EE"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -1913,19 +1962,24 @@ function Get-WindowXaml {
 
     <Style x:Key="BaseButton" TargetType="Button">
       <Setter Property="Foreground" Value="#ECECF4"/>
-      <Setter Property="Background" Value="#262634"/>
-      <Setter Property="Padding" Value="16,9"/>
+      <Setter Property="Background" Value="#23232F"/>
+      <Setter Property="BorderBrush" Value="#30303F"/>
+      <Setter Property="Padding" Value="16,8"/>
       <Setter Property="Margin" Value="8,0,0,0"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="8" Padding="{TemplateBinding Padding}">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Bd" Property="Opacity" Value="0.85"/>
+                <Setter TargetName="Bd" Property="BorderBrush" Value="#55556E"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.8"/>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Bd" Property="Opacity" Value="0.4"/>
@@ -1936,79 +1990,176 @@ function Get-WindowXaml {
       </Setter>
     </Style>
     <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource BaseButton}">
-      <Setter Property="Background" Value="#7C6CF2"/>
+      <Setter Property="Background" Value="{StaticResource AccentGlow}"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Foreground" Value="White"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="24,8"/>
+    </Style>
+
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="Background" Value="#17171F"/>
+      <Setter Property="BorderBrush" Value="#262633"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="12"/>
+      <Setter Property="Padding" Value="18,14"/>
+      <Setter Property="Margin" Value="0,0,0,10"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="#1C1C26"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="InfoCard" TargetType="Border" BasedOn="{StaticResource Card}">
+      <Setter Property="Background" Value="#1C1930"/>
+      <Setter Property="BorderBrush" Value="#3A3466"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="#1C1930"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="10"/>
+      <Setter Property="MinWidth" Value="10"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track" IsDirectionReversed="True" Margin="2,4">
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Border x:Name="T" CornerRadius="3" Background="#34344A"/>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="T" Property="Background" Value="#4E4E6A"/>
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Search" TargetType="TextBox">
+      <Setter Property="Foreground" Value="#ECECF4"/>
+      <Setter Property="CaretBrush" Value="#ECECF4"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="Bd" CornerRadius="8" Background="#15151D" BorderBrush="#262633" BorderThickness="1" Padding="32,7,8,7">
+              <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Bd" Property="BorderBrush" Value="#7C6CF2"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
   </Window.Resources>
 
-  <Grid Margin="28,22,28,20">
-    <Grid.RowDefinitions>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="*"/>
-      <RowDefinition Height="Auto"/>
-    </Grid.RowDefinitions>
+  <Grid>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="236"/>
+      <ColumnDefinition Width="*"/>
+    </Grid.ColumnDefinitions>
 
-    <Grid Grid.Row="0">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="Auto"/>
-      </Grid.ColumnDefinitions>
-      <StackPanel Grid.Column="0">
-        <TextBlock Text="Glow" FontSize="30" FontWeight="SemiBold"/>
-        <TextBlock Text="Switch on what you like, then click Apply. Undo all puts everything back."
-                   Foreground="#A8A8BC" Margin="0,2,0,0" TextWrapping="Wrap"/>
-      </StackPanel>
-      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,8,0,0">
-        <Button x:Name="ShortcutButton" Style="{StaticResource BaseButton}" Content="Add to Start" ToolTip="Put Glow in your Start menu"/>
-        <Button x:Name="LoadButton" Style="{StaticResource BaseButton}" Content="Load setup" ToolTip="Ctrl+O"/>
-        <Button x:Name="SaveButton" Style="{StaticResource BaseButton}" Content="Save setup" ToolTip="Ctrl+S"/>
-      </StackPanel>
-    </Grid>
+    <!-- Sidebar -->
+    <Border Grid.Column="0" Background="#0A0A10" BorderBrush="#1C1C27" BorderThickness="0,0,1,0">
+      <DockPanel Margin="16,22,16,16">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="8,0,0,22">
+          <Grid Width="34" Height="34" Margin="0,0,12,0">
+            <Ellipse Fill="{StaticResource AccentGlow}" Opacity="0.25"/>
+            <Ellipse Fill="{StaticResource AccentGlow}" Margin="7"/>
+          </Grid>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Glow" FontSize="21" FontWeight="SemiBold" FontFamily="Segoe UI Variable Display, Segoe UI"/>
+            <TextBlock Text="Make Windows yours" FontSize="11" Foreground="#7E7E96"/>
+          </StackPanel>
+        </StackPanel>
 
-    <Grid Grid.Row="1" Margin="0,18,0,14">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="Auto"/>
-      </Grid.ColumnDefinitions>
-      <WrapPanel Grid.Column="0" VerticalAlignment="Center">
-        <RadioButton x:Name="NavLooks" Style="{StaticResource NavButton}" Content="Looks" IsChecked="True"/>
-        <RadioButton x:Name="NavTaskbar" Style="{StaticResource NavButton}" Content="Taskbar &amp; Start"/>
-        <RadioButton x:Name="NavEffects" Style="{StaticResource NavButton}" Content="Window effects"/>
-        <RadioButton x:Name="NavDeclutter" Style="{StaticResource NavButton}" Content="Declutter"/>
-        <RadioButton x:Name="NavHandy" Style="{StaticResource NavButton}" Content="Handy"/>
-        <RadioButton x:Name="NavGaming" Style="{StaticResource NavButton}" Content="Gaming"/>
-        <RadioButton x:Name="NavStartup" Style="{StaticResource NavButton}" Content="Startup"/>
-        <RadioButton x:Name="NavHistory" Style="{StaticResource NavButton}" Content="History"/>
-      </WrapPanel>
-      <Grid Grid.Column="1" Width="190" VerticalAlignment="Center" Margin="12,0,0,0">
-        <TextBox x:Name="SearchBox" Padding="10,6" Background="#1E1E2A" Foreground="#ECECF4"
-                 BorderBrush="#33334A" CaretBrush="#ECECF4" VerticalContentAlignment="Center"/>
-        <TextBlock x:Name="SearchHint" Text="Search options (Ctrl+F)" Foreground="#6A6A80"
-                   Margin="13,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-      </Grid>
-    </Grid>
+        <Grid DockPanel.Dock="Top" Margin="0,0,0,16">
+          <TextBox x:Name="SearchBox" Style="{StaticResource Search}"/>
+          <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" Foreground="#6A6A80"
+                     Margin="12,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+          <TextBlock x:Name="SearchHint" Text="Search (Ctrl+F)" Foreground="#6A6A80"
+                     Margin="33,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+        </Grid>
 
-    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
-      <StackPanel x:Name="TweakList"/>
-    </ScrollViewer>
+        <StackPanel DockPanel.Dock="Bottom">
+          <Border Height="1" Background="#1C1C27" Margin="4,0,4,10"/>
+          <Button x:Name="ShortcutButton" Style="{StaticResource SideButton}" Tag="&#xE718;" Content="Add to Start" ToolTip="Put Glow in your Start menu"/>
+          <Button x:Name="LoadButton" Style="{StaticResource SideButton}" Tag="&#xE8E5;" Content="Load setup" ToolTip="Ctrl+O"/>
+          <Button x:Name="SaveButton" Style="{StaticResource SideButton}" Tag="&#xE74E;" Content="Save setup" ToolTip="Ctrl+S"/>
+        </StackPanel>
 
-    <Grid Grid.Row="3" Margin="0,16,0,0">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="Auto"/>
-      </Grid.ColumnDefinitions>
-      <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-        <TextBlock x:Name="StatusText" TextWrapping="Wrap" Foreground="#ECECF4"/>
-        <TextBlock x:Name="RestartNote"
-                   Foreground="#7A7A90" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel>
+            <RadioButton x:Name="NavLooks" Style="{StaticResource NavButton}" Tag="&#xE790;" Content="Looks" IsChecked="True"/>
+            <RadioButton x:Name="NavTaskbar" Style="{StaticResource NavButton}" Tag="&#xE8A9;" Content="Taskbar &amp; Start"/>
+            <RadioButton x:Name="NavEffects" Style="{StaticResource NavButton}" Tag="&#xE706;" Content="Window effects"/>
+            <RadioButton x:Name="NavDeclutter" Style="{StaticResource NavButton}" Tag="&#xE74D;" Content="Declutter"/>
+            <RadioButton x:Name="NavHandy" Style="{StaticResource NavButton}" Tag="&#xE765;" Content="Handy"/>
+            <RadioButton x:Name="NavGaming" Style="{StaticResource NavButton}" Tag="&#xE7FC;" Content="Gaming"/>
+            <RadioButton x:Name="NavStartup" Style="{StaticResource NavButton}" Tag="&#xE7E8;" Content="Startup"/>
+            <RadioButton x:Name="NavHistory" Style="{StaticResource NavButton}" Tag="&#xE81C;" Content="History"/>
+          </StackPanel>
+        </ScrollViewer>
+      </DockPanel>
+    </Border>
+
+    <!-- Page -->
+    <Grid Grid.Column="1">
+      <Grid.Background>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="0.6,1">
+          <GradientStop Color="#16132A" Offset="0"/>
+          <GradientStop Color="#0E0E15" Offset="0.45"/>
+        </LinearGradientBrush>
+      </Grid.Background>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+
+      <StackPanel Grid.Row="0" Margin="36,28,36,18">
+        <TextBlock x:Name="PageTitle" Text="Looks" FontSize="26" FontWeight="SemiBold"
+                   FontFamily="Segoe UI Variable Display, Segoe UI"/>
+        <TextBlock x:Name="PageDescription" Foreground="#9696AC" Margin="0,4,0,0" TextWrapping="Wrap"
+                   Text="Switch on what you like, then click Apply. Undo all puts everything back."/>
       </StackPanel>
-      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-        <Button x:Name="AdminButton" Style="{StaticResource BaseButton}" Content="Run as admin" Visibility="Collapsed"/>
-        <Button x:Name="RecommendedButton" Style="{StaticResource BaseButton}" Content="Recommended"/>
-        <Button x:Name="UndoButton" Style="{StaticResource BaseButton}" Content="Undo all"/>
-        <Button x:Name="ApplyButton" Style="{StaticResource PrimaryButton}" Content="Apply" ToolTip="Ctrl+Enter"/>
-      </StackPanel>
+
+      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="36,0,26,8">
+        <StackPanel x:Name="TweakList" Margin="0,0,10,0"/>
+      </ScrollViewer>
+
+      <Border Grid.Row="2" Background="#0B0B11" BorderBrush="#1C1C27" BorderThickness="0,1,0,0" Padding="36,14,36,14">
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+            <TextBlock x:Name="StatusText" TextWrapping="Wrap" Foreground="#ECECF4"/>
+            <TextBlock x:Name="RestartNote" Foreground="#7A7A90" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+          </StackPanel>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+            <Button x:Name="AdminButton" Style="{StaticResource BaseButton}" Content="Run as admin" Visibility="Collapsed"/>
+            <Button x:Name="RecommendedButton" Style="{StaticResource BaseButton}" Content="Recommended"/>
+            <Button x:Name="UndoButton" Style="{StaticResource BaseButton}" Content="Undo all"/>
+            <Button x:Name="ApplyButton" Style="{StaticResource PrimaryButton}" Content="Apply" ToolTip="Ctrl+Enter"/>
+          </StackPanel>
+        </Grid>
+      </Border>
     </Grid>
   </Grid>
 </Window>
@@ -2063,12 +2214,7 @@ function New-TweakRow {
     [void]$grid.Children.Add($switch)
 
     $card = [Windows.Controls.Border]::new()
-    $card.CornerRadius = '10'
-    $card.Background = ConvertTo-Brush '#1E1E2A'
-    $card.BorderBrush = ConvertTo-Brush '#2A2A3A'
-    $card.BorderThickness = '1'
-    $card.Padding = '16,12'
-    $card.Margin = '0,0,0,8'
+    $card.Style = $script:Window.FindResource('Card')
     $card.Child = $grid
     $card.Tag = $switch
     if (-not $Unavailable) { $card.Cursor = 'Hand' }
@@ -2159,12 +2305,7 @@ function New-AccentCard {
     foreach ($c in $title, $desc, $swatches, $custom) { [void]$stack.Children.Add($c) }
 
     $card = [Windows.Controls.Border]::new()
-    $card.CornerRadius = '10'
-    $card.Background = ConvertTo-Brush '#1E1E2A'
-    $card.BorderBrush = ConvertTo-Brush '#2A2A3A'
-    $card.BorderThickness = '1'
-    $card.Padding = '16,12'
-    $card.Margin = '0,0,0,8'
+    $card.Style = $script:Window.FindResource('Card')
     $card.Child = $stack
     $card
 }
@@ -2237,12 +2378,7 @@ function New-ScheduleCard {
     [void]$grid.Children.Add($script:SchedSwitch)
 
     $card = [Windows.Controls.Border]::new()
-    $card.CornerRadius = '10'
-    $card.Background = ConvertTo-Brush '#1E1E2A'
-    $card.BorderBrush = ConvertTo-Brush '#2A2A3A'
-    $card.BorderThickness = '1'
-    $card.Padding = '16,12'
-    $card.Margin = '0,0,0,8'
+    $card.Style = $script:Window.FindResource('Card')
     $card.Child = $grid
     $card
 }
@@ -2401,12 +2537,7 @@ function New-LookCard {
     foreach ($c in $bar, $text, $use) { [void]$grid.Children.Add($c) }
 
     $card = [Windows.Controls.Border]::new()
-    $card.CornerRadius = '10'
-    $card.Background = ConvertTo-Brush '#1E1E2A'
-    $card.BorderBrush = ConvertTo-Brush '#2A2A3A'
-    $card.BorderThickness = '1'
-    $card.Padding = '14,14'
-    $card.Margin = '0,0,0,8'
+    $card.Style = $script:Window.FindResource('Card')
     $card.Child = $grid
     $card
 }
@@ -2445,7 +2576,7 @@ function Use-Look($Look) {
 function Update-Highlights {
     param([bool]$SchedulePending)
     $pendingBrush = ConvertTo-Brush '#7C6CF2'
-    $normalBrush = ConvertTo-Brush '#2A2A3A'
+    $normalBrush = ConvertTo-Brush '#262633'
     foreach ($r in $script:Rows) {
         $isPending = $r.Switch.IsEnabled -and ([bool]$r.Switch.IsChecked -ne $r.IsOn)
         $r.Card.BorderBrush = if ($isPending) { $pendingBrush } else { $normalBrush }
@@ -2476,12 +2607,7 @@ function New-InfoCard {
         [void]$panel.Children.Add($l)
     }
     $card = [Windows.Controls.Border]::new()
-    $card.CornerRadius = '10'
-    $card.Background = ConvertTo-Brush '#22203A'
-    $card.BorderBrush = ConvertTo-Brush '#3A3466'
-    $card.BorderThickness = '1'
-    $card.Padding = '16,12'
-    $card.Margin = '0,0,0,8'
+    $card.Style = $script:Window.FindResource('InfoCard')
     $card.Child = $panel
     $card
 }
@@ -2504,12 +2630,7 @@ function New-CardShell {
         [void]$panel.Children.Add($d)
     }
     $card = [Windows.Controls.Border]::new()
-    $card.CornerRadius = '10'
-    $card.Background = ConvertTo-Brush '#1E1E2A'
-    $card.BorderBrush = ConvertTo-Brush '#2A2A3A'
-    $card.BorderThickness = '1'
-    $card.Padding = '16,12'
-    $card.Margin = '0,0,0,8'
+    $card.Style = $script:Window.FindResource('Card')
     $card.Child = $panel
     [pscustomobject]@{ Card = $card; Panel = $panel }
 }
@@ -2877,6 +2998,7 @@ function Update-Visibility {
         $x.Card.Visibility = if ($visible) { 'Visible' } else { 'Collapsed' }
         if ($visible) { $shown++ }
     }
+    Update-PageHeader $q
     $script:NoResults.Text = "Nothing matches '$q'."
     $script:NoResults.Visibility = if ($q -and $shown -eq 0) { 'Visible' } else { 'Collapsed' }
 }
@@ -2894,6 +3016,31 @@ function Update-Buttons {
     foreach ($r in $pending) { if ($r.Tweak.NeedsRestart) { $restart = $true } }
     $script:RestartNote.Text = if ($restart) { 'Applying restarts the taskbar, so open File Explorer windows will close.' } else { '' }
     $script:UndoButton.IsEnabled = $script:HasBackup -or [bool]$script:ScheduleCurrent
+}
+
+$script:PageText = @{
+    Looks     = @('Looks', 'Pick a ready-made look to start from. Nothing changes until you click Apply, and Undo all puts everything back.')
+    Taskbar   = @('Taskbar & Start', 'Tidy up the taskbar and make Start show what you want.')
+    Effects   = @('Window effects', 'Dark mode, glass, accent colors and how quick things feel.')
+    Declutter = @('Declutter', 'Fewer ads, tips and things you never asked for.')
+    Handy     = @('Handy', 'Small things that save time every day.')
+    Gaming    = @('Gaming', 'Find what slows your games down, and get more FPS.')
+    Startup   = @('Startup', 'Choose which apps open by themselves when you sign in.')
+    History   = @('History', 'What Glow changed and when.')
+}
+
+# The title and line at the top of the page.
+function Update-PageHeader([string]$Query) {
+    if (-not $script:PageTitle) { return }
+    if ($Query) {
+        $script:PageTitle.Text = 'Search'
+        $script:PageDescription.Text = "Options from every tab that match '$Query'."
+        return
+    }
+    $text = $script:PageText[$script:CurrentGroup]
+    if (-not $text) { return }
+    $script:PageTitle.Text = $text[0]
+    $script:PageDescription.Text = $text[1]
 }
 
 function Show-Group([string]$Group) {
@@ -3079,6 +3226,8 @@ function Initialize-GlowWindow {
     $script:LookCountText = @{}
 
     $script:SearchBox = $script:Window.FindName('SearchBox')
+    $script:PageTitle = $script:Window.FindName('PageTitle')
+    $script:PageDescription = $script:Window.FindName('PageDescription')
     $script:SearchHint = $script:Window.FindName('SearchHint')
 
     $script:LookCards = @()
