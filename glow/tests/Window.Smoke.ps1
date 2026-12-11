@@ -19,6 +19,12 @@ if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
 . (Join-Path $PSScriptRoot '..\Glow.ps1') -NoGui
 $script:DataDir = Join-Path ([IO.Path]::GetTempPath()) ('glow-smoke-' + [guid]::NewGuid())
 
+# The real Task Scheduler functions, kept before the stand-ins replace them.
+$script:RealRegisterKeep = ${function:Register-KeepTask}
+$script:RealUnregisterKeep = ${function:Unregister-KeepTask}
+$script:RealRegisterSchedule = ${function:Register-GlowTask}
+$script:RealUnregisterSchedule = ${function:Unregister-GlowTask}
+
 # --- Stand-ins -------------------------------------------------------------------
 $script:FakeReg = @{}
 function Get-RegValue {
@@ -208,6 +214,23 @@ Step 'run the check-up in the window' {
     Wait-Ui
     if ((Get-Status) -ne 'Check-up done.') { throw "status: $(Get-Status)" }
     Save-Picture '11-checkup'
+}
+
+Step 'Task Scheduler accepts the real tasks' {
+    if (-not $env:GITHUB_ACTIONS) { Note 'Skipped: only runs on a throwaway GitHub machine.'; return }
+    & $script:RealRegisterKeep
+    $task = Get-ScheduledTask -TaskPath $script:TaskPath -TaskName $script:KeepTaskName
+    $trigger = @($task.Triggers)[0]
+    if ($trigger.CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger') { throw "keep task trigger is $($trigger.CimClass.CimClassName)" }
+    if ($trigger.Delay -ne 'PT1M') { throw "keep task delay is $($trigger.Delay)" }
+    if ($task.Actions[0].Arguments -notlike '*-Keep now*') { throw "keep task runs: $($task.Actions[0].Arguments)" }
+    & $script:RealUnregisterKeep
+    if (Get-ScheduledTask -TaskPath $script:TaskPath -TaskName $script:KeepTaskName -ErrorAction SilentlyContinue) { throw 'keep task not removed' }
+    & $script:RealRegisterSchedule -Dark '19:00' -Light '07:00'
+    $task = Get-ScheduledTask -TaskPath $script:TaskPath -TaskName $script:TaskName
+    if (@($task.Triggers).Count -ne 2) { throw "schedule task has $(@($task.Triggers).Count) triggers" }
+    & $script:RealUnregisterSchedule
+    Note 'Task Scheduler took both tasks and removed them again.'
 }
 
 Step 'close the window' { $script:Window.Close() }
