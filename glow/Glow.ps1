@@ -21,6 +21,9 @@
 .PARAMETER Save
     Save the current setup to a file.
 
+.PARAMETER Accent
+    Set the accent color, as a hex code like #7C6CF2.
+
 .PARAMETER Undo
     Put every setting Glow changed back the way it was.
 
@@ -39,6 +42,7 @@ param(
     [switch]$Recommended,
     [string]$Load,
     [string]$Save,
+    [string]$Accent,
     [switch]$Undo,
     [switch]$NoRestart,
     [switch]$NoGui
@@ -398,6 +402,89 @@ function Restore-Backup {
 }
 
 # ---------------------------------------------------------------------------
+# Accent color
+# ---------------------------------------------------------------------------
+
+$script:AccentPresets = @(
+    '#0078D4', '#7C6CF2', '#8764B8', '#E3008C', '#E81123', '#F7630C',
+    '#FFB900', '#10893E', '#00B294', '#0099BC', '#2D7D9A', '#69797E'
+)
+
+# Turns '7c6cf2', '#7C6CF2' or '#abc' into '#7C6CF2'.
+function ConvertTo-AccentHex {
+    param([string]$Text)
+    $h = "$Text".Trim().TrimStart('#')
+    if ($h -match '^[0-9a-fA-F]{3}$') { $h = -join ($h.ToCharArray() | ForEach-Object { "$_$_" }) }
+    if ($h -notmatch '^[0-9a-fA-F]{6}$') {
+        throw "'$Text' isn't a color. Use a hex code like #7C6CF2."
+    }
+    '#' + $h.ToUpperInvariant()
+}
+
+function ConvertFrom-AccentHex {
+    param([string]$Hex)
+    $h = (ConvertTo-AccentHex $Hex).Substring(1)
+    , @([Convert]::ToByte($h.Substring(0, 2), 16), [Convert]::ToByte($h.Substring(2, 2), 16), [Convert]::ToByte($h.Substring(4, 2), 16))
+}
+
+# Windows keeps eight shades of the accent color: three lighter, the color
+# itself, three darker, and a spare. Each is red, green, blue, 0.
+function Get-AccentPalette {
+    param([string]$Hex)
+    $rgb = ConvertFrom-AccentHex $Hex
+    $shades = @(@(255, 0.6), @(255, 0.4), @(255, 0.2), @(0, 0.0), @(0, 0.15), @(0, 0.35), @(0, 0.55))
+    $bytes = New-Object byte[] 32
+    for ($i = 0; $i -lt 7; $i++) {
+        $target = $shades[$i][0]
+        $f = $shades[$i][1]
+        for ($c = 0; $c -lt 3; $c++) {
+            $bytes[$i * 4 + $c] = [byte][math]::Round($rgb[$c] + ($target - $rgb[$c]) * $f)
+        }
+    }
+    $bytes[28] = 0x69; $bytes[29] = 0x79; $bytes[30] = 0x7E
+    , $bytes
+}
+
+function Get-AccentSettings {
+    param([string]$Hex)
+    $accentKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent'
+    $dwm = 'HKCU:\Software\Microsoft\Windows\DWM'
+    $rgb = ConvertFrom-AccentHex $Hex
+    $palette = Get-AccentPalette $Hex
+    # Accent values are stored as 0xAABBGGRR, colorization as 0xAARRGGBB.
+    $abgr = [BitConverter]::ToInt32([byte[]]@($rgb[0], $rgb[1], $rgb[2], 255), 0)
+    $darker = [BitConverter]::ToInt32([byte[]]@($palette[16], $palette[17], $palette[18], 255), 0)
+    $argb = [BitConverter]::ToInt32([byte[]]@($rgb[2], $rgb[1], $rgb[0], 0xC4), 0)
+    @(
+        New-Setting $accentKey 'AccentPalette' $palette $null -Type Binary
+        New-Setting $accentKey 'AccentColorMenu' $abgr $null
+        New-Setting $accentKey 'StartColorMenu' $darker $null
+        New-Setting $dwm 'AccentColor' $abgr $null
+        New-Setting $dwm 'ColorizationColor' $argb $null
+        New-Setting $dwm 'ColorizationAfterglow' $argb $null
+        # Stop Windows picking the accent from the wallpaper.
+        New-Setting 'HKCU:\Control Panel\Desktop' 'AutoColorization' 0 $null
+    )
+}
+
+# The accent color as '#RRGGBB', or $null when Windows picks it from the
+# wallpaper or it was never set.
+function Get-CurrentAccent {
+    $auto = Get-RegValue 'HKCU:\Control Panel\Desktop' 'AutoColorization'
+    if ($auto.Exists -and [int]$auto.Value -eq 1) { return $null }
+    $c = Get-RegValue 'HKCU:\Software\Microsoft\Windows\DWM' 'AccentColor'
+    if (-not $c.Exists) { return $null }
+    $b = [BitConverter]::GetBytes([int]$c.Value)
+    '#{0:X2}{1:X2}{2:X2}' -f $b[0], $b[1], $b[2]
+}
+
+# A tweak-shaped wrapper so the accent settings go through the same backup.
+function Get-AccentTweak {
+    param([string]$Hex)
+    [pscustomobject]@{ Id = 'accent'; Title = 'Accent color'; Hint = ''; Settings = @(Get-AccentSettings $Hex) }
+}
+
+# ---------------------------------------------------------------------------
 # Applying a set of choices, setup files and the command line
 # ---------------------------------------------------------------------------
 
@@ -411,7 +498,8 @@ function Get-Availability {
 
 # Makes each tweak in $Desired (id -> on/off) match, backing up first.
 function Invoke-Changes {
-    param([hashtable]$Desired, [bool]$IsWin11, [bool]$IsAdmin)
+    param([hashtable]$Desired, [bool]$IsWin11, [bool]$IsAdmin, [string]$Accent)
+    if (-not $Desired) { $Desired = @{} }
     $todo = @()
     $skipped = @()
     foreach ($t in Get-Tweaks) {
@@ -421,6 +509,12 @@ function Invoke-Changes {
         $reason = Get-Availability $t $IsWin11 $IsAdmin
         if ($reason) { $skipped += "$($t.Title) ($reason)"; continue }
         $todo += [pscustomobject]@{ Tweak = $t; Enable = $want }
+    }
+    if ($Accent) {
+        $hex = ConvertTo-AccentHex $Accent
+        if ($hex -ne (Get-CurrentAccent)) {
+            $todo += [pscustomobject]@{ Tweak = (Get-AccentTweak $hex); Enable = $true }
+        }
     }
     $errors = @()
     if ($todo) {
@@ -443,8 +537,9 @@ function Get-RecommendedSwitches {
 }
 
 function Export-GlowProfile {
-    param([string]$Path, [System.Collections.IDictionary]$Switches)
+    param([string]$Path, [System.Collections.IDictionary]$Switches, [string]$Accent)
     $data = [ordered]@{ app = 'Glow'; version = 1; switches = $Switches }
+    if ($Accent) { $data.accent = ConvertTo-AccentHex $Accent }
     ConvertTo-Json -InputObject $data -Depth 3 | Set-Content -LiteralPath $Path -Encoding UTF8
 }
 
@@ -467,17 +562,26 @@ function Import-GlowProfile {
         if ($known.ContainsKey($p.Name) -and $p.Value -is [bool]) { $switches[$p.Name] = $p.Value }
         else { $unknown += $p.Name }
     }
-    [pscustomobject]@{ Switches = $switches; Unknown = $unknown }
+    $accent = $null
+    if ($data.PSObject.Properties.Name -contains 'accent') {
+        try { $accent = ConvertTo-AccentHex $data.accent } catch { $unknown += 'accent' }
+    }
+    [pscustomobject]@{ Switches = $switches; Unknown = $unknown; Accent = $accent }
 }
 
 # Runs Glow without the window. Returns the exit code.
 function Invoke-GlowCommand {
     param(
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
-        [switch]$Undo, [switch]$NoRestart
+        [string]$Accent, [switch]$Undo, [switch]$NoRestart
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
+
+    if ($Accent) {
+        try { $Accent = ConvertTo-AccentHex $Accent }
+        catch { Write-Warning $_.Exception.Message; return 1 }
+    }
 
     if ($List) {
         foreach ($t in Get-Tweaks) {
@@ -487,11 +591,13 @@ function Invoke-GlowCommand {
             if ($note) { $line += "  ($note)" }
             Write-Host $line
         }
+        $current = Get-CurrentAccent
+        Write-Host ('{0}  {1,-24} {2}' -f 'set', 'accent', $(if ($current) { "Accent color $current" } else { 'Accent color: automatic or Windows default' }))
         return 0
     }
 
     if ($Save) {
-        Export-GlowProfile -Path $Save -Switches (Get-CurrentSwitches)
+        Export-GlowProfile -Path $Save -Switches (Get-CurrentSwitches) -Accent (Get-CurrentAccent)
         Write-Host "Saved your current setup to $Save"
         return 0
     }
@@ -508,11 +614,13 @@ function Invoke-GlowCommand {
     $desired = @{}
     if ($Recommended) { $desired = Get-RecommendedSwitches }
     if ($Load) {
-        $file = Import-GlowProfile -Path $Load
+        try { $file = Import-GlowProfile -Path $Load }
+        catch { Write-Warning "Couldn't load ${Load}: $($_.Exception.Message)"; return 1 }
         foreach ($u in $file.Unknown) { Write-Warning "Ignoring unknown option '$u' in $Load" }
         foreach ($k in $file.Switches.Keys) { $desired[$k] = $file.Switches[$k] }
+        if ($file.Accent -and -not $Accent) { $Accent = $file.Accent }
     }
-    $result = Invoke-Changes -Desired $desired -IsWin11 $isWin11 -IsAdmin $isAdmin
+    $result = Invoke-Changes -Desired $desired -IsWin11 $isWin11 -IsAdmin $isAdmin -Accent $Accent
     foreach ($s in $result.Skipped) { Write-Warning "Skipped $s" }
     foreach ($e in $result.Errors) { Write-Warning $e }
     if ($result.Changed -and -not $NoRestart) { Restart-Explorer }
@@ -545,13 +653,30 @@ function Test-IsAdmin {
 function Restart-Explorer {
     Get-Process -Name explorer -ErrorAction SilentlyContinue | Stop-Process -Force
     # Windows normally restarts Explorer by itself; give it a few seconds.
-    for ($i = 0; $i -lt 20; $i++) {
+    $back = $false
+    for ($i = 0; $i -lt 20 -and -not $back; $i++) {
         Start-Sleep -Milliseconds 250
-        if (Get-Process -Name explorer -ErrorAction SilentlyContinue) { return }
+        $back = [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
     }
     # Starting it from an elevated Glow would run the desktop as admin, so
     # only do that when Glow isn't elevated.
-    if (-not (Test-IsAdmin)) { Start-Process explorer.exe }
+    if (-not $back -and -not (Test-IsAdmin)) { Start-Process explorer.exe }
+    Send-ColorChange
+}
+
+# Tells open windows that the theme colors changed, so title bars update.
+function Send-ColorChange {
+    try {
+        if (-not ('GlowNative.Broadcast' -as [type])) {
+            Add-Type -Namespace GlowNative -Name Broadcast -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);
+'@
+        }
+        $result = [UIntPtr]::Zero
+        [void][GlowNative.Broadcast]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'ImmersiveColorSet', 2, 2000, [ref]$result)
+    }
+    catch { }
 }
 
 # ---------------------------------------------------------------------------
@@ -616,6 +741,18 @@ function Get-WindowXaml {
         </Setter.Value>
       </Setter>
     </Style>
+
+    <ControlTemplate x:Key="Swatch" TargetType="Button">
+      <Grid Background="Transparent">
+        <Ellipse x:Name="Ring" Stroke="{TemplateBinding BorderBrush}" StrokeThickness="2"/>
+        <Ellipse Fill="{TemplateBinding Background}" Margin="4"/>
+      </Grid>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter TargetName="Ring" Property="Stroke" Value="#9A9AB0"/>
+        </Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate>
 
     <Style x:Key="BaseButton" TargetType="Button">
       <Setter Property="Foreground" Value="#ECECF4"/>
@@ -765,11 +902,130 @@ function New-TweakRow {
     [pscustomobject]@{ Tweak = $Tweak; Card = $card; Switch = $switch; IsOn = $false }
 }
 
+function New-AccentCard {
+    param($Window)
+
+    $title = New-Object Windows.Controls.TextBlock
+    $title.Text = 'Accent color'
+    $title.FontSize = 14
+    $title.FontWeight = [Windows.FontWeights]::SemiBold
+
+    $desc = New-Object Windows.Controls.TextBlock
+    $desc.Text = 'Used by the accent switches above. Picking one stops Windows choosing a color from your wallpaper.'
+    $desc.Foreground = ConvertTo-Brush '#9A9AB0'
+    $desc.FontSize = 12
+    $desc.TextWrapping = 'Wrap'
+    $desc.Margin = '0,3,0,10'
+
+    $swatches = New-Object Windows.Controls.WrapPanel
+    $script:Swatches = @()
+    foreach ($hex in $script:AccentPresets) {
+        $b = New-Object Windows.Controls.Button
+        $b.Template = $Window.FindResource('Swatch')
+        $b.Width = 34
+        $b.Height = 34
+        $b.Margin = '0,0,6,6'
+        $b.Cursor = 'Hand'
+        $b.Tag = $hex
+        $b.ToolTip = $hex
+        $b.Background = ConvertTo-Brush $hex
+        $b.BorderBrush = ConvertTo-Brush '#00000000'
+        $b.Add_Click({ param($src, $e) Select-Accent $src.Tag })
+        [void]$swatches.Children.Add($b)
+        $script:Swatches += $b
+    }
+
+    $label = New-Object Windows.Controls.TextBlock
+    $label.Text = 'Or a hex code:'
+    $label.Foreground = ConvertTo-Brush '#9A9AB0'
+    $label.VerticalAlignment = 'Center'
+    $label.Margin = '0,0,8,0'
+
+    $script:AccentBox = New-Object Windows.Controls.TextBox
+    $script:AccentBox.Width = 90
+    $script:AccentBox.Padding = '6,4'
+    $script:AccentBox.Background = ConvertTo-Brush '#14141C'
+    $script:AccentBox.Foreground = ConvertTo-Brush '#ECECF4'
+    $script:AccentBox.BorderBrush = ConvertTo-Brush '#33334A'
+    $script:AccentBox.CaretBrush = ConvertTo-Brush '#ECECF4'
+    $script:AccentBox.VerticalContentAlignment = 'Center'
+    $script:AccentBox.Add_KeyDown({ param($src, $e) if ($e.Key -eq 'Return') { Select-Accent $src.Text } })
+
+    $use = New-Object Windows.Controls.Button
+    $use.Style = $Window.FindResource('BaseButton')
+    $use.Content = 'Use'
+    $use.Padding = '12,5'
+    $use.Add_Click({ Select-Accent $script:AccentBox.Text })
+
+    $script:AccentPreview = New-Object Windows.Controls.Border
+    $script:AccentPreview.Width = 26
+    $script:AccentPreview.Height = 26
+    $script:AccentPreview.CornerRadius = '6'
+    $script:AccentPreview.Margin = '10,0,0,0'
+
+    $script:AccentNow = New-Object Windows.Controls.TextBlock
+    $script:AccentNow.Foreground = ConvertTo-Brush '#9A9AB0'
+    $script:AccentNow.FontSize = 12
+    $script:AccentNow.VerticalAlignment = 'Center'
+    $script:AccentNow.Margin = '12,0,0,0'
+
+    $custom = New-Object Windows.Controls.StackPanel
+    $custom.Orientation = 'Horizontal'
+    $custom.Margin = '0,4,0,0'
+    foreach ($c in $label, $script:AccentBox, $use, $script:AccentPreview, $script:AccentNow) { [void]$custom.Children.Add($c) }
+
+    $stack = New-Object Windows.Controls.StackPanel
+    foreach ($c in $title, $desc, $swatches, $custom) { [void]$stack.Children.Add($c) }
+
+    $card = New-Object Windows.Controls.Border
+    $card.CornerRadius = '10'
+    $card.Background = ConvertTo-Brush '#1E1E2A'
+    $card.BorderBrush = ConvertTo-Brush '#2A2A3A'
+    $card.BorderThickness = '1'
+    $card.Padding = '16,12'
+    $card.Margin = '0,0,0,8'
+    $card.Child = $stack
+    $card
+}
+
+# Shows the chosen (or current) accent on the swatches and preview.
+function Update-AccentCard {
+    $shown = if ($script:AccentPending) { $script:AccentPending } else { $script:AccentCurrent }
+    foreach ($b in $script:Swatches) {
+        $b.BorderBrush = ConvertTo-Brush $(if ($b.Tag -eq $shown) { '#FFFFFF' } else { '#00000000' })
+    }
+    $script:AccentBox.Text = if ($shown) { $shown } else { '' }
+    $script:AccentPreview.Background = ConvertTo-Brush $(if ($shown) { $shown } else { '#00000000' })
+    $script:AccentPreview.BorderBrush = ConvertTo-Brush '#55556E'
+    $script:AccentPreview.BorderThickness = $(if ($shown) { '0' } else { '1' })
+    $script:AccentNow.Text = if ($script:AccentPending) { 'Not applied yet' }
+    elseif ($script:AccentCurrent) { 'Current color' }
+    else { 'Windows is choosing the color now' }
+}
+
+function Select-Accent([string]$Text) {
+    try { $hex = ConvertTo-AccentHex $Text }
+    catch { Set-Status $_.Exception.Message; return }
+    $script:AccentPending = if ($hex -eq $script:AccentCurrent) { $null } else { $hex }
+    Update-AccentCard
+    # A color is only visible with an accent switch on, so turn on the title bar one.
+    $titleBars = $script:Rows | Where-Object { $_.Tweak.Id -eq 'accent-titlebars' }
+    if ($script:AccentPending -and $titleBars -and $titleBars.Switch.IsEnabled -and -not $titleBars.Switch.IsChecked) {
+        $titleBars.Switch.IsChecked = $true
+        Set-Status "Picked $hex and switched on 'Accent color on title bars and borders' so you can see it. Click Apply."
+    }
+    elseif ($script:AccentPending) { Set-Status "Picked $hex. Click Apply to use it." }
+    Update-Buttons
+}
+
 function Update-Rows {
     foreach ($r in $script:Rows) {
         $r.IsOn = Get-TweakState $r.Tweak
         $r.Switch.IsChecked = $r.IsOn
     }
+    $script:AccentCurrent = Get-CurrentAccent
+    $script:AccentPending = $null
+    Update-AccentCard
     Update-Buttons
 }
 
@@ -777,8 +1033,12 @@ function Get-PendingRows {
     @($script:Rows | Where-Object { $_.Switch.IsEnabled -and ([bool]$_.Switch.IsChecked -ne $_.IsOn) })
 }
 
+function Get-PendingCount {
+    (Get-PendingRows).Count + $(if ($script:AccentPending) { 1 } else { 0 })
+}
+
 function Update-Buttons {
-    $n = (Get-PendingRows).Count
+    $n = Get-PendingCount
     $script:ApplyButton.IsEnabled = $n -gt 0
     $script:ApplyButton.Content = if ($n -eq 0) { 'Apply' } elseif ($n -eq 1) { 'Apply 1 change' } else { "Apply $n changes" }
     $script:UndoButton.IsEnabled = Test-Backup
@@ -788,18 +1048,19 @@ function Show-Group([string]$Group) {
     foreach ($r in $script:Rows) {
         $r.Card.Visibility = if ($r.Tweak.Group -eq $Group) { 'Visible' } else { 'Collapsed' }
     }
+    $script:AccentCard.Visibility = if ($Group -eq 'Effects') { 'Visible' } else { 'Collapsed' }
 }
 
 function Set-Status([string]$Text) { $script:StatusText.Text = $Text }
 
 function Invoke-Apply {
+    if ((Get-PendingCount) -eq 0) { return }
     $pending = Get-PendingRows
-    if (-not $pending) { return }
     $desired = @{}
     foreach ($r in $pending) { $desired[$r.Tweak.Id] = [bool]$r.Switch.IsChecked }
     $script:Window.Cursor = 'Wait'
     try {
-        $result = Invoke-Changes -Desired $desired -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin
+        $result = Invoke-Changes -Desired $desired -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin -Accent $script:AccentPending
         if ($result.Changed) { Restart-Explorer }
         Update-Rows
         if ($result.Errors) {
@@ -855,7 +1116,8 @@ function Invoke-SaveSetup {
     $switches = [ordered]@{}
     foreach ($r in $script:Rows) { $switches[$r.Tweak.Id] = [bool]$r.Switch.IsChecked }
     try {
-        Export-GlowProfile -Path $dlg.FileName -Switches $switches
+        $accent = if ($script:AccentPending) { $script:AccentPending } else { $script:AccentCurrent }
+        Export-GlowProfile -Path $dlg.FileName -Switches $switches -Accent $accent
         Set-Status "Saved your setup to $($dlg.FileName)."
     }
     catch { Set-Status "Couldn't save your setup: $($_.Exception.Message)" }
@@ -873,6 +1135,11 @@ function Invoke-LoadSetup {
         $want = $file.Switches[$r.Tweak.Id]
         if ($r.Switch.IsEnabled) { $r.Switch.IsChecked = $want }
         elseif ($want -ne $r.IsOn) { $skipped += $r.Tweak.Title }
+    }
+    if ($file.Accent) {
+        $script:AccentPending = if ($file.Accent -eq $script:AccentCurrent) { $null } else { $file.Accent }
+        Update-AccentCard
+        Update-Buttons
     }
     $msg = "Loaded $([IO.Path]::GetFileName($dlg.FileName)). Click Apply to use it."
     if ($skipped) { $msg += "`nNot available on this PC: " + ($skipped -join ', ') }
@@ -921,6 +1188,8 @@ function Show-GlowWindow {
     $isAdmin = $script:IsAdmin
 
     $script:Rows = @()
+    $script:AccentCard = New-AccentCard -Window $script:Window
+    $lastEffects = (Get-Tweaks | Where-Object Group -eq 'Effects' | Select-Object -Last 1).Id
     foreach ($t in Get-Tweaks) {
         $unavailable = Get-Availability $t $script:IsWin11 $isAdmin
         if ($unavailable -eq 'needs administrator') { $unavailable = 'click Run as admin to use this' }
@@ -929,6 +1198,7 @@ function Show-GlowWindow {
         $row.Switch.Add_Unchecked({ Update-Buttons })
         [void]$list.Children.Add($row.Card)
         $script:Rows += $row
+        if ($t.Id -eq $lastEffects) { [void]$list.Children.Add($script:AccentCard) }
     }
 
     if (-not $isAdmin -and ($script:Rows | Where-Object { $_.Tweak.NeedsAdmin })) {
@@ -963,8 +1233,8 @@ if ($env:OS -ne 'Windows_NT') {
     return
 }
 
-if ($List -or $Recommended -or $Load -or $Save -or $Undo) {
-    exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Undo:$Undo -NoRestart:$NoRestart)
+if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Undo) {
+    exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Undo:$Undo -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.

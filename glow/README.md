@@ -33,6 +33,7 @@ When you click **Apply**, the taskbar restarts for a moment so the changes show 
 - Transparency effects
 - Accent color on title bars and window borders
 - Accent color on Start and taskbar (needs dark mode)
+- **Accent color picker:** 12 preset colors, or type any hex code like `#7C6CF2`. Picking a color stops Windows choosing one from your wallpaper, and switches on "Accent color on title bars and borders" so you can see it.
 
 **Declutter**
 - Hide desktop icons (good with Wallpaper Engine; your files stay in the Desktop folder)
@@ -48,7 +49,7 @@ Options marked *(11)* are greyed out on Windows 10.
 
 ## Save and load your setup
 
-Click **Save setup** to save your switches to a `.glow.json` file. Click **Load setup** to load one, on this PC or another, then click **Apply**. Options that don't exist on that PC (for example, Windows 11 options on Windows 10) are skipped, and Glow tells you which.
+Click **Save setup** to save your switches and accent color to a `.glow.json` file. Click **Load setup** to load one, on this PC or another, then click **Apply**. Options that don't exist on that PC (for example, Windows 11 options on Windows 10) are skipped, and Glow tells you which.
 
 ## Command line
 
@@ -57,6 +58,7 @@ Everything also works without the window, from PowerShell in the `glow` folder:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -List
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Recommended
+powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Accent '#7C6CF2'
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Save my-setup.glow.json
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Load my-setup.glow.json
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
@@ -64,6 +66,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 
 - `-List` shows every option and whether it's on.
 - `-Recommended` and `-Load` switch options on (and `-Load` switches them off too, to match the file).
+- `-Accent` sets the accent color. It can be combined with `-Recommended` or `-Load`, and wins over the color in a setup file.
 - Add `-NoRestart` to skip restarting the taskbar.
 
 ## Undo

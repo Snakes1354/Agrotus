@@ -264,8 +264,90 @@ Test 'command line: -Undo' {
 
 Test 'command line: -List shows every option' {
     $lines = @(Invoke-GlowCommand -List 6>&1 | Where-Object { $_ -isnot [int] } | ForEach-Object { "$_" })
-    Assert ($lines.Count -eq @(Get-Tweaks).Count) "expected one line per option, got $($lines.Count)"
+    Assert ($lines.Count -eq @(Get-Tweaks).Count + 1) "expected one line per option plus accent, got $($lines.Count)"
+    Assert ($lines[-1] -match 'accent') 'accent line missing'
     Assert (@($lines -match '^off  start-no-web .*needs administrator').Count -eq 1) 'admin note missing'
+}
+
+Test 'accent hex codes are cleaned up and checked' {
+    Assert ((ConvertTo-AccentHex '7c6cf2') -eq '#7C6CF2') 'lowercase without #'
+    Assert ((ConvertTo-AccentHex ' #abc ') -eq '#AABBCC') 'short form'
+    $threw = $false
+    try { ConvertTo-AccentHex 'purple' | Out-Null } catch { $threw = $_.Exception.Message -like "*isn't a color*" }
+    Assert $threw 'should reject words'
+    foreach ($h in $script:AccentPresets) { Assert ((ConvertTo-AccentHex $h) -eq $h) "preset $h not clean" }
+}
+
+Test 'accent palette has the color in the middle, lighter above and darker below' {
+    $p = Get-AccentPalette '#7C6CF2'
+    Assert ($p -is [byte[]] -and $p.Length -eq 32) 'palette should be 32 bytes'
+    Assert ($p[12] -eq 0x7C -and $p[13] -eq 0x6C -and $p[14] -eq 0xF2) 'shade 4 should be the color'
+    $bright = 0..6 | ForEach-Object { [int]$p[$_ * 4] + $p[$_ * 4 + 1] + $p[$_ * 4 + 2] }
+    for ($i = 0; $i -lt 6; $i++) { Assert ($bright[$i] -gt $bright[$i + 1]) "shade $i should be lighter than shade $($i + 1)" }
+    foreach ($i in 0..7) { Assert ($p[$i * 4 + 3] -eq 0) 'fourth byte of each shade should be 0' }
+}
+
+Test 'applying an accent writes the color the way Windows stores it' {
+    Assert ($null -eq (Get-CurrentAccent)) 'no accent to start with'
+    $r = Invoke-Changes -IsWin11 $true -IsAdmin $false -Accent '#7c6cf2'
+    Assert ($r.Changed -eq 1 -and $r.Errors.Count -eq 0) "changed $($r.Changed), errors $($r.Errors -join ';')"
+    Assert ((Get-CurrentAccent) -eq '#7C6CF2') "current accent is $(Get-CurrentAccent)"
+    $dwm = 'HKCU:\Software\Microsoft\Windows\DWM'
+    $accent = [BitConverter]::GetBytes([int](Get-RegValue $dwm 'AccentColor').Value)
+    Assert (($accent -join ',') -eq '124,108,242,255') "AccentColor bytes $($accent -join ',')"
+    $colorization = [BitConverter]::GetBytes([int](Get-RegValue $dwm 'ColorizationColor').Value)
+    Assert (($colorization -join ',') -eq '242,108,124,196') "ColorizationColor bytes $($colorization -join ',')"
+    Assert ((Get-RegValue 'HKCU:\Control Panel\Desktop' 'AutoColorization').Value -eq 0) 'automatic color should be off'
+    $palette = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent' 'AccentPalette'
+    Assert ($palette.Kind -eq 'Binary' -and $palette.Value.Length -eq 32) 'palette should be stored as 32 binary bytes'
+    $again = Invoke-Changes -IsWin11 $true -IsAdmin $false -Accent '#7C6CF2'
+    Assert ($again.Changed -eq 0) 'same color again should change nothing'
+}
+
+Test 'automatic accent counts as no fixed color' {
+    Invoke-Changes -IsWin11 $true -IsAdmin $false -Accent '#E81123' | Out-Null
+    Set-RegValue 'HKCU:\Control Panel\Desktop' 'AutoColorization' 1
+    Assert ($null -eq (Get-CurrentAccent)) 'automatic should read as no fixed color'
+}
+
+Test 'undo puts the previous accent back, palette included' {
+    $accentKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent'
+    $old = Get-AccentPalette '#0078D4'
+    Set-RegValue $accentKey 'AccentPalette' $old 'Binary'
+    Set-RegValue 'HKCU:\Control Panel\Desktop' 'AutoColorization' 1
+    Invoke-Changes -IsWin11 $true -IsAdmin $false -Accent '#10893E' | Out-Null
+    Assert (@(Restore-Backup).Count -eq 0) 'restore reported errors'
+    $back = Get-RegValue $accentKey 'AccentPalette'
+    Assert (($back.Value -join ',') -eq ($old -join ',')) 'palette not restored'
+    Assert ((Get-RegValue 'HKCU:\Control Panel\Desktop' 'AutoColorization').Value -eq 1) 'automatic color not restored'
+    Assert (-not (Get-RegValue 'HKCU:\Software\Microsoft\Windows\DWM' 'AccentColor').Exists) 'AccentColor should be gone again'
+}
+
+Test 'setup files carry the accent color' {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $file = Join-Path $script:DataDir 'accent.glow.json'
+    Export-GlowProfile -Path $file -Switches (Get-CurrentSwitches) -Accent '#ffb900'
+    Assert ((Import-GlowProfile -Path $file).Accent -eq '#FFB900') 'accent not round-tripped'
+    $bad = Join-Path $script:DataDir 'bad-accent.json'
+    '{"app":"Glow","version":1,"switches":{},"accent":"sparkly"}' | Set-Content -LiteralPath $bad
+    $loaded = Import-GlowProfile -Path $bad
+    Assert ($null -eq $loaded.Accent -and $loaded.Unknown -contains 'accent') 'bad accent should be ignored and reported'
+}
+
+Test 'command line: -Accent, and -Load applies a saved accent' {
+    Assert ((Invoke-GlowCommand -Accent '#00B294' -NoRestart 6>$null) -eq 0) 'accent failed'
+    Assert ((Get-CurrentAccent) -eq '#00B294') 'accent not set'
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $file = Join-Path $script:DataDir 'cli.glow.json'
+    Invoke-GlowCommand -Save $file 6>$null | Out-Null
+    Invoke-GlowCommand -Accent '#E3008C' -NoRestart 6>$null | Out-Null
+    Invoke-GlowCommand -Load $file -NoRestart 6>$null | Out-Null
+    Assert ((Get-CurrentAccent) -eq '#00B294') 'load should bring the saved accent back'
+    $code = Invoke-GlowCommand -Accent 'nope' -NoRestart 6>$null 3>$null
+    Assert ($code -eq 1) "a bad accent should exit with 1, got $code"
+    Assert ((Get-CurrentAccent) -eq '#00B294') 'a bad accent should change nothing'
+    $code = Invoke-GlowCommand -Load (Join-Path $script:DataDir 'missing.json') -NoRestart 6>$null 3>$null
+    Assert ($code -eq 1) "a missing file should exit with 1, got $code"
 }
 
 Write-Host ""
