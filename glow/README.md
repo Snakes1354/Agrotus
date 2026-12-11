@@ -73,7 +73,11 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Stop apps running in the background
 - No mouse acceleration (steadier aim, not more FPS; after you sign out and back in)
 
-The Gaming tab also shows how to make **Wallpaper Engine pause while you play**, which usually gives back more FPS than any Windows setting.
+The Gaming tab also has:
+- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, and low free memory. Where Glow can fix something, there's a **Fix** button.
+- **Game session:** switches on the Max FPS options while you play, then puts back exactly what was there before, power plan included. **Add Start menu shortcuts** adds "Glow - Start gaming" and "Glow - Stop gaming", so you can do it without opening Glow.
+
+It also shows how to make **Wallpaper Engine pause while you play**, which usually gives back more FPS than any Windows setting.
 
 None of the gaming options change any looks, and none of them restart the taskbar.
 
@@ -90,6 +94,10 @@ Windows settings can't add much speed to a game that's already limited by your g
 - Options you've changed but not applied yet get a purple outline.
 - Keyboard shortcuts: **Ctrl+Enter** apply, **Ctrl+S** save setup, **Ctrl+O** load setup, **Ctrl+F** search, **Esc** clears the search.
 
+## History
+
+The **History** tab lists what Glow changed and when, newest first: from the window, the command line, the dark mode schedule or a game session. It keeps the last 200 entries.
+
 ## Save and load your setup
 
 Click **Save setup** to save your switches and accent color to a `.glow.json` file. Click **Load setup** to load one, on this PC or another, then click **Apply**. Options that don't exist on that PC (for example, Windows 11 options on Windows 10) are skipped, and Glow tells you which.
@@ -105,6 +113,8 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Accent '#7C6CF2'
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Look wallpaper
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -On dark-mode,clock-seconds -Off taskbar-left
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Schedule 19:00-07:00
+powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Checkup
+powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -GameSession start
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Save my-setup.glow.json
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Load my-setup.glow.json
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
@@ -112,6 +122,8 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 
 - `-List` shows every option and whether it's on.
 - `-Recommended` and `-Load` switch options on (and `-Load` switches them off too, to match the file).
+- `-Checkup` runs the FPS check-up and prints what it finds.
+- `-GameSession start` / `-GameSession stop` start and end a game session.
 - `-On` and `-Off` switch single options by the ids `-List` shows.
 - `-Schedule 19:00-07:00` turns on the dark mode schedule (dark from, light from); `-Schedule off` turns it off.
 - `-Look` applies a look: `clean`, `midnight`, `wallpaper` or `classic`.
@@ -120,7 +132,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 
 ## Undo
 
-Before Glow changes a setting for the first time, it saves the original value to `%LOCALAPPDATA%\Glow\backup.json`. **Undo all** restores those originals, even if you've applied changes several times since, and turns off the dark mode schedule.
+Before Glow changes a setting for the first time, it saves the original value to `%LOCALAPPDATA%\Glow\backup.json`. **Undo all** restores those originals, even if you've applied changes several times since, turns off the dark mode schedule and ends any game session.
 
 Glow changes settings for your own Windows account (the `HKEY_CURRENT_USER` part of the registry), with three exceptions:
 - "No web results" writes a per-user policy, which needs administrator rights.
@@ -137,7 +149,7 @@ If Windows refuses a change (newer Windows 11 versions lock the Widgets setting,
 
 ## Tests
 
-The tests run Glow's logic against a fake registry, so they work on any machine with PowerShell 7:
+The tests run Glow's logic against a fake registry and stand-in window controls, so they work on any machine with PowerShell 7. They read JSON the way Windows PowerShell 5.1 does, since that's what Glow runs on:
 
 ```bash
 pwsh -NoProfile -File glow/tests/Glow.Tests.ps1

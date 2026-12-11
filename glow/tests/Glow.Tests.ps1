@@ -4,6 +4,16 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\Glow.ps1') -NoGui
 
+# Windows PowerShell 5.1 (what Glow runs on) hands back a JSON array as one
+# object instead of its items; PowerShell 7 can do the same with
+# -NoEnumerate. Run every test that way.
+function ConvertFrom-Json {
+    param([Parameter(ValueFromPipeline = $true)][string]$InputObject)
+    begin { $text = @() }
+    process { $text += $InputObject }
+    end { Microsoft.PowerShell.Utility\ConvertFrom-Json -InputObject ($text -join "`n") -NoEnumerate }
+}
+
 # --- Fake registry: replaces Glow's three registry functions -----------------
 $script:FakeReg = @{}
 $script:FailPath = $null
@@ -745,6 +755,132 @@ Test 'window: picking Max FPS without admin explains the skip' {
     Set-FakeWindow; Update-Rows
     Use-Look (Find-Look 'max-fps')
     Assert ($script:StatusText.Text -like '*Skipped*Run as admin*GPU scheduling*') "status: $($script:StatusText.Text)"
+}
+
+Test 'history records changes, newest first' {
+    Invoke-Changes -Desired @{ 'dark-mode' = $true } -IsWin11 $true -IsAdmin $false -Source 'Test' | Out-Null
+    $one = @(Read-History)
+    Assert ($one.Count -eq 1) "a single entry should read back as one, got $($one.Count)"
+    Assert (@($one[0].items).Count -eq 1 -and $one[0].items[0] -eq 'Turned on: Dark mode') "items: $($one[0].items -join ';')"
+    Invoke-Changes -Desired @{ 'clock-seconds' = $true } -IsWin11 $true -IsAdmin $false -Accent '#E81123' -Source 'Second' | Out-Null
+    $two = @(Read-History)
+    Assert ($two.Count -eq 2 -and $two[0].source -eq 'Second') 'newest should be first'
+    Assert (@($two[0].items).Count -eq 2 -and ($two[0].items -contains 'Set the accent color to #E81123')) "items: $($two[0].items -join ';')"
+    Invoke-Changes -Desired @{ 'clock-seconds' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    Assert (@(Read-History).Count -eq 2) 'no change, no entry'
+}
+
+Test 'history keeps the last 200 entries' {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $many = @(1..205 | ForEach-Object { [pscustomobject]@{ time = '2026-01-01T10:00:00'; source = "s$_"; items = @('x') } })
+    ConvertTo-Json -InputObject $many -Depth 4 | Set-Content -LiteralPath (Get-HistoryPath)
+    Add-HistoryEntry -Source 'newest' -Items @('y')
+    $all = @(Read-History)
+    Assert ($all.Count -eq 200 -and $all[0].source -eq 'newest' -and $all[-1].source -eq 's199') "count $($all.Count), last $($all[-1].source)"
+}
+
+Test 'history entries read well' {
+    $f = Format-HistoryEntry ([pscustomobject]@{ time = '2026-12-11T19:02:00'; source = 'Glow window'; items = @('Turned on: Dark mode') })
+    Assert ($f.Heading -like '* 11 Dec 2026, 19:02 - Glow window') "heading: $($f.Heading)"
+    $g = Format-HistoryEntry ([pscustomobject]@{ time = (Get-Date '2026-12-11T19:02:00'); source = 'x'; items = 'one' })
+    Assert ($g.Items.Count -eq 1 -and $g.Heading -like '*19:02*') 'date objects and single items work too'
+}
+
+Test 'schedule and undo show up in history' {
+    Invoke-GlowCommand -Schedule '19:00-07:00' 6>$null | Out-Null
+    Invoke-GlowCommand -Undo -NoRestart 6>$null | Out-Null
+    $sources = @(Read-History | ForEach-Object { "$($_.source): $($_.items -join ',')" })
+    Assert (($sources -join '|') -like '*Turned off the dark mode schedule*Dark mode from 19:00, light mode from 07:00*') "history: $($sources -join ' | ')"
+}
+
+function Facts([hashtable]$Change) {
+    $f = [ordered]@{
+        OnBattery = $false; WallpaperEngine = $false; FreeMemoryGB = 8.0; TotalMemoryGB = 16.0
+        GameMode = $true; Recording = $false; HighPerformance = $true
+        Gpus = @([pscustomobject]@{ Name = 'NVIDIA GeForce RTX 4070'; DriverDate = (Get-Date '2026-11-20') })
+    }
+    foreach ($k in $Change.Keys) { $f[$k] = $Change[$k] }
+    [pscustomobject]$f
+}
+$script:Today = Get-Date '2026-12-11'
+
+Test 'check-up: a healthy PC gets a clean bill' {
+    $f = @(Get-CheckupFindings (Facts @{}) $script:Today)
+    Assert (@($f | Where-Object Level -ne 'good').Count -eq 0) "unexpected: $($f.Text -join ' | ')"
+    Assert (@($f | Where-Object Text -like 'Nothing that slows*').Count -eq 1) 'should say nothing found'
+    Assert (@($f | Where-Object Text -like '*driver*recent*').Count -eq 1) 'should say the driver is recent'
+}
+
+Test 'check-up: finds what slows games down' {
+    $facts = Facts @{
+        OnBattery = $true; WallpaperEngine = $true; Recording = $true; GameMode = $false; HighPerformance = $false
+        FreeMemoryGB = 1.2; Gpus = @(
+            [pscustomobject]@{ Name = 'AMD Radeon RX 6600'; DriverDate = (Get-Date '2025-01-15') }
+            [pscustomobject]@{ Name = 'Microsoft Basic Display Adapter'; DriverDate = (Get-Date '2006-06-21') }
+        )
+    }
+    $f = @(Get-CheckupFindings $facts $script:Today)
+    $text = $f.Text -join ' | '
+    foreach ($want in 'battery', 'Wallpaper Engine', 'record in the background', 'Game Mode is off', 'power plan', '15 Jan 2025', 'basic driver', '1.2 GB of 16 GB') {
+        Assert ($text -like "*$want*") "missing '$want' in: $text"
+    }
+    Assert (@($f | Where-Object Level -eq 'good').Count -eq 0) 'nothing should be good'
+    $fixes = @($f | Where-Object Fix | ForEach-Object Fix)
+    Assert (($fixes -join ',') -eq 'no-game-recording,game-mode,power-plan') "fixes: $($fixes -join ',')"
+}
+
+Test 'check-up: missing information is skipped, not an error' {
+    $f = @(Get-CheckupFindings (Facts @{ Gpus = @(); FreeMemoryGB = $null; TotalMemoryGB = $null }) $script:Today)
+    Assert ($f.Count -eq 1 -and $f[0].Level -eq 'good') "got: $($f.Text -join ' | ')"
+}
+
+Test 'command line: -Checkup prints findings' {
+    function Get-CheckupFacts { Facts @{ Recording = $true } }
+    $out = @(Invoke-GlowCommand -Checkup 6>&1 | Where-Object { $_ -isnot [int] } | ForEach-Object { "$_" })
+    Assert (@($out -match '^\[!\] Xbox Game Bar.*\(fix: -On no-game-recording\)$').Count -eq 1) "output: $($out -join ' | ')"
+}
+
+Test 'game session switches Max FPS on, then puts back exactly what was there' {
+    $script:PowerScheme = 'aaaaaaaa-1111-2222-3333-444444444444'
+    Set-RegValue 'HKCU:\System\GameConfigStore' 'GameDVR_Enabled' 1
+    $r = Start-GameSession -IsWin11 $true -IsAdmin $false
+    Assert ($r.Changed -ge 4) "changed $($r.Changed)"
+    Assert (Test-GameSession) 'session should be running'
+    Assert ($script:PowerScheme -eq $script:HighPerf) 'power plan should be high performance'
+    Assert ($null -eq (Start-GameSession -IsWin11 $true -IsAdmin $false)) 'a second start does nothing'
+    $end = Stop-GameSession
+    Assert ($end.Changed -eq $r.Changed -and $end.Errors.Count -eq 0) "ended $($end.Changed), errors $($end.Errors -join ';')"
+    Assert ($script:PowerScheme -eq 'aaaaaaaa-1111-2222-3333-444444444444') 'the custom power plan should be back'
+    Assert ((Get-RegValue 'HKCU:\System\GameConfigStore' 'GameDVR_Enabled').Value -eq 1) 'recording setting should be back'
+    Assert (-not (Get-RegValue 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' 'DirectXUserGlobalSettings').Exists) 'values Glow created should be gone'
+    Assert (-not (Test-GameSession)) 'session should be over'
+    Assert ($null -eq (Stop-GameSession)) 'a second stop does nothing'
+}
+
+Test 'game session only remembers what it changes' {
+    Set-Tweak (Tweak 'no-background-apps') $true | Out-Null
+    Start-GameSession -IsWin11 $true -IsAdmin $false | Out-Null
+    $saved = Get-Content -LiteralPath (Get-SessionPath) -Raw | ConvertFrom-Json
+    Assert (@($saved.changed) -notcontains 'Stop apps running in the background') 'already-on option should not be remembered'
+    Assert (@($saved.changed) -notcontains 'Hardware-accelerated GPU scheduling') 'option needing admin should not be remembered'
+    Stop-GameSession | Out-Null
+    Assert (Get-TweakState (Tweak 'no-background-apps')) 'already-on option should stay on'
+}
+
+Test 'command line: -GameSession start and stop' {
+    Assert ((Invoke-GlowCommand -GameSession start 6>$null 3>$null) -eq 0) 'start failed'
+    Assert ((Invoke-GlowCommand -GameSession stop 6>$null 3>$null) -eq 0) 'stop failed'
+    Assert ($script:PowerScheme -eq $script:Balanced -and -not (Test-GameSession)) 'should be back to Balanced'
+    Assert ((Invoke-GlowCommand -GameSession later 6>$null 3>$null) -eq 1) 'bad value should exit 1'
+    $h = @(Read-History | ForEach-Object source)
+    Assert ($h[0] -eq 'Game session ended' -and $h[1] -eq 'Game session started') "history: $($h -join ',')"
+}
+
+Test 'Undo all also ends a game session' {
+    Invoke-GlowCommand -GameSession start 6>$null 3>$null | Out-Null
+    Invoke-GlowCommand -Undo -NoRestart 6>$null | Out-Null
+    Assert (-not (Test-GameSession)) 'session file should be gone'
+    Assert ($script:PowerScheme -eq $script:Balanced) 'power plan should be restored'
 }
 
 Write-Host ""

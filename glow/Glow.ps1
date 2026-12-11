@@ -40,6 +40,13 @@
 .PARAMETER ApplySchedule
     Set dark or light mode for the current time (Windows runs this).
 
+.PARAMETER GameSession
+    'start' switches on the Max FPS options and remembers how they were;
+    'stop' puts them back.
+
+.PARAMETER Checkup
+    Look for things that slow games down on this PC.
+
 .PARAMETER Undo
     Put every setting Glow changed back the way it was, and turn off the
     dark mode schedule.
@@ -65,6 +72,8 @@ param(
     [string[]]$Off,
     [string]$Schedule,
     [switch]$ApplySchedule,
+    [string]$GameSession,
+    [switch]$Checkup,
     [switch]$Undo,
     [switch]$NoRestart,
     [switch]$NoGui
@@ -81,6 +90,11 @@ $script:LooksCache = $null
 $script:BrushCache = @{}
 $script:LookCountText = @{}
 $script:InfoCards = @()
+$script:ExtraCards = @()
+$script:HistoryPanel = $null
+$script:HistoryHeaderCount = 0
+$script:SessionButton = $null
+$script:CheckupResults = $null
 $script:Batch = 0
 $script:ButtonUpdates = 0
 $script:HasBackup = $false
@@ -529,11 +543,16 @@ function Set-Tweak {
 
 function Get-BackupPath { Join-Path $script:DataDir 'backup.json' }
 
-function Read-Backup {
-    $path = Get-BackupPath
-    if (-not (Test-Path -LiteralPath $path)) { return @() }
-    @(Get-Content -LiteralPath $path -Raw | ConvertFrom-Json)
+# Reads a file holding a JSON array and outputs its items. Windows
+# PowerShell 5.1 hands the whole array back as one object, PowerShell 7
+# outputs the items; foreach walks both the same way.
+function Read-JsonArray([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $data = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    foreach ($item in $data) { $item }
 }
+
+function Read-Backup { Read-JsonArray (Get-BackupPath) }
 
 function Test-Backup { Test-Path -LiteralPath (Get-BackupPath) }
 
@@ -551,11 +570,7 @@ function Save-Backup {
         foreach ($s in $t.Settings) {
             $k = "$($s.Path)|$($s.Name)"
             if ($seen.ContainsKey($k)) { continue }
-            $cur = Get-SettingRaw $s
-            [void]$entries.Add([pscustomobject]@{
-                    Path = $s.Path; Name = $s.Name; Exists = $cur.Exists
-                    Value = $cur.Value; Kind = $cur.Kind; CleanupKey = $s.CleanupKey
-                })
+            [void]$entries.Add((New-BackupEntry $s))
             $seen[$k] = $true
         }
     }
@@ -567,10 +582,26 @@ function Save-Backup {
         Set-Content -LiteralPath (Get-BackupPath) -Encoding UTF8
 }
 
+# A record of what a setting holds now, so it can be put back exactly.
+function New-BackupEntry($Setting) {
+    $cur = Get-SettingRaw $Setting
+    [pscustomobject]@{
+        Path = $Setting.Path; Name = $Setting.Name; Exists = $cur.Exists
+        Value = $cur.Value; Kind = $cur.Kind; CleanupKey = $Setting.CleanupKey
+    }
+}
+
 # Puts every setting back the way it was before Glow first changed it.
 function Restore-Backup {
+    $errors = @(Restore-Entries @(Read-Backup))
+    if (-not $errors) { Remove-Item -LiteralPath (Get-BackupPath) -Force -ErrorAction SilentlyContinue }
+    $errors
+}
+
+function Restore-Entries {
+    param([object[]]$Entries)
     $errors = @()
-    foreach ($e in Read-Backup) {
+    foreach ($e in $Entries) {
         try {
             if ($e.Kind -eq 'PowerPlan') {
                 Set-ActivePowerScheme $e.Value
@@ -589,7 +620,6 @@ function Restore-Backup {
             $errors += "$($e.Path)\$($e.Name): $($_.Exception.Message)"
         }
     }
-    if (-not $errors) { Remove-Item -LiteralPath (Get-BackupPath) -Force -ErrorAction SilentlyContinue }
     $errors
 }
 
@@ -749,7 +779,7 @@ function Invoke-ScheduledMode {
     $schedule = Get-Schedule
     if (-not $schedule) { return $null }
     $dark = Test-IsDarkTime -Now $Now -Dark $schedule.Dark -Light $schedule.Light
-    $result = Invoke-Changes -Desired @{ 'dark-mode' = $dark } -IsWin11 $true -IsAdmin $false
+    $result = Invoke-Changes -Desired @{ 'dark-mode' = $dark } -IsWin11 $true -IsAdmin $false -Source 'Dark mode schedule'
     if ($result.Changed) { Send-ColorChange }
     $dark
 }
@@ -758,8 +788,10 @@ function Invoke-ScheduledMode {
 function Set-DarkSchedule {
     param([string]$Dark, [string]$Light)
     if (-not $Dark) {
+        $had = [bool](Get-Schedule)
         Unregister-GlowTask
         Remove-Item -LiteralPath (Get-SchedulePath) -Force -ErrorAction SilentlyContinue
+        if ($had) { Add-HistoryEntry -Source 'Dark mode schedule' -Items @('Turned off the dark mode schedule') }
         return
     }
     $Dark = ConvertTo-ScheduleTime $Dark
@@ -771,19 +803,25 @@ function Set-DarkSchedule {
     }
     ConvertTo-Json -InputObject ([ordered]@{ dark = $Dark; light = $Light }) |
         Set-Content -LiteralPath (Get-SchedulePath) -Encoding UTF8
+    Add-HistoryEntry -Source 'Dark mode schedule' -Items @("Dark mode from $Dark, light mode from $Light")
     [void](Invoke-ScheduledMode)
 }
 
 # Adds Glow to the Start menu's app list.
 function New-GlowShortcut {
-    $path = Join-Path ([Environment]::GetFolderPath('Programs')) 'Glow.lnk'
+    param(
+        [string]$Name = 'Glow',
+        [string]$Arguments = '',
+        [string]$Description = 'Make Windows look better'
+    )
+    $path = Join-Path ([Environment]::GetFolderPath('Programs')) "$Name.lnk"
     $shell = New-Object -ComObject WScript.Shell
     $lnk = $shell.CreateShortcut($path)
     $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$PSCommandPath`""
+    $lnk.Arguments = ("-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$PSCommandPath`" $Arguments").Trim()
     $lnk.WorkingDirectory = Split-Path -Parent $PSCommandPath
     $lnk.WindowStyle = 7
-    $lnk.Description = 'Make Windows look better'
+    $lnk.Description = $Description
     $lnk.Save()
     $path
 }
@@ -802,7 +840,7 @@ function Get-Availability {
 
 # Makes each tweak in $Desired (id -> on/off) match, backing up first.
 function Invoke-Changes {
-    param([hashtable]$Desired, [bool]$IsWin11, [bool]$IsAdmin, [string]$Accent)
+    param([hashtable]$Desired, [bool]$IsWin11, [bool]$IsAdmin, [string]$Accent, [string]$Source = 'Glow')
     if (-not $Desired) { $Desired = @{} }
     $todo = @()
     $skipped = @()
@@ -826,7 +864,14 @@ function Invoke-Changes {
         foreach ($c in $todo) { $errors += @(Set-Tweak $c.Tweak $c.Enable) }
     }
     $needsRestart = $false
-    foreach ($c in $todo) { if ($c.Tweak.NeedsRestart) { $needsRestart = $true } }
+    $items = @()
+    foreach ($c in $todo) {
+        if ($c.Tweak.NeedsRestart) { $needsRestart = $true }
+        $items += if ($c.Tweak.Id -eq 'accent') { "Set the accent color to $hex" }
+        elseif ($c.Enable) { "Turned on: $($c.Tweak.Title)" }
+        else { "Turned off: $($c.Tweak.Title)" }
+    }
+    Add-HistoryEntry -Source $Source -Items $items
     [pscustomobject]@{ Changed = $todo.Count; NeedsRestart = $needsRestart; Errors = $errors; Skipped = $skipped }
 }
 
@@ -896,6 +941,166 @@ function Find-Look {
     Get-Looks | Where-Object { $_.Id -eq $Name -or $_.Name -eq $Name } | Select-Object -First 1
 }
 
+function Get-Tweak([string]$Id) {
+    foreach ($t in Get-Tweaks) { if ($t.Id -eq $Id) { return $t } }
+}
+
+# ---------------------------------------------------------------------------
+# History: what Glow changed and when, newest first
+# ---------------------------------------------------------------------------
+
+function Get-HistoryPath { Join-Path $script:DataDir 'history.json' }
+
+function Read-History { Read-JsonArray (Get-HistoryPath) }
+
+function Add-HistoryEntry {
+    param([string]$Source, [string[]]$Items, [datetime]$Time = (Get-Date))
+    if (-not $Items) { return }
+    # History is a nice extra: it never gets in the way of a change.
+    try {
+        $entry = [pscustomobject]@{ time = $Time.ToString('s'); source = $Source; items = @($Items) }
+        $entries = @($entry) + @(Read-History)
+        if ($entries.Count -gt 200) { $entries = $entries[0..199] }
+        if (-not (Test-Path -LiteralPath $script:DataDir)) {
+            New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+        }
+        ConvertTo-Json -InputObject $entries -Depth 4 | Set-Content -LiteralPath (Get-HistoryPath) -Encoding UTF8
+    }
+    catch { }
+}
+
+function Format-HistoryEntry($Entry) {
+    $time = if ($Entry.time -is [datetime]) { $Entry.time }
+    else { [datetime]::Parse($Entry.time, [Globalization.CultureInfo]::InvariantCulture) }
+    [pscustomobject]@{
+        Heading = '{0} - {1}' -f $time.ToString('ddd d MMM yyyy, HH:mm'), $Entry.source
+        Items   = @($Entry.items)
+    }
+}
+
+# ---------------------------------------------------------------------------
+# FPS check-up
+# ---------------------------------------------------------------------------
+
+# What Windows says about this PC. Each part is optional: a part Windows
+# won't answer is left out rather than failing the check-up.
+function Get-CheckupFacts {
+    $facts = [ordered]@{
+        OnBattery = $false; WallpaperEngine = $false; Gpus = @()
+        FreeMemoryGB = $null; TotalMemoryGB = $null
+        GameMode = $true; Recording = $false; HighPerformance = $false
+    }
+    try {
+        $batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop)
+        $facts.OnBattery = [bool]($batteries | Where-Object { $_.BatteryStatus -eq 1 })
+    }
+    catch { }
+    $facts.WallpaperEngine = [bool](Get-Process -Name wallpaper32, wallpaper64 -ErrorAction SilentlyContinue)
+    try {
+        $facts.Gpus = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop | ForEach-Object {
+                [pscustomobject]@{ Name = $_.Name; DriverDate = $_.DriverDate }
+            })
+    }
+    catch { }
+    try {
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+        $facts.FreeMemoryGB = [math]::Round($os.FreePhysicalMemory / 1MB, 1)
+        $facts.TotalMemoryGB = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
+    }
+    catch { }
+    $facts.GameMode = Get-TweakState (Get-Tweak 'game-mode')
+    $facts.Recording = -not (Get-TweakState (Get-Tweak 'no-game-recording'))
+    $facts.HighPerformance = Get-TweakState (Get-Tweak 'power-plan')
+    [pscustomobject]$facts
+}
+
+function New-Finding([string]$Level, [string]$Text, [string]$Fix = '') {
+    [pscustomobject]@{ Level = $Level; Text = $Text; Fix = $Fix }
+}
+
+# Turns the facts into findings: 'warn' slows games down, 'tip' might,
+# 'good' is fine. A Fix names the Glow option that deals with it.
+function Get-CheckupFindings {
+    param($Facts, [datetime]$Now = (Get-Date))
+    $found = @()
+    if ($Facts.OnBattery) {
+        $found += New-Finding 'warn' 'Your PC is running on battery. Most gaming laptops are much slower unplugged.'
+    }
+    if ($Facts.WallpaperEngine) {
+        $found += New-Finding 'tip' 'Wallpaper Engine is running. Set it to pause while you play (see the tip below), or it keeps using your graphics card.'
+    }
+    if ($Facts.Recording) {
+        $found += New-Finding 'warn' 'Xbox Game Bar can record in the background, which costs FPS.' 'no-game-recording'
+    }
+    if (-not $Facts.GameMode) {
+        $found += New-Finding 'warn' 'Game Mode is off.' 'game-mode'
+    }
+    if (-not $Facts.HighPerformance) {
+        $found += New-Finding 'tip' 'Your power plan saves power. The high performance plan can help in CPU-heavy games.' 'power-plan'
+    }
+    foreach ($gpu in @($Facts.Gpus)) {
+        if ($gpu.Name -match 'Basic Display|Basic Render') {
+            $found += New-Finding 'warn' "Windows is using a basic driver for '$($gpu.Name)'. Install the proper driver from NVIDIA, AMD or Intel."
+        }
+        elseif ($gpu.DriverDate -is [datetime] -and ($Now - $gpu.DriverDate).TotalDays -gt 180) {
+            $found += New-Finding 'warn' ("The driver for $($gpu.Name) is from {0}, more than 6 months old. New drivers often add FPS in recent games." -f $gpu.DriverDate.ToString('d MMM yyyy'))
+        }
+        elseif ($gpu.DriverDate -is [datetime]) {
+            $found += New-Finding 'good' ("The driver for $($gpu.Name) is recent ({0})." -f $gpu.DriverDate.ToString('d MMM yyyy'))
+        }
+    }
+    if ($Facts.TotalMemoryGB -and $Facts.FreeMemoryGB -ne $null -and ($Facts.FreeMemoryGB / $Facts.TotalMemoryGB) -lt 0.15) {
+        $found += New-Finding 'tip' "Only $($Facts.FreeMemoryGB) GB of $($Facts.TotalMemoryGB) GB memory is free. Close browsers and launchers you don't need before playing."
+    }
+    if (-not ($found | Where-Object { $_.Level -ne 'good' })) {
+        $found += New-Finding 'good' 'Nothing that slows games down that Glow can see.'
+    }
+    $found
+}
+
+# ---------------------------------------------------------------------------
+# Game session: Max FPS while you play, then back to how it was
+# ---------------------------------------------------------------------------
+
+function Get-SessionPath { Join-Path $script:DataDir 'game-session.json' }
+
+function Test-GameSession { Test-Path -LiteralPath (Get-SessionPath) }
+
+# Remembers exactly what the Max FPS options are about to change (power
+# plan included), then switches them on.
+function Start-GameSession {
+    param([bool]$IsWin11, [bool]$IsAdmin)
+    if (Test-GameSession) { return $null }
+    $look = Find-Look 'max-fps'
+    $entries = @()
+    $changing = @()
+    foreach ($id in $look.Switches.Keys) {
+        $t = Get-Tweak $id
+        if (Get-Availability $t $IsWin11 $IsAdmin) { continue }
+        if ((Get-TweakState $t) -eq [bool]$look.Switches[$id]) { continue }
+        $changing += $t.Title
+        foreach ($s in $t.Settings) { $entries += New-BackupEntry $s }
+    }
+    if (-not (Test-Path -LiteralPath $script:DataDir)) {
+        New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    }
+    $data = [ordered]@{ started = (Get-Date).ToString('s'); changed = @($changing); entries = @($entries) }
+    ConvertTo-Json -InputObject $data -Depth 5 | Set-Content -LiteralPath (Get-SessionPath) -Encoding UTF8
+    Invoke-Changes -Desired $look.Switches -IsWin11 $IsWin11 -IsAdmin $IsAdmin -Source 'Game session started'
+}
+
+# Puts back exactly what the game session changed.
+function Stop-GameSession {
+    if (-not (Test-GameSession)) { return $null }
+    $data = Get-Content -LiteralPath (Get-SessionPath) -Raw | ConvertFrom-Json
+    $entries = @(foreach ($e in $data.entries) { $e })
+    $changed = @(foreach ($c in $data.changed) { $c })
+    $errors = @(Restore-Entries $entries)
+    Remove-Item -LiteralPath (Get-SessionPath) -Force
+    Add-HistoryEntry -Source 'Game session ended' -Items @($changed | ForEach-Object { "Put back: $_" })
+    [pscustomobject]@{ Changed = $changed.Count; NeedsRestart = $false; Errors = $errors; Skipped = @() }
+}
+
 function Export-GlowProfile {
     param([string]$Path, [System.Collections.IDictionary]$Switches, [string]$Accent)
     $data = [ordered]@{ app = 'Glow'; version = 1; switches = $Switches }
@@ -934,7 +1139,8 @@ function Invoke-GlowCommand {
     param(
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
         [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off,
-        [string]$Schedule, [switch]$ApplySchedule, [switch]$Undo, [switch]$NoRestart
+        [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
+        [switch]$Undo, [switch]$NoRestart
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -960,6 +1166,31 @@ function Invoke-GlowCommand {
     if ($Save) {
         Export-GlowProfile -Path $Save -Switches (Get-CurrentSwitches) -Accent (Get-CurrentAccent)
         Write-Host "Saved your current setup to $Save"
+        return 0
+    }
+
+    if ($Checkup) {
+        foreach ($f in Get-CheckupFindings (Get-CheckupFacts)) {
+            $mark = @{ warn = '[!]'; tip = '[i]'; good = '[ok]' }[$f.Level]
+            $line = "$mark $($f.Text)"
+            if ($f.Fix) { $line += "  (fix: -On $($f.Fix))" }
+            Write-Host $line
+        }
+        return 0
+    }
+
+    if ($GameSession) {
+        if ($GameSession -notin 'start', 'stop') { Write-Warning "Use -GameSession start or -GameSession stop."; return 1 }
+        $result = if ($GameSession -eq 'start') { Start-GameSession -IsWin11 $isWin11 -IsAdmin $isAdmin }
+        else { Stop-GameSession }
+        if ($null -eq $result) {
+            Write-Host $(if ($GameSession -eq 'start') { 'A game session is already running.' } else { 'No game session is running.' })
+            return 0
+        }
+        foreach ($s in $result.Skipped) { Write-Warning "Skipped $s" }
+        foreach ($e in $result.Errors) { Write-Warning $e }
+        Write-Host $(if ($GameSession -eq 'start') { "Game session started: $($result.Changed) changes. Run -GameSession stop when you're done." } else { "Game session ended: $($result.Changed) changes put back." })
+        if ($result.Errors) { return 1 }
         return 0
     }
 
@@ -990,8 +1221,10 @@ function Invoke-GlowCommand {
 
     if ($Undo) {
         if (Get-Schedule) { Set-DarkSchedule; Write-Host 'Turned off the dark mode schedule.' }
+        Remove-Item -LiteralPath (Get-SessionPath) -Force -ErrorAction SilentlyContinue
         if (-not (Test-Backup)) { Write-Host 'Nothing to undo.'; return 0 }
         $errors = @(Restore-Backup)
+        Add-HistoryEntry -Source 'Command line' -Items @('Undo all: put everything back')
         if (-not $NoRestart) { Restart-Explorer }
         if ($errors) { foreach ($e in $errors) { Write-Warning $e }; return 1 }
         Write-Host 'Everything is back the way it was.'
@@ -1029,7 +1262,7 @@ function Invoke-GlowCommand {
         if ($file.Accent -and -not $Accent) { $Accent = $file.Accent }
     }
     if (-not $Accent -and $lookAccent) { $Accent = $lookAccent }
-    $result = Invoke-Changes -Desired $desired -IsWin11 $isWin11 -IsAdmin $isAdmin -Accent $Accent
+    $result = Invoke-Changes -Desired $desired -IsWin11 $isWin11 -IsAdmin $isAdmin -Accent $Accent -Source 'Command line'
     foreach ($s in $result.Skipped) { Write-Warning "Skipped $s" }
     foreach ($e in $result.Errors) { Write-Warning $e }
     if ($result.NeedsRestart -and -not $NoRestart) { Restart-Explorer }
@@ -1260,6 +1493,7 @@ function Get-WindowXaml {
         <RadioButton x:Name="NavEffects" Style="{StaticResource NavButton}" Content="Window effects"/>
         <RadioButton x:Name="NavDeclutter" Style="{StaticResource NavButton}" Content="Declutter"/>
         <RadioButton x:Name="NavGaming" Style="{StaticResource NavButton}" Content="Gaming"/>
+        <RadioButton x:Name="NavHistory" Style="{StaticResource NavButton}" Content="History"/>
       </WrapPanel>
       <Grid Grid.Column="1" Width="190" VerticalAlignment="Center" Margin="12,0,0,0">
         <TextBox x:Name="SearchBox" Padding="10,6" Background="#1E1E2A" Foreground="#ECECF4"
@@ -1592,6 +1826,8 @@ function Update-Rows {
         Update-AccentCard
         Update-ScheduleCard
         Update-LookCounts
+        Update-SessionCard
+        if ($script:CurrentGroup -eq 'History') { Update-HistoryCard }
     }
     finally { $script:Batch-- }
     Update-Buttons
@@ -1762,6 +1998,190 @@ function New-InfoCard {
     $card
 }
 
+function New-CardShell {
+    param([string]$Title, [string]$Description)
+    $panel = [Windows.Controls.StackPanel]::new()
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Title
+    $t.FontSize = 14
+    $t.FontWeight = [Windows.FontWeights]::SemiBold
+    [void]$panel.Children.Add($t)
+    if ($Description) {
+        $d = [Windows.Controls.TextBlock]::new()
+        $d.Text = $Description
+        $d.Foreground = ConvertTo-Brush '#9A9AB0'
+        $d.FontSize = 12
+        $d.TextWrapping = 'Wrap'
+        $d.Margin = '0,3,0,10'
+        [void]$panel.Children.Add($d)
+    }
+    $card = [Windows.Controls.Border]::new()
+    $card.CornerRadius = '10'
+    $card.Background = ConvertTo-Brush '#1E1E2A'
+    $card.BorderBrush = ConvertTo-Brush '#2A2A3A'
+    $card.BorderThickness = '1'
+    $card.Padding = '16,12'
+    $card.Margin = '0,0,0,8'
+    $card.Child = $panel
+    [pscustomobject]@{ Card = $card; Panel = $panel }
+}
+
+function New-SmallButton($Window, [string]$Text) {
+    $b = [Windows.Controls.Button]::new()
+    $b.Style = $Window.FindResource('BaseButton')
+    $b.Content = $Text
+    $b.Padding = '12,6'
+    $b.Margin = '0,0,8,0'
+    $b
+}
+
+function Add-ExtraCard($Card, [string]$Group, [string]$Keywords) {
+    $script:ExtraCards += [pscustomobject]@{ Card = $Card; Group = $Group; Keywords = $Keywords }
+}
+
+function New-CheckupCard {
+    param($Window)
+    $shell = New-CardShell 'FPS check-up' 'Looks for things on this PC that slow games down: battery, Wallpaper Engine, recording, graphics drivers and memory.'
+    $run = New-SmallButton $Window 'Run check-up'
+    $run.HorizontalAlignment = 'Left'
+    $run.Add_Click({ Invoke-Checkup })
+    [void]$shell.Panel.Children.Add($run)
+    $script:CheckupResults = [Windows.Controls.StackPanel]::new()
+    $script:CheckupResults.Margin = '0,10,0,0'
+    [void]$shell.Panel.Children.Add($script:CheckupResults)
+    $shell.Card
+}
+
+function Invoke-Checkup {
+    $script:Window.Cursor = 'Wait'
+    try {
+        $findings = @(Get-CheckupFindings (Get-CheckupFacts))
+        $script:CheckupResults.Children.Clear()
+        $colors = @{ warn = '#F2A65A'; tip = '#7C9CF2'; good = '#5AC98A' }
+        foreach ($f in $findings) {
+            $row = [Windows.Controls.DockPanel]::new()
+            $row.Margin = '0,0,0,6'
+            $dot = [Windows.Shapes.Ellipse]::new()
+            $dot.Width = 8
+            $dot.Height = 8
+            $dot.Margin = '0,5,10,0'
+            $dot.VerticalAlignment = 'Top'
+            $dot.Fill = ConvertTo-Brush $colors[$f.Level]
+            [Windows.Controls.DockPanel]::SetDock($dot, 'Left')
+            [void]$row.Children.Add($dot)
+            $fixRow = if ($f.Fix) { $script:Rows | Where-Object { $_.Tweak.Id -eq $f.Fix } } else { $null }
+            if ($fixRow -and $fixRow.Switch.IsEnabled) {
+                $fix = New-SmallButton $script:Window 'Fix'
+                $fix.Padding = '10,3'
+                $fix.Margin = '10,0,0,0'
+                $fix.VerticalAlignment = 'Top'
+                $fix.Tag = $fixRow
+                $fix.Add_Click({
+                        param($src, $e)
+                        $src.Tag.Switch.IsChecked = $true
+                        $src.IsEnabled = $false
+                        Set-Status "Switched on '$($src.Tag.Tweak.Title)'. Click Apply to use it."
+                    })
+                [Windows.Controls.DockPanel]::SetDock($fix, 'Right')
+                [void]$row.Children.Add($fix)
+            }
+            $text = [Windows.Controls.TextBlock]::new()
+            $text.Text = $f.Text
+            $text.TextWrapping = 'Wrap'
+            $text.FontSize = 12
+            [void]$row.Children.Add($text)
+            [void]$script:CheckupResults.Children.Add($row)
+        }
+        Set-Status 'Check-up done.'
+    }
+    catch { Set-Status "The check-up didn't finish: $($_.Exception.Message)" }
+    finally { $script:Window.Cursor = $null }
+}
+
+function New-SessionCard {
+    param($Window)
+    $shell = New-CardShell 'Game session' 'Switch on the Max FPS options just while you play, then put them back the way they were. Add the shortcuts to start and stop it from the Start menu without opening Glow.'
+    $buttons = [Windows.Controls.StackPanel]::new()
+    $buttons.Orientation = 'Horizontal'
+    $script:SessionButton = New-SmallButton $Window 'Start game session'
+    $script:SessionButton.Add_Click({ Invoke-SessionToggle })
+    $shortcuts = New-SmallButton $Window 'Add Start menu shortcuts'
+    $shortcuts.Add_Click({ Invoke-SessionShortcuts })
+    [void]$buttons.Children.Add($script:SessionButton)
+    [void]$buttons.Children.Add($shortcuts)
+    [void]$shell.Panel.Children.Add($buttons)
+    $shell.Card
+}
+
+function Update-SessionCard {
+    if (-not $script:SessionButton) { return }
+    $script:SessionButton.Content = if (Test-GameSession) { 'End game session' } else { 'Start game session' }
+}
+
+function Invoke-SessionToggle {
+    $script:Window.Cursor = 'Wait'
+    try {
+        $ending = Test-GameSession
+        $result = if ($ending) { Stop-GameSession }
+        else { Start-GameSession -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin }
+        Update-Rows
+        $msg = if ($ending) { "Game session ended: put back $($result.Changed) change(s)." }
+        else { "Game session started: $($result.Changed) change(s). Click End game session when you're done." }
+        if ($result.Skipped) { $msg += "`nSkipped: " + ($result.Skipped -join ', ') }
+        if ($result.Errors) { $msg += "`n" + ($result.Errors -join "`n") }
+        Set-Status $msg
+    }
+    catch { Set-Status "Game session: $($_.Exception.Message)" }
+    finally { $script:Window.Cursor = $null }
+}
+
+function Invoke-SessionShortcuts {
+    try {
+        [void](New-GlowShortcut -Name 'Glow - Start gaming' -Arguments '-GameSession start' -Description 'Switch on the Max FPS options')
+        [void](New-GlowShortcut -Name 'Glow - Stop gaming' -Arguments '-GameSession stop' -Description 'Put the Max FPS options back')
+        Set-Status "Added 'Glow - Start gaming' and 'Glow - Stop gaming' to your Start menu. Search for them, or pin them."
+    }
+    catch { Set-Status "Couldn't add the shortcuts: $($_.Exception.Message)" }
+}
+
+function New-HistoryCard {
+    $shell = New-CardShell 'History' 'What Glow changed, newest first. Undo all puts everything back the way it was before your first change.'
+    $script:HistoryPanel = $shell.Panel
+    $script:HistoryHeaderCount = $shell.Panel.Children.Count
+    $shell.Card
+}
+
+function Update-HistoryCard {
+    if (-not $script:HistoryPanel) { return }
+    while ($script:HistoryPanel.Children.Count -gt $script:HistoryHeaderCount) {
+        $script:HistoryPanel.Children.RemoveAt($script:HistoryPanel.Children.Count - 1)
+    }
+    $entries = @(Read-History)
+    if (-not $entries) {
+        $none = [Windows.Controls.TextBlock]::new()
+        $none.Text = 'Nothing yet. Changes you apply show up here.'
+        $none.Foreground = ConvertTo-Brush '#9A9AB0'
+        [void]$script:HistoryPanel.Children.Add($none)
+        return
+    }
+    foreach ($e in $entries | Select-Object -First 50) {
+        $f = Format-HistoryEntry $e
+        $h = [Windows.Controls.TextBlock]::new()
+        $h.Text = $f.Heading
+        $h.FontWeight = [Windows.FontWeights]::SemiBold
+        $h.Margin = '0,8,0,2'
+        [void]$script:HistoryPanel.Children.Add($h)
+        foreach ($item in $f.Items) {
+            $i = [Windows.Controls.TextBlock]::new()
+            $i.Text = "  $item"
+            $i.Foreground = ConvertTo-Brush '#B8B8CC'
+            $i.FontSize = 12
+            $i.TextWrapping = 'Wrap'
+            [void]$script:HistoryPanel.Children.Add($i)
+        }
+    }
+}
+
 # Tips that Glow can't switch for you, shown on a tab and found by search.
 function Get-InfoCards {
     @(
@@ -1813,6 +2233,11 @@ function Update-Visibility {
         $c.Visibility = if ($visible) { 'Visible' } else { 'Collapsed' }
         if ($visible) { $shown++ }
     }
+    foreach ($x in $script:ExtraCards) {
+        $visible = if ($q) { Test-Match $x.Keywords $q } else { $script:CurrentGroup -eq $x.Group }
+        $x.Card.Visibility = if ($visible) { 'Visible' } else { 'Collapsed' }
+        if ($visible) { $shown++ }
+    }
     $script:NoResults.Text = "Nothing matches '$q'."
     $script:NoResults.Visibility = if ($q -and $shown -eq 0) { 'Visible' } else { 'Collapsed' }
 }
@@ -1835,6 +2260,7 @@ function Update-Buttons {
 function Show-Group([string]$Group) {
     $script:CurrentGroup = $Group
     if ($script:SearchBox.Text) { $script:SearchBox.Text = '' }
+    if ($Group -eq 'History') { Update-HistoryCard }
     Update-Visibility
 }
 
@@ -1857,7 +2283,7 @@ function Invoke-Apply {
     }
     $script:Window.Cursor = 'Wait'
     try {
-        $result = Invoke-Changes -Desired $desired -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin -Accent $script:AccentPending
+        $result = Invoke-Changes -Desired $desired -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin -Accent $script:AccentPending -Source 'Glow window'
         $errors = @($result.Errors)
         $n = $result.Changed
         if ($result.NeedsRestart) { Restart-Explorer }
@@ -1897,7 +2323,9 @@ function Invoke-Undo {
         if (Get-Schedule) {
             try { Set-DarkSchedule } catch { $errors += "Dark mode schedule: $($_.Exception.Message)" }
         }
+        Remove-Item -LiteralPath (Get-SessionPath) -Force -ErrorAction SilentlyContinue
         $errors += @(Restore-Backup)
+        Add-HistoryEntry -Source 'Glow window' -Items @('Undo all: put everything back')
         Restart-Explorer
         Update-Rows
         if ($errors) { Set-Status ("Some settings couldn't be put back:`n" + ($errors -join "`n")) }
@@ -1946,7 +2374,7 @@ function Invoke-LoadSetup {
 
 function Invoke-AddToStart {
     try {
-        [void](New-GlowShortcut)
+        [void](New-GlowShortcut -Name 'Glow')
         Set-Status 'Glow is in your Start menu now. Search for Glow, or find it under All apps.'
     }
     catch { Set-Status "Couldn't add Glow to Start: $($_.Exception.Message)" }
@@ -2013,8 +2441,15 @@ function Show-GlowWindow {
     $lastEffects = (Get-Tweaks | Where-Object Group -eq 'Effects' | Select-Object -Last 1).Id
     $firstGaming = (Get-Tweaks | Where-Object Group -eq 'Gaming' | Select-Object -First 1).Id
     $script:InfoCards = @()
+    $script:ExtraCards = @()
     foreach ($t in Get-Tweaks) {
         if ($t.Id -eq $firstGaming) {
+            $checkup = New-CheckupCard -Window $script:Window
+            [void]$list.Children.Add($checkup)
+            Add-ExtraCard $checkup 'Gaming' 'FPS check-up check up driver battery memory wallpaper engine slow games'
+            $session = New-SessionCard -Window $script:Window
+            [void]$list.Children.Add($session)
+            Add-ExtraCard $session 'Gaming' 'Game session max fps start stop gaming shortcut'
             foreach ($info in Get-InfoCards) {
                 $card = New-InfoCard -Title $info.Title -Lines $info.Lines
                 $card.Tag = $info
@@ -2035,6 +2470,10 @@ function Show-GlowWindow {
         }
     }
 
+    $history = New-HistoryCard
+    [void]$list.Children.Add($history)
+    Add-ExtraCard $history 'History' 'History changes changed log undo'
+
     $script:NoResults = [Windows.Controls.TextBlock]::new()
     $script:NoResults.Foreground = ConvertTo-Brush '#9A9AB0'
     $script:NoResults.Margin = '4,8,0,0'
@@ -2049,6 +2488,7 @@ function Show-GlowWindow {
     $script:Window.FindName('NavEffects').Add_Checked({ Show-Group 'Effects' })
     $script:Window.FindName('NavDeclutter').Add_Checked({ Show-Group 'Declutter' })
     $script:Window.FindName('NavGaming').Add_Checked({ Show-Group 'Gaming' })
+    $script:Window.FindName('NavHistory').Add_Checked({ Show-Group 'History' })
     $script:ApplyButton.Add_Click({ Invoke-Apply })
     $script:UndoButton.Add_Click({ Invoke-Undo })
     $script:Window.FindName('RecommendedButton').Add_Click({ Invoke-Recommended })
@@ -2088,9 +2528,11 @@ if ($env:OS -ne 'Windows_NT') {
     return
 }
 
-if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Schedule -or $ApplySchedule -or $Undo) {
+if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Schedule -or $ApplySchedule -or
+    $GameSession -or $Checkup -or $Undo) {
     exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
-            -On $On -Off $Off -Schedule $Schedule -ApplySchedule:$ApplySchedule -Undo:$Undo -NoRestart:$NoRestart)
+            -On $On -Off $Off -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
+            -Checkup:$Checkup -Undo:$Undo -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.
