@@ -50,6 +50,13 @@
 .PARAMETER Toggle
     Switch options to the opposite of how they are now, e.g. -Toggle dark-mode
 
+.PARAMETER FastGpu
+    Run a game on the high performance graphics card, e.g.
+    -FastGpu 'C:\Games\Game.exe'.
+
+.PARAMETER NormalGpu
+    Let Windows pick the graphics card for that game again.
+
 .PARAMETER Keep
     'on' re-applies your current setup each time you sign in, in case a
     Windows update reset something; 'off' stops that; 'now' re-applies it
@@ -84,6 +91,8 @@ param(
     [string]$GameSession,
     [switch]$Checkup,
     [string]$Keep,
+    [string]$FastGpu,
+    [string]$NormalGpu,
     [switch]$Undo,
     [switch]$NoRestart,
     [switch]$NoGui
@@ -109,6 +118,9 @@ $script:HistoryPanel = $null
 $script:HistoryHeaderCount = 0
 $script:SessionButton = $null
 $script:KeepButton = $null
+$script:GpuList = $null
+$script:CheckupCopy = $null
+$script:CheckupText = ''
 $script:KeepText = $null
 $script:CheckupResults = $null
 $script:Batch = 0
@@ -333,6 +345,11 @@ function Get-StaticTweaks {
             -Description 'Gives your pinned apps more room in the Start menu.' `
             -Settings @(New-Setting $adv 'Start_Layout' 1 0)
 
+        New-Tweak -Id 'start-no-most-used' -Group Taskbar `
+            -Title 'No most used apps in Start' `
+            -Description "Start stops listing the apps you use most, so it only shows what you've chosen." `
+            -Settings @(New-Setting $adv 'Start_TrackProgs' 0 1)
+
         New-Tweak -Id 'start-no-recommended' -Group Taskbar -Win11Only -Recommended `
             -Title 'Hide recommendations in Start' `
             -Description 'Stops Start listing recent files, tips and suggested apps.' `
@@ -507,6 +524,11 @@ function Get-StaticTweaks {
             -Title 'Optimizations for windowed games' `
             -Description 'Older DirectX games in windowed or borderless mode run with less lag and often more FPS. Takes effect the next time you start a game.' `
             -Settings @(New-Setting 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' 'DirectXUserGlobalSettings' '1' '0' -Type ListItem -Key 'SwapEffectUpgradeEnable')
+
+        New-Tweak -Id 'vrr-games' -NoRestart -Group Gaming -Win11Only `
+            -Title 'Variable refresh rate for more games' `
+            -Description 'On a G-SYNC or FreeSync screen, lets games that do not ask for it use variable refresh rate too: smoother motion without tearing when FPS drops. Does nothing on other screens. Takes effect the next time you start a game.' `
+            -Settings @(New-Setting 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' 'DirectXUserGlobalSettings' '1' '0' -Type ListItem -Key 'VRROptimizeEnable')
 
         New-Tweak -Id 'power-plan' -NoRestart -Group Gaming `
             -Title 'High performance power plan' `
@@ -1200,6 +1222,14 @@ function Get-CheckupFacts {
     [pscustomobject]$facts
 }
 
+# The findings as plain text, for pasting into a help forum or chat.
+function Format-CheckupText($Findings, [datetime]$Now = (Get-Date)) {
+    $mark = @{ warn = '[!]'; tip = '[i]'; good = '[ok]' }
+    $lines = @("Glow FPS check-up, $($Now.ToString('d MMM yyyy HH:mm'))")
+    foreach ($f in $Findings) { $lines += "$($mark[$f.Level]) $($f.Text)" }
+    $lines -join [Environment]::NewLine
+}
+
 function New-Finding([string]$Level, [string]$Text, [string]$Fix = '') {
     [pscustomobject]@{ Level = $Level; Text = $Text; Fix = $Fix }
 }
@@ -1252,6 +1282,10 @@ function Get-CheckupFindings {
     }
     foreach ($app in @($Facts.BusyApps)) {
         $found += New-Finding 'tip' "$($app.Name) is using $($app.Percent)% of your processor right now. If you don't need it while you play, close it first."
+    }
+    $real = @(Get-RealGpus $Facts.Gpus)
+    if ($real.Count -ge 2) {
+        $found += New-Finding 'tip' ("This PC has two graphics cards ({0}). If a game runs slowly, make it use the faster one under 'Graphics card for a game' below." -f (($real | ForEach-Object Name) -join ' and '))
     }
     if ($Facts.RestartPending) {
         $found += New-Finding 'tip' 'Windows has updates waiting for a restart. Restart before a long gaming session, so updates don''t finish in the background while you play.'
@@ -1306,6 +1340,47 @@ function Stop-GameSession {
     Remove-Item -LiteralPath (Get-SessionPath) -Force
     Add-HistoryEntry -Source 'Game session ended' -Items @($changed | ForEach-Object { "Put back: $_" })
     [pscustomobject]@{ Changed = $changed.Count; NeedsRestart = $false; Errors = $errors; Skipped = @() }
+}
+
+# ---------------------------------------------------------------------------
+# Graphics card per game: on PCs with two (most gaming laptops), Windows
+# sometimes runs a game on the slower, power-saving one.
+# ---------------------------------------------------------------------------
+
+$script:GpuKey = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
+
+# Games you've chosen a graphics card for: path and preference
+# (1 power saving, 2 high performance).
+function Get-GpuChoices {
+    foreach ($name in @(Get-RegValueNames $script:GpuKey | Where-Object { $_ -and $_ -ne 'DirectXUserGlobalSettings' } | Sort-Object)) {
+        $map = ConvertFrom-ListValue ([string](Get-RegValue $script:GpuKey $name).Value)
+        $pref = if ($map.Contains('GpuPreference')) { [int]$map['GpuPreference'] } else { 0 }
+        [pscustomobject]@{ Path = $name; Preference = $pref }
+    }
+}
+
+# Same as Settings > System > Display > Graphics. Backed up first, so Undo
+# all takes it away again.
+function Set-GpuChoice {
+    param([string]$Exe, [switch]$Remove)
+    if (-not $Exe) { throw 'Choose a game first.' }
+    if (-not $Remove -and $Exe -notlike '*.exe') { throw 'Choose the game''s .exe file.' }
+    $setting = New-Setting $script:GpuKey $Exe 'GpuPreference=2;' $null -Type String
+    Save-Backup -Tweaks @([pscustomobject]@{ Settings = @($setting) })
+    $game = [IO.Path]::GetFileNameWithoutExtension($Exe)
+    if ($Remove) {
+        Remove-RegValue $script:GpuKey $Exe ''
+        Add-HistoryEntry -Source 'Graphics card' -Items @("$game uses the graphics card Windows picks again")
+    }
+    else {
+        Set-RegValue $script:GpuKey $Exe 'GpuPreference=2;' 'String'
+        Add-HistoryEntry -Source 'Graphics card' -Items @("$game uses the high performance graphics card")
+    }
+}
+
+# Real graphics cards, leaving out remote and virtual screens.
+function Get-RealGpus($Gpus) {
+    @($Gpus | Where-Object { $_.Name -notmatch 'Hyper-V|Remote Display|Virtual Display|Indirect Display|Parsec|Meta Virtual|Spacedesk|Basic Display|Basic Render' })
 }
 
 # ---------------------------------------------------------------------------
@@ -1411,7 +1486,7 @@ function Invoke-GlowCommand {
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
         [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
-        [string]$Keep, [switch]$Undo, [switch]$NoRestart
+        [string]$Keep, [string]$FastGpu, [string]$NormalGpu, [switch]$Undo, [switch]$NoRestart
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -1463,6 +1538,21 @@ function Invoke-GlowCommand {
         foreach ($e in $result.Errors) { Write-Warning $e }
         Write-Host $(if ($GameSession -eq 'start') { "Game session started: $($result.Changed) changes. Run -GameSession stop when you're done." } else { "Game session ended: $($result.Changed) changes put back." })
         if ($result.Errors) { return 1 }
+        return 0
+    }
+
+    if ($FastGpu -or $NormalGpu) {
+        try {
+            if ($FastGpu) {
+                Set-GpuChoice -Exe $FastGpu
+                Write-Host "$FastGpu will use the high performance graphics card the next time it starts."
+            }
+            if ($NormalGpu) {
+                Set-GpuChoice -Exe $NormalGpu -Remove
+                Write-Host "Windows picks the graphics card for $NormalGpu again."
+            }
+        }
+        catch { Write-Warning $_.Exception.Message; return 1 }
         return 0
     }
 
@@ -2150,6 +2240,7 @@ function Update-Rows {
         Update-LookCounts
         Update-SessionCard
         Update-KeepCard
+        Update-GpuCard
         if ($script:CurrentGroup -eq 'History') { Update-HistoryCard }
     }
     finally { $script:Batch-- }
@@ -2369,6 +2460,21 @@ function New-CheckupCard {
     $run.HorizontalAlignment = 'Left'
     $run.Add_Click({ Invoke-Checkup })
     [void]$shell.Panel.Children.Add($run)
+    $script:CheckupCopy = New-SmallButton $Window 'Copy results'
+    $script:CheckupCopy.Visibility = 'Collapsed'
+    $script:CheckupCopy.Add_Click({
+            try {
+                [Windows.Clipboard]::SetText($script:CheckupText)
+                Set-Status 'Copied the check-up results. Paste them wherever you ask for help.'
+            }
+            catch { Set-Status "Couldn't copy: $($_.Exception.Message)" }
+        })
+    $buttons = [Windows.Controls.StackPanel]::new()
+    $buttons.Orientation = 'Horizontal'
+    $shell.Panel.Children.Remove($run)
+    [void]$buttons.Children.Add($run)
+    [void]$buttons.Children.Add($script:CheckupCopy)
+    [void]$shell.Panel.Children.Add($buttons)
     $script:CheckupResults = [Windows.Controls.StackPanel]::new()
     $script:CheckupResults.Margin = '0,10,0,0'
     [void]$shell.Panel.Children.Add($script:CheckupResults)
@@ -2429,6 +2535,8 @@ function Invoke-Checkup {
             [void]$row.Children.Add($text)
             [void]$script:CheckupResults.Children.Add($row)
         }
+        $script:CheckupText = Format-CheckupText $findings
+        $script:CheckupCopy.Visibility = 'Visible'
         Set-Status 'Check-up done.'
     }
     catch { Set-Status "The check-up didn't finish: $($_.Exception.Message)" }
@@ -2501,6 +2609,71 @@ function Invoke-SessionToggle {
     }
     catch { Set-Status "Game session: $($_.Exception.Message)" }
     finally { $script:Window.Cursor = $null }
+}
+
+function New-GpuCard {
+    param($Window)
+    $shell = New-CardShell 'Graphics card for a game' "On PCs with two graphics cards, like most gaming laptops, Windows sometimes runs a game on the slower one to save power. Choose a game's .exe file to always run it on the fast one. Does nothing on PCs with one graphics card."
+    $choose = New-SmallButton $Window 'Choose a game...'
+    $choose.HorizontalAlignment = 'Left'
+    $choose.Add_Click({ Invoke-ChooseGpuGame })
+    [void]$shell.Panel.Children.Add($choose)
+    $script:GpuList = [Windows.Controls.StackPanel]::new()
+    $script:GpuList.Margin = '0,8,0,0'
+    [void]$shell.Panel.Children.Add($script:GpuList)
+    Update-GpuCard
+    $shell.Card
+}
+function Update-GpuCard {
+    if (-not $script:GpuList) { return }
+    $script:GpuList.Children.Clear()
+    foreach ($c in @(Get-GpuChoices)) {
+        $row = [Windows.Controls.DockPanel]::new()
+        $row.Margin = '0,0,0,4'
+        $remove = New-SmallButton $script:Window 'Remove'
+        $remove.Padding = '10,2'
+        $remove.Tag = $c.Path
+        $remove.Add_Click({
+                param($src, $e)
+                try {
+                    Set-GpuChoice -Exe $src.Tag -Remove
+                    Update-AfterGpuChange
+                    Set-Status "Windows picks the graphics card for $([IO.Path]::GetFileNameWithoutExtension($src.Tag)) again."
+                }
+                catch { Set-Status "Couldn't change it: $($_.Exception.Message)" }
+            })
+        [Windows.Controls.DockPanel]::SetDock($remove, 'Right')
+        [void]$row.Children.Add($remove)
+        $label = [Windows.Controls.TextBlock]::new()
+        $which = @{ 0 = 'Windows decides'; 1 = 'power saving card'; 2 = 'fast card' }[$c.Preference]
+        if (-not $which) { $which = 'Windows decides' }
+        $label.Text = "$([IO.Path]::GetFileName($c.Path)): $which"
+        $label.ToolTip = $c.Path
+        $label.FontSize = 12
+        $label.VerticalAlignment = 'Center'
+        $label.TextTrimming = 'CharacterEllipsis'
+        [void]$row.Children.Add($label)
+        [void]$script:GpuList.Children.Add($row)
+    }
+}
+# Shows the new list and lets Undo all see the new backup, without
+# touching switches you haven't applied yet.
+function Update-AfterGpuChange {
+    $script:HasBackup = Test-Backup
+    Update-GpuCard
+    Update-Buttons
+}
+function Invoke-ChooseGpuGame {
+    $dlg = [Microsoft.Win32.OpenFileDialog]::new()
+    $dlg.Title = "Choose the game's .exe file"
+    $dlg.Filter = 'Games and apps (*.exe)|*.exe'
+    if (-not $dlg.ShowDialog($script:Window)) { return }
+    try {
+        Set-GpuChoice -Exe $dlg.FileName
+        Update-AfterGpuChange
+        Set-Status "$([IO.Path]::GetFileNameWithoutExtension($dlg.FileName)) will use the fast graphics card the next time it starts."
+    }
+    catch { Set-Status "Couldn't set it: $($_.Exception.Message)" }
 }
 
 function New-DarkKeyCard {
@@ -2859,6 +3032,9 @@ function Initialize-GlowWindow {
             $session = New-SessionCard -Window $script:Window
             [void]$list.Children.Add($session)
             Add-ExtraCard $session 'Gaming' 'Game session max fps start stop gaming shortcut'
+            $gpu = New-GpuCard -Window $script:Window
+            [void]$list.Children.Add($gpu)
+            Add-ExtraCard $gpu 'Gaming' 'Graphics card GPU for a game laptop high performance nvidia amd intel exe'
             foreach ($info in Get-InfoCards | Where-Object Group -eq 'Gaming') {
                 $card = New-InfoCard -Title $info.Title -Lines $info.Lines
                 $card.Tag = $info
@@ -2953,10 +3129,10 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Schedule -or $ApplySchedule -or
-    $GameSession -or $Checkup -or $Keep -or $Undo) {
+    $GameSession -or $Checkup -or $Keep -or $FastGpu -or $NormalGpu -or $Undo) {
     exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
-            -Checkup:$Checkup -Keep $Keep -Undo:$Undo -NoRestart:$NoRestart)
+            -Checkup:$Checkup -Keep $Keep -FastGpu $FastGpu -NormalGpu $NormalGpu -Undo:$Undo -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.

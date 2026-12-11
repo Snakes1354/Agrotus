@@ -248,6 +248,27 @@ Step 'Task Scheduler accepts the real tasks' {
     Note 'Task Scheduler took both tasks and removed them again.'
 }
 
+Step 'graphics card for a game' {
+    $script:Window.FindName('NavGaming').IsChecked = $true
+    Set-GpuChoice -Exe 'C:\Games\Example\game.exe'
+    Update-AfterGpuChange
+    Wait-Ui
+    if ($script:GpuList.Children.Count -ne 1) { throw "list shows $($script:GpuList.Children.Count) games" }
+    Save-Picture '12-graphics-card'
+    $remove = $script:GpuList.Children[0].Children[0]
+    $remove.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    Wait-Ui
+    if ($script:GpuList.Children.Count -ne 0) { throw 'Remove did not remove it' }
+}
+
+Step 'copy check-up results' {
+    $script:CheckupCopy.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    Wait-Ui
+    if ((Get-Status) -notlike 'Copied*') { Note "Clipboard not available here: $(Get-Status)"; return }
+    $text = [Windows.Clipboard]::GetText()
+    if ($text -notlike 'Glow FPS check-up*') { throw "clipboard has: $text" }
+}
+
 Step 'close the window' { $script:Window.Close() }
 
 Remove-Item -LiteralPath $script:DataDir -Recurse -Force -ErrorAction SilentlyContinue

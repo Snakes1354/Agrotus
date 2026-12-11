@@ -1121,6 +1121,58 @@ Test 'sign-in screen, This PC and Xbox button options' {
     Assert (-not (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'DisableAcrylicBackgroundOnLogon').Exists) 'turning off should remove the policy'
 }
 
+Test 'graphics card per game: set, list, remove' {
+    $game = 'C:\Games\Cyber Game\bin\game.exe'
+    Assert ((Invoke-GlowCommand -FastGpu $game 6>$null) -eq 0) 'command failed'
+    Assert ((Get-RegValue $script:GpuKey $game).Value -eq 'GpuPreference=2;') 'value not written the way Windows does'
+    $c = @(Get-GpuChoices)
+    Assert ($c.Count -eq 1 -and $c[0].Path -eq $game -and $c[0].Preference -eq 2) "choices: $($c | Out-String)"
+    Assert ((Invoke-GlowCommand -NormalGpu $game 6>$null) -eq 0) 'remove failed'
+    Assert (@(Get-GpuChoices).Count -eq 0) 'should be gone'
+    Assert ((Invoke-GlowCommand -FastGpu 'C:\Games\notes.txt' 6>$null 3>$null) -eq 1) 'a non-.exe should be refused'
+}
+
+Test 'graphics card per game: the global DirectX settings are not a game' {
+    Invoke-Changes -Desired @{ 'windowed-games' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    Assert (@(Get-GpuChoices).Count -eq 0) 'DirectXUserGlobalSettings listed as a game'
+}
+
+Test 'graphics card per game: Undo all takes it away, and keeps choices made in Windows Settings' {
+    $mine = 'D:\SteamLibrary\game.exe'
+    Set-RegValue $script:GpuKey $mine 'GpuPreference=1;' 'String'
+    Set-GpuChoice -Exe 'C:\Games\new.exe'
+    Set-GpuChoice -Exe $mine
+    Invoke-GlowCommand -Undo -NoRestart 6>$null | Out-Null
+    $c = @(Get-GpuChoices)
+    Assert ($c.Count -eq 1 -and $c[0].Path -eq $mine -and $c[0].Preference -eq 1) "after undo: $($c | ForEach-Object { "$($_.Path)=$($_.Preference)" })"
+}
+
+Test 'variable refresh rate and windowed games share one value without clashing' {
+    Invoke-Changes -Desired @{ 'windowed-games' = $true; 'vrr-games' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    Assert ((Get-TweakState (Tweak 'windowed-games')) -and (Get-TweakState (Tweak 'vrr-games'))) 'both should be on'
+    Invoke-Changes -Desired @{ 'vrr-games' = $false } -IsWin11 $true -IsAdmin $false | Out-Null
+    Assert ((Get-TweakState (Tweak 'windowed-games')) -and -not (Get-TweakState (Tweak 'vrr-games'))) 'only VRR should be off'
+}
+
+Test 'check-up: two graphics cards get a tip, and results copy as text' {
+    $gpus = @(
+        [pscustomobject]@{ Name = 'Intel(R) UHD Graphics'; DriverDate = (Get-Date '2026-10-01') }
+        [pscustomobject]@{ Name = 'NVIDIA GeForce RTX 4060 Laptop GPU'; DriverDate = (Get-Date '2026-11-01') }
+        [pscustomobject]@{ Name = 'Parsec Virtual Display Adapter'; DriverDate = (Get-Date '2026-11-01') }
+    )
+    $f = @(Get-CheckupFindings (Facts @{ Gpus = $gpus }) $script:Today)
+    Assert (@($f | Where-Object Text -like '*two graphics cards (Intel(R) UHD Graphics and NVIDIA*').Count -eq 1) "no two-card tip: $($f.Text -join ' | ')"
+    $text = Format-CheckupText $f $script:Today
+    Assert ($text -like 'Glow FPS check-up, 11 Dec 2026*' -and $text.Contains('[i] This PC has two graphics cards')) "text: $text"
+    $f = @(Get-CheckupFindings (Facts @{}) $script:Today)
+    Assert (@($f | Where-Object Text -like '*two graphics cards*').Count -eq 0) 'one card is fine'
+}
+
+Test 'no most used apps in Start' {
+    Invoke-Changes -Desired @{ 'start-no-most-used' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    Assert ((Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_TrackProgs').Value -eq 0) 'not set'
+}
+
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green

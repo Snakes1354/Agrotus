@@ -39,6 +39,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Hide the search box, Task View, Widgets *(11)*, Chat *(11)* and Copilot *(11)* buttons
 - Hide badges (unread counts and dots) on taskbar apps *(11)*
 - Show more pinned apps in Start *(11)*
+- No most used apps in Start
 - Hide recommendations in Start *(11)*
 - No web results in Start search: needs administrator; click **Run as admin** in Glow
 
@@ -77,13 +78,15 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No background game recording by Xbox Game Bar
 - The controller's Xbox button doesn't open Game Bar over your game
 - Optimizations for windowed games: less lag and often more FPS in older DirectX games in windowed or borderless mode *(11)*
+- Variable refresh rate for more games, on G-SYNC and FreeSync screens *(11)*
 - High performance power plan (more power use and heat on laptops)
 - Hardware-accelerated GPU scheduling: needs administrator and a PC restart; helps some games, does nothing for others
 - Stop apps running in the background
 - No mouse acceleration (steadier aim, not more FPS; after you sign out and back in)
 
 The Gaming tab also has:
-- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), a nearly full Windows drive, apps using a lot of the processor right now, Windows updates waiting for a restart, (it watches for a second, adding up apps like browsers that run as many processes). Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
+- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), a nearly full Windows drive, apps using a lot of the processor right now, Windows updates waiting for a restart, (it watches for a second, adding up apps like browsers that run as many processes). **Copy results** puts what it found on the clipboard, to paste wherever you ask for help. Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
+- **Graphics card for a game:** on PCs with two graphics cards, like most gaming laptops, choose a game's .exe to always run it on the fast one (the same setting as Settings > System > Display > Graphics). The check-up mentions it when it sees two cards. Undo all takes these away again.
 - **Game session:** switches on the Max FPS options while you play, then puts back exactly what was there before, power plan included. **Add Start menu shortcuts** adds "Glow - Start gaming" and "Glow - Stop gaming", so you can do it without opening Glow.
 
 It also shows how to make **Wallpaper Engine pause while you play**, which usually gives back more FPS than any Windows setting.
@@ -145,6 +148,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Checkup` runs the FPS check-up and prints what it finds.
 - `-GameSession start` / `-GameSession stop` start and end a game session.
 - `-Keep on` / `-Keep off` turn Keep my settings on and off; `-Keep now` puts your setup back straight away.
+- `-FastGpu 'C:\Games\Game.exe'` runs a game on the fast graphics card; `-NormalGpu` with the same path lets Windows choose again.
 - `-Toggle dark-mode` switches an option to the opposite of how it is now.
 - `-On` and `-Off` switch single options by the ids `-List` shows. Startup apps have ids like `startup:Steam`.
 - `-Schedule 19:00-07:00` turns on the dark mode schedule (dark from, light from); `-Schedule off` turns it off.
