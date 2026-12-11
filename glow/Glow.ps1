@@ -217,7 +217,7 @@ function New-Setting {
 function New-Tweak {
     param(
         [string]$Id,
-        [ValidateSet('Taskbar', 'Effects', 'Declutter', 'Gaming', 'Startup')][string]$Group,
+        [ValidateSet('Taskbar', 'Effects', 'Declutter', 'Handy', 'Gaming', 'Startup')][string]$Group,
         [string]$Title,
         [string]$Description,
         [object[]]$Settings,
@@ -523,6 +523,26 @@ function Get-StaticTweaks {
             -Title 'Game Mode' `
             -Description 'Windows gives the game priority and holds back updates and notifications while you play. On by default; this makes sure it is.' `
             -Settings @(New-Setting 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 1 1)
+
+        New-Tweak -Id 'clipboard-history' -NoRestart -Group Handy `
+            -Title 'Clipboard history' `
+            -Description 'Press Windows+V to paste anything you copied recently, not just the last thing. Kept on this PC only, and cleared when you restart.' `
+            -Settings @(New-Setting 'HKCU:\Software\Microsoft\Clipboard' 'EnableClipboardHistory' 1 0)
+
+        New-Tweak -Id 'numlock-on' -NoRestart -Group Handy `
+            -Title 'Num Lock on when you sign in' `
+            -Description 'The number keys on the right of the keyboard work straight away. Takes effect the next time you sign in.' `
+            -Settings @(New-Setting 'HKCU:\Control Panel\Keyboard' 'InitialKeyboardIndicators' '2' '0' -Type String)
+
+        New-Tweak -Id 'printscreen-snip' -NoRestart -Group Handy `
+            -Title 'Print Screen opens the snipping tool' `
+            -Description 'Press Print Screen to pick the part of the screen you want, then paste or save it. You may need to sign out and back in.' `
+            -Settings @(New-Setting 'HKCU:\Control Panel\Keyboard' 'PrintScreenKeyForSnippingEnabled' 1 $null)
+
+        New-Tweak -Id 'fast-key-repeat' -NoRestart -Group Handy `
+            -Title 'Faster key repeat' `
+            -Description 'Holding a key (like Backspace or an arrow) starts repeating sooner. Takes effect after you sign out and back in.' `
+            -Settings @(New-Setting 'HKCU:\Control Panel\Keyboard' 'KeyboardDelay' '0' '1' -Type String)
 
         New-Tweak -Id 'no-xbox-button' -NoRestart -Group Gaming `
             -Title "Controller's Xbox button doesn't open Game Bar" `
@@ -1201,7 +1221,7 @@ function Get-CheckupFacts {
         GameMode = $true; Recording = $false; HighPerformance = $false; StartupApps = 0
         RefreshNow = 0; RefreshBest = 0; DiskFreeGB = $null; DiskSizeGB = $null
         BusyApps = @(); RestartPending = $false
-        MemoryRated = 0; MemoryRunning = 0
+        MemoryRated = 0; MemoryRunning = 0; SystemDiskType = ''
     }
     try {
         $batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop)
@@ -1241,6 +1261,14 @@ function Get-CheckupFacts {
     catch { }
     try { $facts.BusyApps = @(Get-BusyApps) } catch { }
     $facts.RestartPending = Test-RestartPending
+    try {
+        $letter = ([string]$env:SystemDrive).TrimEnd(':')
+        if (-not $letter) { $letter = 'C' }
+        $number = (Get-Partition -DriveLetter $letter -ErrorAction Stop).DiskNumber
+        $disk = Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.DeviceId -eq [string]$number } | Select-Object -First 1
+        if ($disk) { $facts.SystemDiskType = [string]$disk.MediaType }
+    }
+    catch { }
     try {
         $sticks = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
         $rated = @($sticks | ForEach-Object { [int]$_.Speed } | Where-Object { $_ -gt 0 })
@@ -1325,6 +1353,12 @@ function Get-CheckupFindings {
     }
     if ($Facts.MemoryRunning -gt 0 -and $Facts.MemoryRunning -lt $Facts.MemoryRated * 0.95) {
         $found += New-Finding 'tip' "Your memory runs at $($Facts.MemoryRunning) MT/s but is rated for $($Facts.MemoryRated). On a desktop PC, turning on XMP (Intel) or EXPO (AMD) in the BIOS lets it run at full speed, which helps in CPU-heavy games."
+    }
+    if ($Facts.SystemDiskType -eq 'HDD') {
+        $found += New-Finding 'tip' 'Windows is on a hard disk, not an SSD. Moving to an SSD makes games load and stutter far less, and makes the whole PC feel faster.'
+    }
+    elseif ($Facts.SystemDiskType -eq 'SSD') {
+        $found += New-Finding 'good' 'Windows is on an SSD.'
     }
     if ($Facts.RestartPending) {
         $found += New-Finding 'tip' 'Windows has updates waiting for a restart. Restart before a long gaming session, so updates don''t finish in the background while you play.'
@@ -1942,6 +1976,7 @@ function Get-WindowXaml {
         <RadioButton x:Name="NavTaskbar" Style="{StaticResource NavButton}" Content="Taskbar &amp; Start"/>
         <RadioButton x:Name="NavEffects" Style="{StaticResource NavButton}" Content="Window effects"/>
         <RadioButton x:Name="NavDeclutter" Style="{StaticResource NavButton}" Content="Declutter"/>
+        <RadioButton x:Name="NavHandy" Style="{StaticResource NavButton}" Content="Handy"/>
         <RadioButton x:Name="NavGaming" Style="{StaticResource NavButton}" Content="Gaming"/>
         <RadioButton x:Name="NavStartup" Style="{StaticResource NavButton}" Content="Startup"/>
         <RadioButton x:Name="NavHistory" Style="{StaticResource NavButton}" Content="History"/>
@@ -3126,6 +3161,7 @@ function Initialize-GlowWindow {
     $script:Window.FindName('NavTaskbar').Add_Checked({ Show-Group 'Taskbar' })
     $script:Window.FindName('NavEffects').Add_Checked({ Show-Group 'Effects' })
     $script:Window.FindName('NavDeclutter').Add_Checked({ Show-Group 'Declutter' })
+    $script:Window.FindName('NavHandy').Add_Checked({ Show-Group 'Handy' })
     $script:Window.FindName('NavGaming').Add_Checked({ Show-Group 'Gaming' })
     $script:Window.FindName('NavStartup').Add_Checked({ Show-Group 'Startup' })
     $script:Window.FindName('NavHistory').Add_Checked({ Show-Group 'History' })

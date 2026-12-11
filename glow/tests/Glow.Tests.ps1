@@ -162,7 +162,7 @@ Test 'tweak list is well formed' {
     Assert ($all.Count -ge 15) "expected at least 15 tweaks, got $($all.Count)"
     $ids = $all | ForEach-Object Id
     Assert (@($ids | Sort-Object -Unique).Count -eq $ids.Count) 'tweak ids are not unique'
-    foreach ($g in 'Taskbar', 'Effects', 'Declutter', 'Gaming') {
+    foreach ($g in 'Taskbar', 'Effects', 'Declutter', 'Handy', 'Gaming') {
         Assert (@($all | Where-Object Group -eq $g).Count -gt 0) "group $g is empty"
     }
     foreach ($t in $all) {
@@ -268,7 +268,7 @@ Test 'backup survives a round trip through JSON' {
 Test 'window XAML is valid XML with every named control' {
     [xml]$x = Get-WindowXaml
     $names = $x.SelectNodes('//*[@*[local-name()="Name"]]') | ForEach-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') }
-    foreach ($n in 'TweakList', 'ApplyButton', 'UndoButton', 'RecommendedButton', 'AdminButton', 'StatusText', 'NavTaskbar', 'NavEffects', 'NavDeclutter', 'SaveButton', 'LoadButton', 'NavLooks', 'SearchBox', 'SearchHint') {
+    foreach ($n in 'TweakList', 'ApplyButton', 'UndoButton', 'RecommendedButton', 'AdminButton', 'StatusText', 'NavTaskbar', 'NavEffects', 'NavDeclutter', 'NavHandy', 'NavStartup', 'NavHistory', 'SaveButton', 'LoadButton', 'NavLooks', 'SearchBox', 'SearchHint') {
         Assert ($names -contains $n) "missing control $n"
     }
 }
@@ -816,7 +816,7 @@ function Facts([hashtable]$Change) {
     $f = [ordered]@{
         OnBattery = $false; WallpaperEngine = $false; FreeMemoryGB = 8.0; TotalMemoryGB = 16.0
         GameMode = $true; Recording = $false; HighPerformance = $true; StartupApps = 2
-        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0; BusyApps = @(); RestartPending = $false; MemoryRated = 3200; MemoryRunning = 3200
+        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0; BusyApps = @(); RestartPending = $false; MemoryRated = 3200; MemoryRunning = 3200; SystemDiskType = ''
         Gpus = @([pscustomobject]@{ Name = 'NVIDIA GeForce RTX 4070'; DriverDate = (Get-Date '2026-11-20') })
     }
     foreach ($k in $Change.Keys) { $f[$k] = $Change[$k] }
@@ -1200,6 +1200,27 @@ Test 'check-up: memory running below its rated speed gets a tip' {
 Test 'no ads in File Explorer is recommended, and the Sunrise look exists' {
     Assert ((Get-RecommendedSwitches).ContainsKey('no-explorer-ads')) 'should be recommended'
     Assert ((Find-Look 'sunrise').Accent -eq '#F7630C') 'Sunrise look missing'
+}
+
+Test 'check-up: Windows on a hard disk gets a tip, on an SSD a thumbs up' {
+    $f = @(Get-CheckupFindings (Facts @{ SystemDiskType = 'HDD' }) $script:Today)
+    Assert (@($f | Where-Object Text -like 'Windows is on a hard disk*').Count -eq 1) "no HDD tip: $($f.Text -join ' | ')"
+    $f = @(Get-CheckupFindings (Facts @{ SystemDiskType = 'SSD' }) $script:Today)
+    Assert (@($f | Where-Object { $_.Text -eq 'Windows is on an SSD.' -and $_.Level -eq 'good' }).Count -eq 1) 'no SSD note'
+    $f = @(Get-CheckupFindings (Facts @{ SystemDiskType = 'Unspecified' }) $script:Today)
+    Assert (@($f | Where-Object Text -like '*SSD*').Count -eq 0) 'unknown disk type says nothing'
+}
+
+Test 'Handy tab options switch on and off without restarting the taskbar' {
+    $ids = 'clipboard-history', 'numlock-on', 'printscreen-snip', 'fast-key-repeat'
+    $on = @{}; $off = @{}
+    foreach ($id in $ids) { $on[$id] = $true; $off[$id] = $false }
+    $r = Invoke-Changes -Desired $on -IsWin11 $true -IsAdmin $false
+    Assert ($r.Changed -eq 4 -and -not $r.NeedsRestart) "changed $($r.Changed), restart $($r.NeedsRestart)"
+    foreach ($id in $ids) { Assert (Get-TweakState (Tweak $id)) "$id should be on" }
+    Invoke-Changes -Desired $off -IsWin11 $true -IsAdmin $false | Out-Null
+    foreach ($id in $ids) { Assert (-not (Get-TweakState (Tweak $id))) "$id should be off" }
+    Assert ((Get-RegValue 'HKCU:\Control Panel\Keyboard' 'InitialKeyboardIndicators').Value -eq '0') 'Num Lock back to Windows default'
 }
 
 Write-Host ""

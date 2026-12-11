@@ -124,7 +124,7 @@ Step 'show the window' {
 }
 
 $tabs = [ordered]@{
-    Looks = 'NavLooks'; Taskbar = 'NavTaskbar'; Effects = 'NavEffects'; Declutter = 'NavDeclutter'
+    Looks = 'NavLooks'; Taskbar = 'NavTaskbar'; Effects = 'NavEffects'; Declutter = 'NavDeclutter'; Handy = 'NavHandy'
     Gaming = 'NavGaming'; Startup = 'NavStartup'; History = 'NavHistory'
 }
 $i = 0

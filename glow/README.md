@@ -75,6 +75,12 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No Sticky Keys pop-up when you press Shift five times (after you sign out and back in)
 - Full right-click menu, without "Show more options" *(11)*
 
+**Handy**
+- Clipboard history: Windows+V pastes anything you copied recently
+- Num Lock on when you sign in
+- Print Screen opens the snipping tool, so you can pick part of the screen
+- Faster key repeat when you hold a key (after you sign out and back in)
+
 **Gaming**
 - Game Mode (on by default; this makes sure it is)
 - No background game recording by Xbox Game Bar
@@ -87,7 +93,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No mouse acceleration (steadier aim, not more FPS; after you sign out and back in)
 
 The Gaming tab also has:
-- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), a nearly full Windows drive, apps using a lot of the processor right now, Windows updates waiting for a restart, memory running below its rated speed (XMP or EXPO turned off in the BIOS; Windows can't always see the rated speed, so no tip doesn't prove it's on), (it watches for a second, adding up apps like browsers that run as many processes). **Copy results** puts what it found on the clipboard, to paste wherever you ask for help. Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
+- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), a nearly full Windows drive, apps using a lot of the processor right now, Windows updates waiting for a restart, Windows installed on a hard disk instead of an SSD, memory running below its rated speed (XMP or EXPO turned off in the BIOS; Windows can't always see the rated speed, so no tip doesn't prove it's on), (it watches for a second, adding up apps like browsers that run as many processes). **Copy results** puts what it found on the clipboard, to paste wherever you ask for help. Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
 - **Graphics card for a game:** on PCs with two graphics cards, like most gaming laptops, choose a game's .exe to always run it on the fast one (the same setting as Settings > System > Display > Graphics). The check-up mentions it when it sees two cards. Undo all takes these away again.
 - **Game session:** switches on the Max FPS options while you play, then puts back exactly what was there before, power plan included. **Add Start menu shortcuts** adds "Glow - Start gaming" and "Glow - Stop gaming", so you can do it without opening Glow.
 
