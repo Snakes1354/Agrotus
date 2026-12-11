@@ -358,6 +358,14 @@ function Get-StaticTweaks {
             -Description 'Menus open faster when you hover over them. Takes effect after you sign out and back in.' `
             -Settings @(New-Setting 'HKCU:\Control Panel\Desktop' 'MenuShowDelay' '100' '400' -Type String)
 
+        New-Tweak -Id 'fewer-animations' -Group Effects `
+            -Title 'Fewer animations' `
+            -Description 'Windows minimize, restore and open on the taskbar straight away instead of sliding. Feels snappier, especially on slower PCs. Fully takes effect after you sign out and back in.' `
+            -Settings @(
+                New-Setting $adv 'TaskbarAnimations' 0 1
+                New-Setting 'HKCU:\Control Panel\Desktop\WindowMetrics' 'MinAnimate' '0' '1' -Type String
+            )
+
         New-Tweak -Id 'accent-taskbar' -Group Effects `
             -Title 'Accent color on Start and taskbar' `
             -Description 'Tints the taskbar and Start menu with your accent color. Needs dark mode.' `
@@ -418,6 +426,16 @@ function Get-StaticTweaks {
             -Description 'See .jpg, .pdf or .exe at the end of file names, so you can tell files apart.' `
             -Settings @(New-Setting $adv 'HideFileExt' 0 1)
 
+        New-Tweak -Id 'show-hidden-files' -Group Declutter `
+            -Title 'Show hidden files' `
+            -Description 'File Explorer shows hidden files and folders, faded, such as AppData where many games keep saves and settings.' `
+            -Settings @(New-Setting $adv 'Hidden' 1 2)
+
+        New-Tweak -Id 'no-shortcut-text' -Group Declutter `
+            -Title "No ' - Shortcut' on new shortcuts" `
+            -Description "New shortcuts are named just 'Steam' instead of 'Steam - Shortcut'. Shortcuts you already have keep their names." `
+            -Settings @(New-Setting 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\NamingTemplates' 'ShortcutNameTemplate' '%s.lnk' $null -Type String)
+
         New-Tweak -Id 'no-sticky-keys' -NoRestart -Group Declutter `
             -Title 'No Sticky Keys pop-up' `
             -Description 'Pressing Shift five times (easy to do in games) no longer asks about Sticky Keys. Takes effect after you sign out and back in.' `
@@ -477,6 +495,11 @@ function Get-StaticTweaks {
                 New-Setting 'HKCU:\Control Panel\Mouse' 'MouseThreshold1' '0' '6' -Type String
                 New-Setting 'HKCU:\Control Panel\Mouse' 'MouseThreshold2' '0' '10' -Type String
             )
+
+        New-Tweak -Id 'startup-no-delay' -NoRestart -Group Startup `
+            -Title 'Open startup apps sooner' `
+            -Description 'Windows waits about ten seconds after you sign in before opening the apps below. This skips the wait. Takes effect the next time you sign in.' `
+            -Settings @(New-Setting "$explorer\Serialize" 'StartupDelayInMSec' 0 $null)
     )
     $script:TweakCache
 }
@@ -1051,6 +1074,7 @@ function Get-CheckupFacts {
         OnBattery = $false; WallpaperEngine = $false; Gpus = @()
         FreeMemoryGB = $null; TotalMemoryGB = $null
         GameMode = $true; Recording = $false; HighPerformance = $false; StartupApps = 0
+        RefreshNow = 0; RefreshBest = 0; DiskFreeGB = $null; DiskSizeGB = $null
     }
     try {
         $batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop)
@@ -1068,6 +1092,24 @@ function Get-CheckupFacts {
         $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
         $facts.FreeMemoryGB = [math]::Round($os.FreePhysicalMemory / 1MB, 1)
         $facts.TotalMemoryGB = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
+    }
+    catch { }
+    try {
+        if (Initialize-Native) {
+            $rates = [GlowNative.Win32]::RefreshRates()
+            $facts.RefreshNow = $rates[0]
+            $facts.RefreshBest = $rates[1]
+        }
+    }
+    catch { }
+    try {
+        $drive = $env:SystemDrive
+        if (-not $drive) { $drive = 'C:' }
+        $disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$drive'" -ErrorAction Stop
+        if ($disk.Size) {
+            $facts.DiskFreeGB = [math]::Round($disk.FreeSpace / 1GB, 1)
+            $facts.DiskSizeGB = [math]::Round($disk.Size / 1GB, 1)
+        }
     }
     catch { }
     $facts.GameMode = Get-TweakState (Get-Tweak 'game-mode')
@@ -1101,7 +1143,19 @@ function Get-CheckupFindings {
     if (-not $Facts.HighPerformance) {
         $found += New-Finding 'tip' 'Your power plan saves power. The high performance plan can help in CPU-heavy games.' 'power-plan'
     }
+    if ($Facts.RefreshNow -gt 1 -and $Facts.RefreshBest -gt $Facts.RefreshNow + 5) {
+        $found += New-Finding 'warn' "Your screen runs at $($Facts.RefreshNow) Hz but can do $($Facts.RefreshBest) Hz, so you never see more than $($Facts.RefreshNow) FPS. Pick $($Facts.RefreshBest) Hz under Advanced display." 'ms-settings:display-advanced'
+    }
+    elseif ($Facts.RefreshNow -gt 60) {
+        $found += New-Finding 'good' "Your screen runs at its best refresh rate, $($Facts.RefreshNow) Hz."
+    }
+    if ($Facts.DiskSizeGB -and $Facts.DiskFreeGB -ne $null -and
+        ($Facts.DiskFreeGB -lt 15 -or ($Facts.DiskFreeGB / $Facts.DiskSizeGB) -lt 0.1)) {
+        $found += New-Finding 'tip' "Only $($Facts.DiskFreeGB) GB is free on your Windows drive. Games can stutter and updates fail when it fills up. Storage Sense can clear temporary files." 'ms-settings:storagesense'
+    }
     foreach ($gpu in @($Facts.Gpus)) {
+        # Remote, virtual and streaming screens aren't graphics cards.
+        if ($gpu.Name -match 'Hyper-V|Remote Display|Virtual Display|Indirect Display|Parsec|Meta Virtual|Spacedesk') { continue }
         if ($gpu.Name -match 'Basic Display|Basic Render') {
             $found += New-Finding 'warn' "Windows is using a basic driver for '$($gpu.Name)'. Install the proper driver from NVIDIA, AMD or Intel."
         }
@@ -1382,6 +1436,37 @@ namespace GlowNative {
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct DEVMODE {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+            public int dmFields, dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+            public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public short dmLogPixels;
+            public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+            public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+        }
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE devMode);
+
+        // The main screen's refresh rate now, and the highest it can do at
+        // the same resolution: { current, best }.
+        public static int[] RefreshRates() {
+            DEVMODE now = new DEVMODE();
+            now.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+            if (!EnumDisplaySettings(null, -1, ref now)) { return new int[] { 0, 0 }; }
+            int best = now.dmDisplayFrequency;
+            DEVMODE m = new DEVMODE();
+            m.dmSize = now.dmSize;
+            for (int i = 0; EnumDisplaySettings(null, i, ref m); i++) {
+                if (m.dmPelsWidth == now.dmPelsWidth && m.dmPelsHeight == now.dmPelsHeight && m.dmDisplayFrequency > best) {
+                    best = m.dmDisplayFrequency;
+                }
+            }
+            return new int[] { now.dmDisplayFrequency, best };
+        }
     }
 }
 '@
@@ -2152,6 +2237,20 @@ function Invoke-Checkup {
                     })
                 [Windows.Controls.DockPanel]::SetDock($fix, 'Right')
                 [void]$row.Children.Add($fix)
+            }
+            elseif ($f.Fix -like 'ms-settings:*') {
+                $open = New-SmallButton $script:Window 'Open'
+                $open.Padding = '10,3'
+                $open.Margin = '10,0,0,0'
+                $open.VerticalAlignment = 'Top'
+                $open.Tag = $f.Fix
+                $open.ToolTip = 'Opens the right page in Windows Settings'
+                $open.Add_Click({
+                        param($src, $e)
+                        try { Start-Process $src.Tag } catch { Set-Status "Couldn't open Settings: $($_.Exception.Message)" }
+                    })
+                [Windows.Controls.DockPanel]::SetDock($open, 'Right')
+                [void]$row.Children.Add($open)
             }
             $text = [Windows.Controls.TextBlock]::new()
             $text.Text = $f.Text

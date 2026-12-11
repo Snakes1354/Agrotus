@@ -129,7 +129,7 @@ foreach ($tab in $tabs.Keys) {
 }
 
 Step 'every startup app has a switch' {
-    $apps = @($script:Rows | Where-Object { $_.Tweak.Group -eq 'Startup' })
+    $apps = @($script:Rows | Where-Object { $_.Tweak.Id -like 'startup:*' })
     if ($apps.Count -ne 2) { throw "expected 2 startup rows, got $($apps.Count)" }
 }
 
@@ -183,6 +183,20 @@ Step 'run the FPS check-up on this machine' {
     $found = @(Get-CheckupFindings (Get-CheckupFacts) (Get-Date))
     if (-not $found) { throw 'no findings at all' }
     Note ('Check-up: ' + (($found | ForEach-Object { "[$($_.Level)] $($_.Text)" }) -join ' | '))
+}
+
+Step 'read the screen refresh rate' {
+    $facts = Get-CheckupFacts
+    if (-not ('GlowNative.Win32' -as [type])) { throw 'native code did not load' }
+    Note "Refresh rate: $($facts.RefreshNow) Hz now, best $($facts.RefreshBest) Hz; Windows drive: $($facts.DiskFreeGB) of $($facts.DiskSizeGB) GB free"
+}
+
+Step 'run the check-up in the window' {
+    $script:Window.FindName('NavGaming').IsChecked = $true
+    Invoke-Checkup
+    Wait-Ui
+    if ((Get-Status) -ne 'Check-up done.') { throw "status: $(Get-Status)" }
+    Save-Picture '11-checkup'
 }
 
 Step 'close the window' { $script:Window.Close() }

@@ -48,6 +48,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Accent color on title bars and window borders
 - Accent color on Start and taskbar (needs dark mode)
 - Snappier menus (after you sign out and back in)
+- Fewer animations: windows minimize and restore straight away (fully after you sign out and back in)
 - **Dark mode schedule:** dark mode from an evening time, light mode from a morning time, switched automatically. Windows Task Scheduler runs Glow at those times (and catches up if your PC was off), so keep the Glow folder where it is. A PowerShell window may flash for a moment when it switches.
 - **Accent color picker:** 12 preset colors, or type any hex code like `#7C6CF2`. Picking a color stops Windows choosing one from your wallpaper, and switches on "Accent color on title bars and borders" so you can see it.
 
@@ -59,6 +60,8 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Hide the Spotlight "Learn about this picture" desktop icon *(11)*
 - Hide recent files and frequent folders in File Explorer
 - Compact File Explorer, with tighter spacing *(11)*
+- Show hidden files, such as AppData where many games keep saves
+- No " - Shortcut" on the end of new shortcuts
 - Open File Explorer to This PC
 - Show file extensions
 - No Sticky Keys pop-up when you press Shift five times (after you sign out and back in)
@@ -74,7 +77,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No mouse acceleration (steadier aim, not more FPS; after you sign out and back in)
 
 The Gaming tab also has:
-- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, and low free memory. Where Glow can fix something, there's a **Fix** button.
+- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), and a nearly full Windows drive. Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
 - **Game session:** switches on the Max FPS options while you play, then puts back exactly what was there before, power plan included. **Add Start menu shortcuts** adds "Glow - Start gaming" and "Glow - Stop gaming", so you can do it without opening Glow.
 
 It also shows how to make **Wallpaper Engine pause while you play**, which usually gives back more FPS than any Windows setting.
@@ -84,6 +87,8 @@ None of the gaming options change any looks, and none of them restart the taskba
 **Startup**
 
 The Startup tab lists the apps that open by themselves when you sign in to your account (Steam, Discord, Spotify and the like). Switch one off and it stops opening by itself; it isn't uninstalled, and you can still open it whenever you like. This is the same switch as Task Manager's Startup apps page, so the two always agree. Apps set up for everyone on the PC only show in Task Manager. Fewer apps running in the background helps games too, so the FPS check-up tells you when six or more start with Windows.
+
+**Open startup apps sooner** skips the roughly ten-second wait Windows adds after you sign in before it opens them.
 
 Setup files, looks and **Recommended** never touch your startup apps: they differ from PC to PC.
 

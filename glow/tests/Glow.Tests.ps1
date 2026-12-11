@@ -811,6 +811,7 @@ function Facts([hashtable]$Change) {
     $f = [ordered]@{
         OnBattery = $false; WallpaperEngine = $false; FreeMemoryGB = 8.0; TotalMemoryGB = 16.0
         GameMode = $true; Recording = $false; HighPerformance = $true; StartupApps = 2
+        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0
         Gpus = @([pscustomobject]@{ Name = 'NVIDIA GeForce RTX 4070'; DriverDate = (Get-Date '2026-11-20') })
     }
     foreach ($k in $Change.Keys) { $f[$k] = $Change[$k] }
@@ -827,6 +828,7 @@ Test 'check-up: a healthy PC gets a clean bill' {
 
 Test 'check-up: finds what slows games down' {
     $facts = Facts @{
+        RefreshNow = 60; RefreshBest = 144; DiskFreeGB = 5.0
         OnBattery = $true; WallpaperEngine = $true; Recording = $true; GameMode = $false; HighPerformance = $false
         FreeMemoryGB = 1.2; Gpus = @(
             [pscustomobject]@{ Name = 'AMD Radeon RX 6600'; DriverDate = (Get-Date '2025-01-15') }
@@ -840,11 +842,11 @@ Test 'check-up: finds what slows games down' {
     }
     Assert (@($f | Where-Object Level -eq 'good').Count -eq 0) 'nothing should be good'
     $fixes = @($f | Where-Object Fix | ForEach-Object Fix)
-    Assert (($fixes -join ',') -eq 'no-game-recording,game-mode,power-plan') "fixes: $($fixes -join ',')"
+    Assert (($fixes -join ',') -eq 'no-game-recording,game-mode,power-plan,ms-settings:display-advanced,ms-settings:storagesense') "fixes: $($fixes -join ',')"
 }
 
 Test 'check-up: missing information is skipped, not an error' {
-    $f = @(Get-CheckupFindings (Facts @{ Gpus = @(); FreeMemoryGB = $null; TotalMemoryGB = $null }) $script:Today)
+    $f = @(Get-CheckupFindings (Facts @{ Gpus = @(); FreeMemoryGB = $null; TotalMemoryGB = $null; RefreshNow = 0; RefreshBest = 0; DiskFreeGB = $null; DiskSizeGB = $null }) $script:Today)
     Assert ($f.Count -eq 1 -and $f[0].Level -eq 'good') "got: $($f.Text -join ' | ')"
 }
 
@@ -926,7 +928,7 @@ function Add-StartupApp([string]$Name, [string]$Command) {
 Test 'startup: each app that starts with Windows gets a switch' {
     Add-StartupApp 'Discord' '"C:\Discord\Update.exe" --processStart Discord.exe'
     Add-StartupApp 'Steam' '"C:\Steam\steam.exe" -silent'
-    $apps = @(Get-Tweaks | Where-Object Group -eq 'Startup')
+    $apps = @(Get-Tweaks | Where-Object Id -like 'startup:*')
     Assert ($apps.Count -eq 2) "expected 2 startup apps, got $($apps.Count)"
     Assert ($apps[0].Id -eq 'startup:Discord' -and $apps[1].Title -eq 'Steam') 'apps should be sorted by name'
     Assert ($apps[1].Description -like '*steam.exe*') 'description should show the command'
@@ -985,6 +987,49 @@ Test 'check-up: many startup apps get a tip' {
     Assert (@($f | Where-Object Text -like '8 apps start with Windows*').Count -eq 1) "no startup tip: $($f.Text -join ' | ')"
     $f = @(Get-CheckupFindings (Facts @{ StartupApps = 3 }) $script:Today)
     Assert (@($f | Where-Object Text -like '*start with Windows*').Count -eq 0) 'a few startup apps are fine'
+}
+
+Test 'check-up: screen below its best refresh rate gets a warning with an Open button' {
+    $f = @(Get-CheckupFindings (Facts @{ RefreshNow = 60; RefreshBest = 165 }) $script:Today)
+    $hz = @($f | Where-Object Text -like '*60 Hz but can do 165 Hz*')
+    Assert ($hz.Count -eq 1 -and $hz[0].Level -eq 'warn') "no refresh warning: $($f.Text -join ' | ')"
+    Assert ($hz[0].Fix -eq 'ms-settings:display-advanced') "fix is $($hz[0].Fix)"
+    $f = @(Get-CheckupFindings (Facts @{ RefreshNow = 60; RefreshBest = 60 }) $script:Today)
+    Assert (@($f | Where-Object Text -like '*Hz*').Count -eq 0) 'a 60 Hz-only screen is fine'
+    $f = @(Get-CheckupFindings (Facts @{ RefreshNow = 59; RefreshBest = 60 }) $script:Today)
+    Assert (@($f | Where-Object Text -like '*Hz*').Count -eq 0) '59 vs 60 Hz is the same rate'
+}
+
+Test 'check-up: a nearly full Windows drive gets a tip' {
+    $f = @(Get-CheckupFindings (Facts @{ DiskFreeGB = 9.5; DiskSizeGB = 475.0 }) $script:Today)
+    Assert (@($f | Where-Object Text -like 'Only 9.5 GB is free*').Count -eq 1) "no disk tip: $($f.Text -join ' | ')"
+    $f = @(Get-CheckupFindings (Facts @{ DiskFreeGB = 60.0; DiskSizeGB = 475.0 }) $script:Today)
+    Assert (@($f | Where-Object Text -like '*free on your Windows drive*').Count -eq 0) '60 GB free is fine'
+}
+
+Test 'check-up: virtual and remote screens are not graphics cards' {
+    $f = @(Get-CheckupFindings (Facts @{ Gpus = @(
+                    [pscustomobject]@{ Name = 'Microsoft Hyper-V Video'; DriverDate = (Get-Date '2006-06-21') }
+                    [pscustomobject]@{ Name = 'Parsec Virtual Display Adapter'; DriverDate = (Get-Date '2020-01-01') }
+                ) }) $script:Today)
+    Assert (@($f | Where-Object Text -like '*driver*').Count -eq 0) "flagged a virtual screen: $($f.Text -join ' | ')"
+}
+
+Test 'new options switch on and off cleanly' {
+    $nt = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\NamingTemplates'
+    Invoke-Changes -Desired @{ 'no-shortcut-text' = $true; 'fewer-animations' = $true; 'show-hidden-files' = $true; 'startup-no-delay' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    Assert ((Get-RegValue $nt 'ShortcutNameTemplate').Value -eq '%s.lnk') 'shortcut template not set'
+    foreach ($id in 'no-shortcut-text', 'fewer-animations', 'show-hidden-files', 'startup-no-delay') {
+        Assert (Get-TweakState (Tweak $id)) "$id should be on"
+    }
+    Invoke-Changes -Desired @{ 'no-shortcut-text' = $false; 'startup-no-delay' = $false } -IsWin11 $true -IsAdmin $false | Out-Null
+    Assert (-not (Get-RegValue $nt 'ShortcutNameTemplate').Exists) 'turning it off must remove the template, not leave it empty'
+    Assert (-not (Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize' 'StartupDelayInMSec').Exists) 'startup delay should go back to Windows default'
+    Assert (-not (Get-TweakState (Tweak 'startup-no-delay'))) 'should read as off'
+}
+
+Test 'the startup delay option is kept in setup files' {
+    Assert ((Get-CurrentSwitches).Contains('startup-no-delay')) 'it is the same on every PC, so setup files should carry it'
 }
 
 Write-Host ""
