@@ -1995,6 +1995,12 @@ function Get-WindowXaml {
       <Setter Property="Foreground" Value="White"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Padding" Value="24,8"/>
+      <Style.Triggers>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Background" Value="#3A3460"/>
+          <Setter Property="Foreground" Value="#C8C0FF"/>
+        </Trigger>
+      </Style.Triggers>
     </Style>
 
     <Style x:Key="Card" TargetType="Border">
@@ -2486,14 +2492,79 @@ function Get-PendingCount {
     @(Get-PendingRows).Count + $(if ($script:AccentPending) { 1 } else { 0 }) + $(if (Test-SchedulePending) { 1 } else { 0 })
 }
 
+# A tiny picture of the look: desktop, a window with its title bar, and
+# the taskbar, in the look's colors.
+function New-LookPreview($Look) {
+    $sw = $Look.Switches
+    $hasDark = $sw.ContainsKey('dark-mode')
+    $dark = $hasDark -and $sw['dark-mode']
+    $accent = if ($Look.Accent) { $Look.Accent } else { '#7C6CF2' }
+    $frame = [Windows.Controls.Border]::new()
+    $frame.Width = 84
+    $frame.Height = 58
+    $frame.CornerRadius = '8'
+    $frame.Margin = '0,0,16,0'
+    $frame.VerticalAlignment = 'Center'
+    $frame.ClipToBounds = $true
+    if (-not $hasDark) {
+        # A look that leaves the colors alone (Max FPS): a gauge instead.
+        $frame.Background = $script:Window.FindResource('AccentGlow')
+        $icon = [Windows.Controls.TextBlock]::new()
+        $icon.Text = [string][char]0xE7FC
+        $icon.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+        $icon.FontSize = 24
+        $icon.Foreground = ConvertTo-Brush '#FFFFFF'
+        $icon.HorizontalAlignment = 'Center'
+        $icon.VerticalAlignment = 'Center'
+        $frame.Child = $icon
+        return $frame
+    }
+    $frame.Background = ConvertTo-Brush $(if ($dark) { '#23213A' } else { '#C9D3E6' })
+    $grid = [Windows.Controls.Grid]::new()
+    $window = [Windows.Controls.Border]::new()
+    $window.Width = 50
+    $window.Height = 30
+    $window.CornerRadius = '3'
+    $window.HorizontalAlignment = 'Left'
+    $window.VerticalAlignment = 'Top'
+    $window.Margin = '10,8,0,0'
+    $window.Background = ConvertTo-Brush $(if ($dark) { '#121219' } else { '#FAFAFC' })
+    $titleBar = [Windows.Controls.Border]::new()
+    $titleBar.Height = 6
+    $titleBar.CornerRadius = '3,3,0,0'
+    $titleBar.VerticalAlignment = 'Top'
+    $titleBar.Background = ConvertTo-Brush $(if ($sw['accent-titlebars']) { $accent } elseif ($dark) { '#2A2A36' } else { '#E2E2EA' })
+    $window.Child = $titleBar
+    $taskbar = [Windows.Controls.Border]::new()
+    $taskbar.Height = 9
+    $taskbar.VerticalAlignment = 'Bottom'
+    $taskbar.Background = ConvertTo-Brush $(if ($sw['accent-taskbar']) { $accent } elseif ($dark) { '#0D0D14' } else { '#EEF0F5' })
+    $taskbar.Visibility = if ($sw['taskbar-autohide']) { 'Collapsed' } else { 'Visible' }
+    $dots = [Windows.Controls.StackPanel]::new()
+    $dots.Orientation = 'Horizontal'
+    $dots.HorizontalAlignment = if ($sw['taskbar-left']) { 'Left' } else { 'Center' }
+    $dots.Margin = '6,0,6,0'
+    foreach ($i in 1..3) {
+        $d = [Windows.Shapes.Rectangle]::new()
+        $d.Width = 5
+        $d.Height = 5
+        $d.RadiusX = 1
+        $d.RadiusY = 1
+        $d.Margin = '1.5,2,1.5,2'
+        $d.Fill = ConvertTo-Brush $(if ($dark -or $sw['accent-taskbar']) { '#9A9AB8' } else { '#7A8094' })
+        [void]$dots.Children.Add($d)
+    }
+    $taskbar.Child = $dots
+    [void]$grid.Children.Add($window)
+    [void]$grid.Children.Add($taskbar)
+    $frame.Child = $grid
+    $frame
+}
+
 function New-LookCard {
     param($Window, $Look)
 
-    $bar = [Windows.Controls.Border]::new()
-    $bar.Width = 6
-    $bar.CornerRadius = '3'
-    $bar.Margin = '0,2,14,2'
-    $bar.Background = ConvertTo-Brush $(if ($Look.Accent) { $Look.Accent } else { '#55556E' })
+    $bar = New-LookPreview $Look
 
     $title = [Windows.Controls.TextBlock]::new()
     $title.Text = $Look.Name
