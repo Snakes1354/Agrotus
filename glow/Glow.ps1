@@ -9,11 +9,38 @@
     first changes it, and can put them all back with "Undo all".
     It never touches the wallpaper.
 
+.PARAMETER List
+    List every option and whether it is on, without opening the window.
+
+.PARAMETER Recommended
+    Switch on the recommended options without opening the window.
+
+.PARAMETER Load
+    Apply a setup file saved with "Save setup" or -Save.
+
+.PARAMETER Save
+    Save the current setup to a file.
+
+.PARAMETER Undo
+    Put every setting Glow changed back the way it was.
+
+.PARAMETER NoRestart
+    With -Recommended, -Load or -Undo: don't restart the taskbar afterwards.
+
 .PARAMETER NoGui
     Load Glow's functions without opening the window (used by the tests).
+
+.EXAMPLE
+    .\Glow.ps1 -Load '.\My Glow setup.glow.json'
 #>
 [CmdletBinding()]
 param(
+    [switch]$List,
+    [switch]$Recommended,
+    [string]$Load,
+    [string]$Save,
+    [switch]$Undo,
+    [switch]$NoRestart,
     [switch]$NoGui
 )
 
@@ -116,6 +143,8 @@ function Get-Tweaks {
     $adv     = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
     $explorer = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer'
     $search  = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search'
+    $searchSettings = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\SearchSettings'
+    $desktopIcons = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel'
     $theme   = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
     $dwm     = 'HKCU:\Software\Microsoft\Windows\DWM'
     $cdm     = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
@@ -154,6 +183,21 @@ function Get-Tweaks {
             -Title 'Hide the Copilot button' `
             -Description 'Removes the Copilot button from the taskbar.' `
             -Settings @(New-Setting $adv 'ShowCopilotButton' 0 1)
+
+        New-Tweak -Id 'taskbar-never-combine' -Group Taskbar `
+            -Title 'Show labels, never combine' `
+            -Description 'Each open window gets its own taskbar button with its name. Windows 11 needs version 23H2 or newer.' `
+            -Settings @(New-Setting $adv 'TaskbarGlomLevel' 2 0)
+
+        New-Tweak -Id 'clock-seconds' -Group Taskbar `
+            -Title 'Show seconds on the clock' `
+            -Description 'The taskbar clock shows seconds too.' `
+            -Settings @(New-Setting $adv 'ShowSecondsInSystemClock' 1 0)
+
+        New-Tweak -Id 'taskbar-end-task' -Group Taskbar -Win11Only `
+            -Title 'End task from the taskbar' `
+            -Description 'Right-click an app on the taskbar to close it when it is stuck. Windows 11 version 23H2 or newer.' `
+            -Settings @(New-Setting "$adv\TaskbarDeveloperSettings" 'TaskbarEndTask' 1 0)
 
         New-Tweak -Id 'start-more-pins' -Group Taskbar -Win11Only -Recommended `
             -Title 'Show more pinned apps in Start' `
@@ -222,6 +266,16 @@ function Get-Tweaks {
                 New-Setting $cdm 'RotatingLockScreenOverlayEnabled' 0 1
                 New-Setting $cdm 'SubscribedContent-338387Enabled' 0 1
             )
+
+        New-Tweak -Id 'no-search-highlights' -Group Declutter -Recommended `
+            -Title 'No doodles in the search box' `
+            -Description 'Removes the daily pictures, trending searches and highlights from search.' `
+            -Settings @(New-Setting $searchSettings 'IsDynamicSearchBoxEnabled' 0 1)
+
+        New-Tweak -Id 'hide-spotlight-icon' -Group Declutter -Win11Only `
+            -Title 'Hide "Learn about this picture"' `
+            -Description 'Removes the icon Windows Spotlight puts on the desktop.' `
+            -Settings @(New-Setting $desktopIcons '{2cc5ca98-6485-489a-920e-b3e88a6ccce3}' 1 0)
 
         New-Tweak -Id 'explorer-no-recent' -Group Declutter -Recommended `
             -Title 'Hide recent files in File Explorer' `
@@ -341,6 +395,131 @@ function Restore-Backup {
     }
     if (-not $errors) { Remove-Item -LiteralPath (Get-BackupPath) -Force -ErrorAction SilentlyContinue }
     $errors
+}
+
+# ---------------------------------------------------------------------------
+# Applying a set of choices, setup files and the command line
+# ---------------------------------------------------------------------------
+
+# Why a tweak can't be used on this PC, or '' when it can.
+function Get-Availability {
+    param($Tweak, [bool]$IsWin11, [bool]$IsAdmin)
+    if ($Tweak.Win11Only -and -not $IsWin11) { return 'Windows 11 only' }
+    if ($Tweak.NeedsAdmin -and -not $IsAdmin) { return 'needs administrator' }
+    ''
+}
+
+# Makes each tweak in $Desired (id -> on/off) match, backing up first.
+function Invoke-Changes {
+    param([hashtable]$Desired, [bool]$IsWin11, [bool]$IsAdmin)
+    $todo = @()
+    $skipped = @()
+    foreach ($t in Get-Tweaks) {
+        if (-not $Desired.ContainsKey($t.Id)) { continue }
+        $want = [bool]$Desired[$t.Id]
+        if ((Get-TweakState $t) -eq $want) { continue }
+        $reason = Get-Availability $t $IsWin11 $IsAdmin
+        if ($reason) { $skipped += "$($t.Title) ($reason)"; continue }
+        $todo += [pscustomobject]@{ Tweak = $t; Enable = $want }
+    }
+    $errors = @()
+    if ($todo) {
+        Save-Backup -Tweaks @($todo | ForEach-Object { $_.Tweak })
+        foreach ($c in $todo) { $errors += @(Set-Tweak $c.Tweak $c.Enable) }
+    }
+    [pscustomobject]@{ Changed = $todo.Count; Errors = $errors; Skipped = $skipped }
+}
+
+function Get-CurrentSwitches {
+    $switches = [ordered]@{}
+    foreach ($t in Get-Tweaks) { $switches[$t.Id] = Get-TweakState $t }
+    $switches
+}
+
+function Get-RecommendedSwitches {
+    $switches = @{}
+    foreach ($t in Get-Tweaks) { if ($t.Recommended) { $switches[$t.Id] = $true } }
+    $switches
+}
+
+function Export-GlowProfile {
+    param([string]$Path, [System.Collections.IDictionary]$Switches)
+    $data = [ordered]@{ app = 'Glow'; version = 1; switches = $Switches }
+    ConvertTo-Json -InputObject $data -Depth 3 | Set-Content -LiteralPath $Path -Encoding UTF8
+}
+
+# Reads a setup file. Returns the switches it sets, plus any names Glow
+# doesn't know (from a newer or edited file), which are ignored.
+function Import-GlowProfile {
+    param([string]$Path)
+    $data = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    if (-not $data -or
+        $data.PSObject.Properties.Name -notcontains 'app' -or
+        $data.PSObject.Properties.Name -notcontains 'switches' -or
+        $data.app -ne 'Glow') {
+        throw "This isn't a Glow setup file."
+    }
+    $known = @{}
+    foreach ($t in Get-Tweaks) { $known[$t.Id] = $true }
+    $switches = @{}
+    $unknown = @()
+    foreach ($p in $data.switches.PSObject.Properties) {
+        if ($known.ContainsKey($p.Name) -and $p.Value -is [bool]) { $switches[$p.Name] = $p.Value }
+        else { $unknown += $p.Name }
+    }
+    [pscustomobject]@{ Switches = $switches; Unknown = $unknown }
+}
+
+# Runs Glow without the window. Returns the exit code.
+function Invoke-GlowCommand {
+    param(
+        [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
+        [switch]$Undo, [switch]$NoRestart
+    )
+    $isWin11 = (Get-WindowsBuild) -ge 22000
+    $isAdmin = Test-IsAdmin
+
+    if ($List) {
+        foreach ($t in Get-Tweaks) {
+            $state = if (Get-TweakState $t) { 'on ' } else { 'off' }
+            $line = '{0}  {1,-24} {2}' -f $state, $t.Id, $t.Title
+            $note = Get-Availability $t $isWin11 $isAdmin
+            if ($note) { $line += "  ($note)" }
+            Write-Host $line
+        }
+        return 0
+    }
+
+    if ($Save) {
+        Export-GlowProfile -Path $Save -Switches (Get-CurrentSwitches)
+        Write-Host "Saved your current setup to $Save"
+        return 0
+    }
+
+    if ($Undo) {
+        if (-not (Test-Backup)) { Write-Host 'Nothing to undo.'; return 0 }
+        $errors = @(Restore-Backup)
+        if (-not $NoRestart) { Restart-Explorer }
+        if ($errors) { foreach ($e in $errors) { Write-Warning $e }; return 1 }
+        Write-Host 'Everything is back the way it was.'
+        return 0
+    }
+
+    $desired = @{}
+    if ($Recommended) { $desired = Get-RecommendedSwitches }
+    if ($Load) {
+        $file = Import-GlowProfile -Path $Load
+        foreach ($u in $file.Unknown) { Write-Warning "Ignoring unknown option '$u' in $Load" }
+        foreach ($k in $file.Switches.Keys) { $desired[$k] = $file.Switches[$k] }
+    }
+    $result = Invoke-Changes -Desired $desired -IsWin11 $isWin11 -IsAdmin $isAdmin
+    foreach ($s in $result.Skipped) { Write-Warning "Skipped $s" }
+    foreach ($e in $result.Errors) { Write-Warning $e }
+    if ($result.Changed -and -not $NoRestart) { Restart-Explorer }
+    $plural = if ($result.Changed -eq 1) { '' } else { 's' }
+    Write-Host "Applied $($result.Changed) change$plural."
+    if ($result.Errors) { return 1 }
+    0
 }
 
 # ---------------------------------------------------------------------------
@@ -476,11 +655,21 @@ function Get-WindowXaml {
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
-    <StackPanel Grid.Row="0">
-      <TextBlock Text="Glow" FontSize="30" FontWeight="SemiBold"/>
-      <TextBlock Text="Switch on what you like, then click Apply. Undo all puts everything back."
-                 Foreground="#A8A8BC" Margin="0,2,0,0" TextWrapping="Wrap"/>
-    </StackPanel>
+    <Grid Grid.Row="0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <StackPanel Grid.Column="0">
+        <TextBlock Text="Glow" FontSize="30" FontWeight="SemiBold"/>
+        <TextBlock Text="Switch on what you like, then click Apply. Undo all puts everything back."
+                   Foreground="#A8A8BC" Margin="0,2,0,0" TextWrapping="Wrap"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,8,0,0">
+        <Button x:Name="LoadButton" Style="{StaticResource BaseButton}" Content="Load setup"/>
+        <Button x:Name="SaveButton" Style="{StaticResource BaseButton}" Content="Save setup"/>
+      </StackPanel>
+    </Grid>
 
     <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,18,0,14">
       <RadioButton x:Name="NavTaskbar" Style="{StaticResource NavButton}" Content="Taskbar &amp; Start" IsChecked="True"/>
@@ -606,18 +795,18 @@ function Set-Status([string]$Text) { $script:StatusText.Text = $Text }
 function Invoke-Apply {
     $pending = Get-PendingRows
     if (-not $pending) { return }
+    $desired = @{}
+    foreach ($r in $pending) { $desired[$r.Tweak.Id] = [bool]$r.Switch.IsChecked }
     $script:Window.Cursor = 'Wait'
     try {
-        Save-Backup -Tweaks @($pending | ForEach-Object { $_.Tweak })
-        $errors = @()
-        foreach ($r in $pending) { $errors += @(Set-Tweak $r.Tweak ([bool]$r.Switch.IsChecked)) }
-        Restart-Explorer
+        $result = Invoke-Changes -Desired $desired -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin
+        if ($result.Changed) { Restart-Explorer }
         Update-Rows
-        if ($errors) {
-            Set-Status ("Done, but some changes didn't stick:`n" + ($errors -join "`n"))
+        if ($result.Errors) {
+            Set-Status ("Done, but some changes didn't stick:`n" + ($result.Errors -join "`n"))
         }
         else {
-            $n = $pending.Count
+            $n = $result.Changed
             Set-Status ("Done! Applied $n change" + $(if ($n -ne 1) { 's' }) + '.')
         }
     }
@@ -656,6 +845,41 @@ function Invoke-Recommended {
     Set-Status 'Recommended options are switched on. Click Apply to use them.'
 }
 
+$script:SetupFilter = 'Glow setup (*.glow.json)|*.glow.json|All files (*.*)|*.*'
+
+function Invoke-SaveSetup {
+    $dlg = New-Object Microsoft.Win32.SaveFileDialog
+    $dlg.Filter = $script:SetupFilter
+    $dlg.FileName = 'My Glow setup.glow.json'
+    if (-not $dlg.ShowDialog($script:Window)) { return }
+    $switches = [ordered]@{}
+    foreach ($r in $script:Rows) { $switches[$r.Tweak.Id] = [bool]$r.Switch.IsChecked }
+    try {
+        Export-GlowProfile -Path $dlg.FileName -Switches $switches
+        Set-Status "Saved your setup to $($dlg.FileName)."
+    }
+    catch { Set-Status "Couldn't save your setup: $($_.Exception.Message)" }
+}
+
+function Invoke-LoadSetup {
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Filter = $script:SetupFilter
+    if (-not $dlg.ShowDialog($script:Window)) { return }
+    try { $file = Import-GlowProfile -Path $dlg.FileName }
+    catch { Set-Status "Couldn't load that file: $($_.Exception.Message)"; return }
+    $skipped = @()
+    foreach ($r in $script:Rows) {
+        if (-not $file.Switches.ContainsKey($r.Tweak.Id)) { continue }
+        $want = $file.Switches[$r.Tweak.Id]
+        if ($r.Switch.IsEnabled) { $r.Switch.IsChecked = $want }
+        elseif ($want -ne $r.IsOn) { $skipped += $r.Tweak.Title }
+    }
+    $msg = "Loaded $([IO.Path]::GetFileName($dlg.FileName)). Click Apply to use it."
+    if ($skipped) { $msg += "`nNot available on this PC: " + ($skipped -join ', ') }
+    if ($file.Unknown) { $msg += "`nIgnored options this version of Glow doesn't know: " + ($file.Unknown -join ', ') }
+    Set-Status $msg
+}
+
 function Restart-AsAdmin {
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
     try {
@@ -692,14 +916,14 @@ function Show-GlowWindow {
     $adminButton = $script:Window.FindName('AdminButton')
     $list = $script:Window.FindName('TweakList')
 
-    $isWin11 = (Get-WindowsBuild) -ge 22000
-    $isAdmin = Test-IsAdmin
+    $script:IsWin11 = (Get-WindowsBuild) -ge 22000
+    $script:IsAdmin = Test-IsAdmin
+    $isAdmin = $script:IsAdmin
 
     $script:Rows = @()
     foreach ($t in Get-Tweaks) {
-        $unavailable = ''
-        if ($t.Win11Only -and -not $isWin11) { $unavailable = 'Windows 11 only' }
-        elseif ($t.NeedsAdmin -and -not $isAdmin) { $unavailable = 'click Run as admin to use this' }
+        $unavailable = Get-Availability $t $script:IsWin11 $isAdmin
+        if ($unavailable -eq 'needs administrator') { $unavailable = 'click Run as admin to use this' }
         $row = New-TweakRow -Window $script:Window -Tweak $t -Unavailable $unavailable
         $row.Switch.Add_Checked({ Update-Buttons })
         $row.Switch.Add_Unchecked({ Update-Buttons })
@@ -718,6 +942,8 @@ function Show-GlowWindow {
     $script:UndoButton.Add_Click({ Invoke-Undo })
     $script:Window.FindName('RecommendedButton').Add_Click({ Invoke-Recommended })
     $adminButton.Add_Click({ Restart-AsAdmin })
+    $script:Window.FindName('SaveButton').Add_Click({ Invoke-SaveSetup })
+    $script:Window.FindName('LoadButton').Add_Click({ Invoke-LoadSetup })
     $script:Window.Add_SourceInitialized({ param($src, $e) Enable-DarkTitleBar $src })
 
     Update-Rows
@@ -735,6 +961,10 @@ if ($NoGui) { return }
 if ($env:OS -ne 'Windows_NT') {
     Write-Error 'Glow only runs on Windows.'
     return
+}
+
+if ($List -or $Recommended -or $Load -or $Save -or $Undo) {
+    exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Undo:$Undo -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.

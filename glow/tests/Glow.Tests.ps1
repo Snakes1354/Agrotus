@@ -41,12 +41,21 @@ function Remove-RegValue {
     $script:FakeReg.Remove("$Path|$Name")
 }
 
+# Pretend to be Windows 11 without admin, and count taskbar restarts.
+$script:FakeWin11 = $true
+$script:FakeAdmin = $false
+$script:Restarts = 0
+function Get-WindowsBuild { if ($script:FakeWin11) { 22631 } else { 19045 } }
+function Test-IsAdmin { $script:FakeAdmin }
+function Restart-Explorer { $script:Restarts++ }
+
 # --- Tiny test runner ---------------------------------------------------------
 $script:Failures = 0
 $script:Count = 0
 function Test([string]$Name, [scriptblock]$Body) {
     $script:Count++
     Reset-Fake
+    $script:FakeWin11 = $true; $script:FakeAdmin = $false; $script:Restarts = 0
     try { & $Body; Write-Host "  ok    $Name" }
     catch { $script:Failures++; Write-Host "  FAIL  $Name`n        $($_.Exception.Message)" -ForegroundColor Red }
 }
@@ -164,9 +173,99 @@ Test 'backup survives a round trip through JSON' {
 Test 'window XAML is valid XML with every named control' {
     [xml]$x = Get-WindowXaml
     $names = $x.SelectNodes('//*[@*[local-name()="Name"]]') | ForEach-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') }
-    foreach ($n in 'TweakList', 'ApplyButton', 'UndoButton', 'RecommendedButton', 'AdminButton', 'StatusText', 'NavTaskbar', 'NavEffects', 'NavDeclutter') {
+    foreach ($n in 'TweakList', 'ApplyButton', 'UndoButton', 'RecommendedButton', 'AdminButton', 'StatusText', 'NavTaskbar', 'NavEffects', 'NavDeclutter', 'SaveButton', 'LoadButton') {
         Assert ($names -contains $n) "missing control $n"
     }
+}
+
+Test 'applying choices changes only what differs' {
+    $r = Invoke-Changes -Desired @{ 'hide-search' = $true; 'transparency' = $true } -IsWin11 $true -IsAdmin $false
+    Assert ($r.Changed -eq 1) "expected 1 change, got $($r.Changed)"
+    Assert (Get-TweakState (Tweak 'hide-search')) 'hide-search should be on'
+    $entries = @(Read-Backup)
+    Assert ($entries.Count -eq 1) 'only the changed setting should be backed up'
+}
+
+Test 'applying choices skips what this PC cannot use' {
+    $r = Invoke-Changes -Desired @{ 'taskbar-left' = $true; 'start-no-web' = $true } -IsWin11 $false -IsAdmin $false
+    Assert ($r.Changed -eq 0) 'nothing should change'
+    Assert ($r.Skipped.Count -eq 2) "expected 2 skipped, got $($r.Skipped.Count)"
+    Assert (@($r.Skipped -match 'Windows 11 only').Count -eq 1) 'missing Windows 11 reason'
+    Assert (@($r.Skipped -match 'needs administrator').Count -eq 1) 'missing admin reason'
+    Assert ($script:FakeReg.Count -eq 0) 'registry should be untouched'
+}
+
+Test 'admin unlocks the web results option' {
+    $r = Invoke-Changes -Desired @{ 'start-no-web' = $true } -IsWin11 $true -IsAdmin $true
+    Assert ($r.Changed -eq 1) 'should change with admin'
+}
+
+Test 'setup file round trip' {
+    $file = Join-Path $script:DataDir 'mine.glow.json'
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    Set-Tweak (Tweak 'dark-mode') $true | Out-Null
+    Set-Tweak (Tweak 'clock-seconds') $true | Out-Null
+    $saved = Get-CurrentSwitches
+    Export-GlowProfile -Path $file -Switches $saved
+    $loaded = Import-GlowProfile -Path $file
+    Assert ($loaded.Unknown.Count -eq 0) 'nothing should be unknown'
+    Assert ($loaded.Switches.Count -eq $saved.Count) 'every option should be saved'
+    Assert ($loaded.Switches['dark-mode'] -eq $true -and $loaded.Switches['hide-search'] -eq $false) 'values wrong'
+}
+
+Test 'setup file rejects other files and ignores unknown options' {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $bad = Join-Path $script:DataDir 'bad.json'
+    '{"hello": 1}' | Set-Content -LiteralPath $bad
+    $threw = $false
+    try { Import-GlowProfile -Path $bad | Out-Null } catch { $threw = $_.Exception.Message -like "*isn't a Glow setup*" }
+    Assert $threw 'should reject a non-Glow file'
+    $odd = Join-Path $script:DataDir 'odd.json'
+    '{"app":"Glow","version":2,"switches":{"dark-mode":true,"from-the-future":true,"hide-search":"yes"}}' | Set-Content -LiteralPath $odd
+    $loaded = Import-GlowProfile -Path $odd
+    Assert ($loaded.Switches.Count -eq 1 -and $loaded.Switches['dark-mode']) 'should keep only dark-mode'
+    Assert (($loaded.Unknown -join ',') -eq 'from-the-future,hide-search') "unknown was $($loaded.Unknown -join ',')"
+}
+
+Test 'command line: -Recommended applies and restarts the taskbar once' {
+    $code = Invoke-GlowCommand -Recommended 6>$null
+    Assert ($code -eq 0) "exit code $code"
+    foreach ($t in Get-Tweaks | Where-Object Recommended) {
+        Assert (Get-TweakState $t) "$($t.Id) should be on"
+    }
+    Assert ($script:Restarts -eq 1) "restarted $script:Restarts times"
+    Invoke-GlowCommand -Recommended 6>$null | Out-Null
+    Assert ($script:Restarts -eq 1) 'nothing changed the second time, so no restart'
+}
+
+Test 'command line: -NoRestart leaves the taskbar alone' {
+    Invoke-GlowCommand -Recommended -NoRestart 6>$null | Out-Null
+    Assert ($script:Restarts -eq 0) 'should not restart'
+}
+
+Test 'command line: -Save then -Load brings a setup back' {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $file = Join-Path $script:DataDir 'setup.glow.json'
+    Set-Tweak (Tweak 'hide-desktop-icons') $true | Out-Null
+    Assert ((Invoke-GlowCommand -Save $file 6>$null) -eq 0) 'save failed'
+    Set-Tweak (Tweak 'hide-desktop-icons') $false | Out-Null
+    Set-Tweak (Tweak 'dark-mode') $true | Out-Null
+    Assert ((Invoke-GlowCommand -Load $file -NoRestart 6>$null) -eq 0) 'load failed'
+    Assert (Get-TweakState (Tweak 'hide-desktop-icons')) 'desktop icons should be hidden again'
+    Assert (-not (Get-TweakState (Tweak 'dark-mode'))) 'dark mode should be off again'
+}
+
+Test 'command line: -Undo' {
+    Assert ((Invoke-GlowCommand -Undo 6>$null) -eq 0) 'undo with nothing to undo should succeed'
+    Invoke-GlowCommand -Recommended -NoRestart 6>$null | Out-Null
+    Assert ((Invoke-GlowCommand -Undo -NoRestart 6>$null) -eq 0) 'undo failed'
+    Assert ($script:FakeReg.Count -eq 0) 'registry should be back to empty'
+}
+
+Test 'command line: -List shows every option' {
+    $lines = @(Invoke-GlowCommand -List 6>&1 | Where-Object { $_ -isnot [int] } | ForEach-Object { "$_" })
+    Assert ($lines.Count -eq @(Get-Tweaks).Count) "expected one line per option, got $($lines.Count)"
+    Assert (@($lines -match '^off  start-no-web .*needs administrator').Count -eq 1) 'admin note missing'
 }
 
 Write-Host ""

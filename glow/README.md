@@ -20,6 +20,9 @@ When you click **Apply**, the taskbar restarts for a moment so the changes show 
 
 **Taskbar & Start**
 - Move taskbar icons to the left *(Windows 11)*
+- Show labels, never combine taskbar buttons
+- Show seconds on the clock
+- End task from the taskbar right-click menu *(11)*
 - Hide the search box, Task View, Widgets *(11)*, Chat *(11)* and Copilot *(11)* buttons
 - Show more pinned apps in Start *(11)*
 - Hide recommendations in Start *(11)*
@@ -35,11 +38,33 @@ When you click **Apply**, the taskbar restarts for a moment so the changes show 
 - Hide desktop icons (good with Wallpaper Engine; your files stay in the Desktop folder)
 - Stop suggestions and ads in Start, Settings and tips
 - No tips on the lock screen
+- No doodles, trending searches or highlights in the search box
+- Hide the Spotlight "Learn about this picture" desktop icon *(11)*
 - Hide recent files and frequent folders in File Explorer
 - Open File Explorer to This PC
 - Full right-click menu, without "Show more options" *(11)*
 
 Options marked *(11)* are greyed out on Windows 10.
+
+## Save and load your setup
+
+Click **Save setup** to save your switches to a `.glow.json` file. Click **Load setup** to load one, on this PC or another, then click **Apply**. Options that don't exist on that PC (for example, Windows 11 options on Windows 10) are skipped, and Glow tells you which.
+
+## Command line
+
+Everything also works without the window, from PowerShell in the `glow` folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -List
+powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Recommended
+powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Save my-setup.glow.json
+powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Load my-setup.glow.json
+powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
+```
+
+- `-List` shows every option and whether it's on.
+- `-Recommended` and `-Load` switch options on (and `-Load` switches them off too, to match the file).
+- Add `-NoRestart` to skip restarting the taskbar.
 
 ## Undo
 
