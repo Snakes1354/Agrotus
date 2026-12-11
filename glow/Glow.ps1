@@ -86,6 +86,9 @@ $script:DataDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData'
 
 # Caches and window state. Set here so strict mode never sees them unset.
 $script:TweakCache = $null
+$script:AllTweaks = $null
+$script:StartupTweaks = @()
+$script:StartupLoaded = $false
 $script:LooksCache = $null
 $script:BrushCache = @{}
 $script:LookCountText = @{}
@@ -100,7 +103,7 @@ $script:ButtonUpdates = 0
 $script:HasBackup = $false
 
 # ---------------------------------------------------------------------------
-# Registry access. Kept to three small functions so the tests can swap them.
+# Registry access. Kept to four small functions so the tests can swap them.
 # ---------------------------------------------------------------------------
 
 function Get-RegValue {
@@ -131,6 +134,12 @@ function Set-RegValue {
     else {
         New-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -PropertyType $Type -Force | Out-Null
     }
+}
+
+function Get-RegValueNames {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    (Get-Item -LiteralPath $Path).GetValueNames()
 }
 
 function Remove-RegValue {
@@ -166,19 +175,24 @@ function New-Setting {
         # For Type BinaryBit: which byte of the binary value, and which bit.
         [int]$Index = -1,
         [int]$Mask = 0,
+        # BinaryBit: 'on' means the bit is clear rather than set.
+        [switch]$Invert,
+        # BinaryBit: the bytes to start from when Windows hasn't made the value.
+        [byte[]]$Template = $null,
         # For Type ListItem: the entry inside a 'name=value;name=value;' string.
         [string]$Key = ''
     )
     [pscustomobject]@{
         Path = $Path; Name = $Name; On = $On; Default = $Default
         Type = $Type; CleanupKey = $CleanupKey; Index = $Index; Mask = $Mask; Key = $Key
+        Invert = [bool]$Invert; Template = $Template
     }
 }
 
 function New-Tweak {
     param(
         [string]$Id,
-        [ValidateSet('Taskbar', 'Effects', 'Declutter', 'Gaming')][string]$Group,
+        [ValidateSet('Taskbar', 'Effects', 'Declutter', 'Gaming', 'Startup')][string]$Group,
         [string]$Title,
         [string]$Description,
         [object[]]$Settings,
@@ -196,8 +210,40 @@ function New-Tweak {
     }
 }
 
-# The list is built once and reused; nothing changes it afterwards.
+# Every option: the built-in ones, then one per startup app. Built once and
+# reused; Reset-StartupApps re-reads the startup apps.
 function Get-Tweaks {
+    if (-not $script:AllTweaks) { $script:AllTweaks = @(Get-StaticTweaks) + @(Get-StartupTweaks) }
+    $script:AllTweaks
+}
+
+function Reset-StartupApps {
+    $script:StartupLoaded = $false
+    $script:AllTweaks = $null
+}
+
+# Apps that start when you sign in, for your account. Turning one off is
+# what Task Manager's Startup apps page does: a flag Windows checks.
+function Get-StartupTweaks {
+    if ($script:StartupLoaded) { return $script:StartupTweaks }
+    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $approved = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+    $template = [byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    $list = @()
+    foreach ($name in @(Get-RegValueNames $run | Where-Object { $_ } | Sort-Object)) {
+        $command = [string](Get-RegValue $run $name).Value
+        if ($command.Length -gt 110) { $command = $command.Substring(0, 107) + '...' }
+        $list += New-Tweak -Id "startup:$name" -NoRestart -Group Startup -Title $name `
+            -Description "Starts with Windows: $command" `
+            -Settings @(New-Setting $approved $name 1 1 -Type BinaryBit -Index 0 -Mask 1 -Invert -Template $template)
+    }
+    $script:StartupTweaks = $list
+    $script:StartupLoaded = $true
+    $list
+}
+
+# The built-in options, built once.
+function Get-StaticTweaks {
     if ($script:TweakCache) { return $script:TweakCache }
     $adv     = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
     $explorer = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer'
@@ -489,8 +535,10 @@ function Get-TweakState {
             continue
         }
         if ($s.Type -eq 'BinaryBit') {
-            if (-not $cur.Exists -or @($cur.Value).Count -le $s.Index) { return $false }
-            if (($cur.Value[$s.Index] -band $s.Mask) -eq 0) { return $false }
+            $bytes = if ($cur.Exists) { [byte[]]@($cur.Value) } elseif ($s.Template) { $s.Template } else { $null }
+            if (-not $bytes -or $bytes.Count -le $s.Index) { return $false }
+            $bitSet = ($bytes[$s.Index] -band $s.Mask) -ne 0
+            if ($bitSet -eq $s.Invert) { return $false }
             continue
         }
         $val = if ($cur.Exists) { $cur.Value } else { $s.Default }
@@ -515,11 +563,11 @@ function Set-Tweak {
             }
             elseif ($s.Type -eq 'BinaryBit') {
                 $cur = Get-RegValue $s.Path $s.Name
-                if (-not $cur.Exists -or @($cur.Value).Count -le $s.Index) {
+                $bytes = if ($cur.Exists) { [byte[]]@($cur.Value) } elseif ($s.Template) { [byte[]]$s.Template.Clone() } else { $null }
+                if (-not $bytes -or $bytes.Count -le $s.Index) {
                     throw "Windows hasn't created this setting yet."
                 }
-                $bytes = [byte[]]@($cur.Value)
-                if ($Enable) { $bytes[$s.Index] = $bytes[$s.Index] -bor $s.Mask }
+                if ($Enable -xor $s.Invert) { $bytes[$s.Index] = $bytes[$s.Index] -bor $s.Mask }
                 else { $bytes[$s.Index] = $bytes[$s.Index] -band (255 - $s.Mask) }
                 Set-RegValue $s.Path $s.Name $bytes 'Binary'
             }
@@ -877,7 +925,7 @@ function Invoke-Changes {
 
 function Get-CurrentSwitches {
     $switches = [ordered]@{}
-    foreach ($t in Get-Tweaks) { $switches[$t.Id] = Get-TweakState $t }
+    foreach ($t in Get-StaticTweaks) { $switches[$t.Id] = Get-TweakState $t }
     $switches
 }
 
@@ -988,7 +1036,7 @@ function Get-CheckupFacts {
     $facts = [ordered]@{
         OnBattery = $false; WallpaperEngine = $false; Gpus = @()
         FreeMemoryGB = $null; TotalMemoryGB = $null
-        GameMode = $true; Recording = $false; HighPerformance = $false
+        GameMode = $true; Recording = $false; HighPerformance = $false; StartupApps = 0
     }
     try {
         $batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop)
@@ -1011,6 +1059,7 @@ function Get-CheckupFacts {
     $facts.GameMode = Get-TweakState (Get-Tweak 'game-mode')
     $facts.Recording = -not (Get-TweakState (Get-Tweak 'no-game-recording'))
     $facts.HighPerformance = Get-TweakState (Get-Tweak 'power-plan')
+    $facts.StartupApps = @(Get-StartupTweaks | Where-Object { Get-TweakState $_ }).Count
     [pscustomobject]$facts
 }
 
@@ -1051,6 +1100,9 @@ function Get-CheckupFindings {
     }
     if ($Facts.TotalMemoryGB -and $Facts.FreeMemoryGB -ne $null -and ($Facts.FreeMemoryGB / $Facts.TotalMemoryGB) -lt 0.15) {
         $found += New-Finding 'tip' "Only $($Facts.FreeMemoryGB) GB of $($Facts.TotalMemoryGB) GB memory is free. Close browsers and launchers you don't need before playing."
+    }
+    if ($Facts.StartupApps -ge 6) {
+        $found += New-Finding 'tip' "$($Facts.StartupApps) apps start with Windows and keep running in the background. Turn off the ones you don't need on the Startup tab."
     }
     if (-not ($found | Where-Object { $_.Level -ne 'good' })) {
         $found += New-Finding 'good' 'Nothing that slows games down that Glow can see.'
@@ -1493,6 +1545,7 @@ function Get-WindowXaml {
         <RadioButton x:Name="NavEffects" Style="{StaticResource NavButton}" Content="Window effects"/>
         <RadioButton x:Name="NavDeclutter" Style="{StaticResource NavButton}" Content="Declutter"/>
         <RadioButton x:Name="NavGaming" Style="{StaticResource NavButton}" Content="Gaming"/>
+        <RadioButton x:Name="NavStartup" Style="{StaticResource NavButton}" Content="Startup"/>
         <RadioButton x:Name="NavHistory" Style="{StaticResource NavButton}" Content="History"/>
       </WrapPanel>
       <Grid Grid.Column="1" Width="190" VerticalAlignment="Center" Margin="12,0,0,0">
@@ -2196,6 +2249,14 @@ function Get-InfoCards {
             )
         }
         [pscustomobject]@{
+            Group = 'Startup'; Title = 'Apps that start with Windows'
+            Lines = @(
+                'These apps open by themselves when you sign in, and many keep running in the background. Switch off the ones you would rather open yourself; nothing is uninstalled.'
+                'This lists apps set up for your account. Apps set up for everyone on the PC are in Task Manager > Startup apps.'
+                if (-not @(Get-StartupTweaks).Count) { 'No apps start with Windows for your account right now.' }
+            )
+        }
+        [pscustomobject]@{
             Group = 'Gaming'; Title = 'Also worth checking'
             Lines = @(
                 'Update your graphics driver from NVIDIA, AMD or Intel.'
@@ -2312,11 +2373,14 @@ function Invoke-Apply {
     }
 }
 
+# Asks yes or no. Its own function so the window test can answer for you.
+function Confirm-Glow([string]$Text, [string]$Title) {
+    ([Windows.MessageBox]::Show($Text, $Title, 'YesNo', 'Question')) -eq 'Yes'
+}
+
 function Invoke-Undo {
-    $answer = [Windows.MessageBox]::Show(
-        'Put every setting Glow changed back the way it was before you first used Glow, and turn off the dark mode schedule?',
-        'Undo all', 'YesNo', 'Question')
-    if ($answer -ne 'Yes') { return }
+    $ok = Confirm-Glow 'Put every setting Glow changed back the way it was before you first used Glow, and turn off the dark mode schedule?' 'Undo all'
+    if (-not $ok) { return }
     $script:Window.Cursor = 'Wait'
     try {
         $errors = @()
@@ -2350,7 +2414,9 @@ function Invoke-SaveSetup {
     $dlg.FileName = 'My Glow setup.glow.json'
     if (-not $dlg.ShowDialog($script:Window)) { return }
     $switches = [ordered]@{}
-    foreach ($r in $script:Rows) { $switches[$r.Tweak.Id] = [bool]$r.Switch.IsChecked }
+    foreach ($r in $script:Rows) {
+        if ($r.Tweak.Group -ne 'Startup') { $switches[$r.Tweak.Id] = [bool]$r.Switch.IsChecked }
+    }
     try {
         $accent = if ($script:AccentPending) { $script:AccentPending } else { $script:AccentCurrent }
         Export-GlowProfile -Path $dlg.FileName -Switches $switches -Accent $accent
@@ -2402,6 +2468,12 @@ function Enable-DarkTitleBar($Window) {
 }
 
 function Show-GlowWindow {
+    Initialize-GlowWindow
+    [void]$script:Window.ShowDialog()
+}
+
+# Builds the window and fills it in, without showing it.
+function Initialize-GlowWindow {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 
     $script:Window = [Windows.Markup.XamlReader]::Parse((Get-WindowXaml))
@@ -2442,6 +2514,8 @@ function Show-GlowWindow {
     $firstGaming = (Get-Tweaks | Where-Object Group -eq 'Gaming' | Select-Object -First 1).Id
     $script:InfoCards = @()
     $script:ExtraCards = @()
+    $script:FirstStartupCard = $null
+    Reset-StartupApps
     foreach ($t in Get-Tweaks) {
         if ($t.Id -eq $firstGaming) {
             $checkup = New-CheckupCard -Window $script:Window
@@ -2450,7 +2524,7 @@ function Show-GlowWindow {
             $session = New-SessionCard -Window $script:Window
             [void]$list.Children.Add($session)
             Add-ExtraCard $session 'Gaming' 'Game session max fps start stop gaming shortcut'
-            foreach ($info in Get-InfoCards) {
+            foreach ($info in Get-InfoCards | Where-Object Group -eq 'Gaming') {
                 $card = New-InfoCard -Title $info.Title -Lines $info.Lines
                 $card.Tag = $info
                 [void]$list.Children.Add($card)
@@ -2464,10 +2538,19 @@ function Show-GlowWindow {
         $row.Switch.Add_Unchecked({ Update-Buttons })
         [void]$list.Children.Add($row.Card)
         $script:Rows += $row
+        if ($t.Group -eq 'Startup' -and -not $script:FirstStartupCard) { $script:FirstStartupCard = $row.Card }
         if ($t.Id -eq $lastEffects) {
             [void]$list.Children.Add($script:AccentCard)
             [void]$list.Children.Add($script:ScheduleCard)
         }
+    }
+
+    foreach ($info in Get-InfoCards | Where-Object Group -eq 'Startup') {
+        $card = New-InfoCard -Title $info.Title -Lines $info.Lines
+        $card.Tag = $info
+        if ($script:FirstStartupCard) { $list.Children.Insert($list.Children.IndexOf($script:FirstStartupCard), $card) }
+        else { [void]$list.Children.Add($card) }
+        $script:InfoCards += $card
     }
 
     $history = New-HistoryCard
@@ -2488,6 +2571,7 @@ function Show-GlowWindow {
     $script:Window.FindName('NavEffects').Add_Checked({ Show-Group 'Effects' })
     $script:Window.FindName('NavDeclutter').Add_Checked({ Show-Group 'Declutter' })
     $script:Window.FindName('NavGaming').Add_Checked({ Show-Group 'Gaming' })
+    $script:Window.FindName('NavStartup').Add_Checked({ Show-Group 'Startup' })
     $script:Window.FindName('NavHistory').Add_Checked({ Show-Group 'History' })
     $script:ApplyButton.Add_Click({ Invoke-Apply })
     $script:UndoButton.Add_Click({ Invoke-Undo })
@@ -2514,7 +2598,6 @@ function Show-GlowWindow {
     Update-Rows
     Show-Group 'Looks'
     Set-Status ''
-    [void]$script:Window.ShowDialog()
 }
 
 # ---------------------------------------------------------------------------

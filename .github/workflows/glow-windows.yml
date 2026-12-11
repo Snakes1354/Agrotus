@@ -1,0 +1,35 @@
+name: Glow on Windows
+
+on:
+  push:
+    paths:
+      - 'glow/**'
+      - '.github/workflows/glow-windows.yml'
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tests on Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion
+          & .\glow\tests\Glow.Tests.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Build the real window and take screenshots
+        if: always()
+        shell: cmd
+        run: powershell -NoProfile -STA -ExecutionPolicy Bypass -File glow\tests\Window.Smoke.ps1 -OutDir "%RUNNER_TEMP%\glow-screenshots"
+
+      - name: Save screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: glow-screenshots
+          path: ${{ runner.temp }}/glow-screenshots
+          if-no-files-found: warn

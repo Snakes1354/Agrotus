@@ -1,0 +1,190 @@
+# Builds Glow's real window on Windows, clicks through it, and saves a
+# picture of each tab. Changes nothing on the PC: the registry, the taskbar,
+# the power plan and Task Scheduler are all swapped for stand-ins.
+#
+#   powershell -NoProfile -STA -File glow\tests\Window.Smoke.ps1 [-OutDir folder]
+
+param([string]$OutDir = (Join-Path $PSScriptRoot 'screenshots'))
+
+$ErrorActionPreference = 'Stop'
+$script:Problems = 0
+function Note([string]$Text) { Write-Host "::notice::$Text" }
+function Problem([string]$Text) { $script:Problems++; Write-Host "::error::$Text" }
+
+if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+    Problem 'Run this with -STA: WPF windows need it.'
+    exit 1
+}
+
+. (Join-Path $PSScriptRoot '..\Glow.ps1') -NoGui
+$script:DataDir = Join-Path ([IO.Path]::GetTempPath()) ('glow-smoke-' + [guid]::NewGuid())
+
+# --- Stand-ins -------------------------------------------------------------------
+$script:FakeReg = @{}
+function Get-RegValue {
+    param([string]$Path, [string]$Name)
+    $k = "$Path|$Name"
+    if ($script:FakeReg.ContainsKey($k)) {
+        $v = $script:FakeReg[$k]
+        return [pscustomobject]@{ Exists = $true; Value = $v.Value; Kind = $v.Kind }
+    }
+    [pscustomobject]@{ Exists = $false; Value = $null; Kind = $null }
+}
+function Set-RegValue {
+    param([string]$Path, [string]$Name, $Value, [string]$Type = 'DWord')
+    $script:FakeReg["$Path|$Name"] = @{ Value = $Value; Kind = $Type }
+}
+function Remove-RegValue {
+    param([string]$Path, [string]$Name, [string]$CleanupKey)
+    if ($CleanupKey) {
+        foreach ($k in @($script:FakeReg.Keys)) { if ($k.StartsWith($CleanupKey)) { $script:FakeReg.Remove($k) } }
+        return
+    }
+    $script:FakeReg.Remove("$Path|$Name")
+}
+function Get-RegValueNames {
+    param([string]$Path)
+    foreach ($k in @($script:FakeReg.Keys)) {
+        $i = $k.LastIndexOf('|')
+        if ($k.Substring(0, $i) -eq $Path) { $k.Substring($i + 1) }
+    }
+}
+$script:Restarts = 0
+function Restart-Explorer { $script:Restarts++ }
+function Send-ColorChange { }
+function Register-GlowTask { param([string]$Dark, [string]$Light) }
+function Unregister-GlowTask { }
+$script:PowerScheme = '381b4222-f694-41f0-9685-ff5bb260df2e'
+function Get-ActivePowerScheme { $script:PowerScheme }
+function Set-ActivePowerScheme([string]$Guid) { $script:PowerScheme = $Guid }
+function New-GlowShortcut { param([string]$Name, [string]$Arguments, [string]$Description) }
+function Confirm-Glow([string]$Text, [string]$Title) { $true }
+
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+Set-RegValue $run 'Steam' '"C:\Program Files (x86)\Steam\steam.exe" -silent' 'String'
+Set-RegValue $run 'Discord' '"C:\Users\Me\AppData\Local\Discord\Update.exe" --processStart Discord.exe' 'String'
+
+# --- Helpers ---------------------------------------------------------------------
+function Wait-Ui {
+    $script:Window.Dispatcher.Invoke([action] { }, [Windows.Threading.DispatcherPriority]::Background)
+}
+
+function Save-Picture([string]$Name) {
+    Wait-Ui
+    $root = $script:Window.Content
+    $w = [int][Math]::Max(1, $root.ActualWidth)
+    $h = [int][Math]::Max(1, $root.ActualHeight)
+    $bmp = [Windows.Media.Imaging.RenderTargetBitmap]::new($w, $h, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
+    $bmp.Render($root)
+    $png = [Windows.Media.Imaging.PngBitmapEncoder]::new()
+    $png.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+    $file = Join-Path $OutDir "$Name.png"
+    $stream = [IO.File]::Create($file)
+    try { $png.Save($stream) } finally { $stream.Dispose() }
+    Note "Saved $Name.png ($w x $h)"
+}
+
+function Get-Status { [string]$script:StatusText.Text }
+
+function Step([string]$Name, [scriptblock]$Body) {
+    try { & $Body; Write-Host "  ok    $Name" }
+    catch { Problem "$Name failed: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)" }
+}
+
+# --- Run -------------------------------------------------------------------------
+New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+$timer = [Diagnostics.Stopwatch]::StartNew()
+
+Step 'build the window' {
+    Initialize-GlowWindow
+    Note ("Window built in {0:N0} ms with {1} options" -f $timer.ElapsedMilliseconds, @($script:Rows).Count)
+}
+if ($script:Problems) { exit 1 }
+
+Step 'show the window' {
+    $script:Window.ShowActivated = $false
+    $script:Window.WindowStartupLocation = 'Manual'
+    $script:Window.Left = 0
+    $script:Window.Top = 0
+    $script:Window.Show()
+    Wait-Ui
+}
+
+$tabs = [ordered]@{
+    Looks = 'NavLooks'; Taskbar = 'NavTaskbar'; Effects = 'NavEffects'; Declutter = 'NavDeclutter'
+    Gaming = 'NavGaming'; Startup = 'NavStartup'; History = 'NavHistory'
+}
+$i = 0
+foreach ($tab in $tabs.Keys) {
+    $i++
+    Step "open the $tab tab" {
+        $script:Window.FindName($tabs[$tab]).IsChecked = $true
+        Wait-Ui
+        if ($script:CurrentGroup -ne $tab) { throw "the $tab tab didn't open (showing $script:CurrentGroup)" }
+        Save-Picture ('{0}-{1}' -f $i, $tab.ToLower())
+    }
+}
+
+Step 'every startup app has a switch' {
+    $apps = @($script:Rows | Where-Object { $_.Tweak.Group -eq 'Startup' })
+    if ($apps.Count -ne 2) { throw "expected 2 startup rows, got $($apps.Count)" }
+}
+
+Step 'pick each look' {
+    foreach ($look in Get-Looks) {
+        Use-Look $look
+        Wait-Ui
+        if ((Get-Status) -notlike "*$($look.Name)*") { throw "status after $($look.Name): $(Get-Status)" }
+    }
+    Save-Picture '8-look-picked'
+    Invoke-Recommended
+    Wait-Ui
+}
+
+Step 'search' {
+    $script:SearchBox.Text = 'dark'
+    Wait-Ui
+    $shown = @($script:Rows | Where-Object { $_.Card.Visibility -eq 'Visible' }).Count
+    if ($shown -lt 1) { throw 'searching for "dark" showed nothing' }
+    Save-Picture '9-search'
+    $script:SearchBox.Text = 'zzzz no such thing'
+    Wait-Ui
+    if ($script:NoResults.Visibility -ne 'Visible') { throw 'no "nothing matches" message' }
+    $script:SearchBox.Text = ''
+}
+
+Step 'apply' {
+    $steam = $script:Rows | Where-Object { $_.Tweak.Id -eq 'startup:Steam' }
+    $steam.Switch.IsChecked = $false
+    Wait-Ui
+    if ((Get-PendingCount) -lt 1) { throw 'nothing is waiting to be applied' }
+    Invoke-Apply
+    Wait-Ui
+    if ((Get-Status) -notlike 'Done!*') { throw "status after Apply: $(Get-Status)" }
+    if ((Get-PendingCount) -ne 0) { throw "$(Get-PendingCount) changes still waiting after Apply" }
+    if (Get-TweakState (Get-Tweak 'startup:Steam')) { throw 'Steam should no longer start with Windows' }
+    Note "Apply: $(Get-Status) (taskbar restarts: $script:Restarts)"
+    $script:Window.FindName('NavHistory').IsChecked = $true
+    Save-Picture '10-history-after-apply'
+}
+
+Step 'undo all' {
+    Invoke-Undo
+    Wait-Ui
+    if ((Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run' 'Steam').Exists) {
+        throw 'Undo all should remove what Glow added'
+    }
+}
+
+Step 'run the FPS check-up on this machine' {
+    $found = @(Get-CheckupFindings (Get-CheckupFacts) (Get-Date))
+    if (-not $found) { throw 'no findings at all' }
+    Note ('Check-up: ' + (($found | ForEach-Object { "[$($_.Level)] $($_.Text)" }) -join ' | '))
+}
+
+Step 'close the window' { $script:Window.Close() }
+
+Remove-Item -LiteralPath $script:DataDir -Recurse -Force -ErrorAction SilentlyContinue
+Write-Host ''
+if ($script:Problems) { Write-Host "$script:Problems problems" -ForegroundColor Red; exit 1 }
+Write-Host ("Window smoke test passed in {0:N1} s" -f $timer.Elapsed.TotalSeconds) -ForegroundColor Green

@@ -81,6 +81,12 @@ It also shows how to make **Wallpaper Engine pause while you play**, which usual
 
 None of the gaming options change any looks, and none of them restart the taskbar.
 
+**Startup**
+
+The Startup tab lists the apps that open by themselves when you sign in to your account (Steam, Discord, Spotify and the like). Switch one off and it stops opening by itself; it isn't uninstalled, and you can still open it whenever you like. This is the same switch as Task Manager's Startup apps page, so the two always agree. Apps set up for everyone on the PC only show in Task Manager. Fewer apps running in the background helps games too, so the FPS check-up tells you when six or more start with Windows.
+
+Setup files, looks and **Recommended** never touch your startup apps: they differ from PC to PC.
+
 Options marked *(11)* are greyed out on Windows 10.
 
 ### What to expect from the gaming options
@@ -124,7 +130,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Recommended` and `-Load` switch options on (and `-Load` switches them off too, to match the file).
 - `-Checkup` runs the FPS check-up and prints what it finds.
 - `-GameSession start` / `-GameSession stop` start and end a game session.
-- `-On` and `-Off` switch single options by the ids `-List` shows.
+- `-On` and `-Off` switch single options by the ids `-List` shows. Startup apps have ids like `startup:Steam`.
 - `-Schedule 19:00-07:00` turns on the dark mode schedule (dark from, light from); `-Schedule off` turns it off.
 - `-Look` applies a look: `clean`, `midnight`, `wallpaper` or `classic`.
 - `-Accent` sets the accent color. It can be combined with `-Recommended` or `-Load`, and wins over the color in a setup file or look.
@@ -154,3 +160,5 @@ The tests run Glow's logic against a fake registry and stand-in window controls,
 ```bash
 pwsh -NoProfile -File glow/tests/Glow.Tests.ps1
 ```
+
+Every push that changes Glow also runs on a real Windows machine on GitHub (**Actions > Glow on Windows**): the same tests on Windows PowerShell 5.1, then `tests/Window.Smoke.ps1`, which builds the actual window, clicks through every tab, picks each look, searches, applies and undoes, all with a stand-in registry so nothing on that machine changes. Pictures of each tab are saved with the run as **glow-screenshots**.

@@ -6,15 +6,17 @@ $ErrorActionPreference = 'Stop'
 
 # Windows PowerShell 5.1 (what Glow runs on) hands back a JSON array as one
 # object instead of its items; PowerShell 7 can do the same with
-# -NoEnumerate. Run every test that way.
-function ConvertFrom-Json {
-    param([Parameter(ValueFromPipeline = $true)][string]$InputObject)
-    begin { $text = @() }
-    process { $text += $InputObject }
-    end { Microsoft.PowerShell.Utility\ConvertFrom-Json -InputObject ($text -join "`n") -NoEnumerate }
+# -NoEnumerate. Run every test that way. (On 5.1 itself, nothing to do.)
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    function script:ConvertFrom-Json {
+        param([Parameter(ValueFromPipeline = $true)][string]$InputObject)
+        begin { $text = @() }
+        process { $text += $InputObject }
+        end { Microsoft.PowerShell.Utility\ConvertFrom-Json -InputObject ($text -join "`n") -NoEnumerate }
+    }
 }
 
-# --- Fake registry: replaces Glow's three registry functions -----------------
+# --- Fake registry: replaces Glow's four registry functions ------------------
 $script:FakeReg = @{}
 $script:FailPath = $null
 
@@ -22,6 +24,15 @@ function Reset-Fake {
     $script:FakeReg = @{}
     $script:FailPath = $null
     $script:DataDir = Join-Path ([IO.Path]::GetTempPath()) ("glow-test-" + [guid]::NewGuid())
+    Reset-StartupApps
+}
+
+function Get-RegValueNames {
+    param([string]$Path)
+    foreach ($k in @($script:FakeReg.Keys)) {
+        $i = $k.LastIndexOf('|')
+        if ($k.Substring(0, $i) -eq $Path) { $k.Substring($i + 1) }
+    }
 }
 
 function Get-RegValue {
@@ -634,10 +645,11 @@ Test 'native code compiles once, then loads from the saved copy' {
     $glow = Join-Path $PSScriptRoot '..\Glow.ps1'
     New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
     $probe = ". '$glow' -NoGui; `$script:DataDir = '$($script:DataDir)'; `$ok = Initialize-Native; `$t = [bool]('GlowNative.Win32' -as [type]); `"`$ok `$t`""
-    $first = Measure-Command { $out1 = pwsh -NoProfile -Command $probe }
+    $shell = (Get-Process -Id $PID).Path
+    $first = Measure-Command { $out1 = & $shell -NoProfile -Command $probe }
     $dll = @(Get-ChildItem -LiteralPath $script:DataDir -Filter 'GlowNative-*.dll')
     Assert ($dll.Count -eq 1) "expected one saved DLL, found $($dll.Count)"
-    $second = Measure-Command { $out2 = pwsh -NoProfile -Command $probe }
+    $second = Measure-Command { $out2 = & $shell -NoProfile -Command $probe }
     Assert ("$out1" -eq 'True True' -and "$out2" -eq 'True True') "native code not ready: '$out1' / '$out2'"
     Assert (@(Get-ChildItem -LiteralPath $script:DataDir -Filter 'GlowNative-*.dll').Count -eq 1) 'second run should reuse the DLL'
     Write-Host ("        first run {0:N0} ms, second run {1:N0} ms" -f $first.TotalMilliseconds, $second.TotalMilliseconds)
@@ -796,7 +808,7 @@ Test 'schedule and undo show up in history' {
 function Facts([hashtable]$Change) {
     $f = [ordered]@{
         OnBattery = $false; WallpaperEngine = $false; FreeMemoryGB = 8.0; TotalMemoryGB = 16.0
-        GameMode = $true; Recording = $false; HighPerformance = $true
+        GameMode = $true; Recording = $false; HighPerformance = $true; StartupApps = 2
         Gpus = @([pscustomobject]@{ Name = 'NVIDIA GeForce RTX 4070'; DriverDate = (Get-Date '2026-11-20') })
     }
     foreach ($k in $Change.Keys) { $f[$k] = $Change[$k] }
@@ -881,6 +893,78 @@ Test 'Undo all also ends a game session' {
     Invoke-GlowCommand -Undo -NoRestart 6>$null | Out-Null
     Assert (-not (Test-GameSession)) 'session file should be gone'
     Assert ($script:PowerScheme -eq $script:Balanced) 'power plan should be restored'
+}
+
+# --- Startup apps -------------------------------------------------------------------
+$script:RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$script:ApprovedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+function Add-StartupApp([string]$Name, [string]$Command) {
+    Set-RegValue $script:RunKey $Name $Command 'String'
+    Reset-StartupApps
+}
+
+Test 'startup: each app that starts with Windows gets a switch' {
+    Add-StartupApp 'Discord' '"C:\Discord\Update.exe" --processStart Discord.exe'
+    Add-StartupApp 'Steam' '"C:\Steam\steam.exe" -silent'
+    $apps = @(Get-Tweaks | Where-Object Group -eq 'Startup')
+    Assert ($apps.Count -eq 2) "expected 2 startup apps, got $($apps.Count)"
+    Assert ($apps[0].Id -eq 'startup:Discord' -and $apps[1].Title -eq 'Steam') 'apps should be sorted by name'
+    Assert ($apps[1].Description -like '*steam.exe*') 'description should show the command'
+    Assert (-not $apps[0].NeedsRestart) 'startup apps need no taskbar restart'
+    Assert (Get-TweakState $apps[0]) 'an app with no Startup approved entry starts with Windows'
+}
+
+Test 'startup: turning an app off and back on' {
+    Add-StartupApp 'Steam' 'steam.exe -silent'
+    $r = Invoke-Changes -Desired @{ 'startup:Steam' = $false } -IsWin11 $true -IsAdmin $false
+    Assert (@($r.Changed).Count -eq 1 -and -not $r.NeedsRestart) 'should change one thing, no restart'
+    $bytes = [byte[]](Get-RegValue $script:ApprovedKey 'Steam').Value
+    Assert ($bytes.Count -eq 12 -and $bytes[0] -eq 3) "off should be 03 00..., got $($bytes -join ',')"
+    Assert (-not (Get-TweakState (Tweak 'startup:Steam'))) 'should read as off'
+    Invoke-Changes -Desired @{ 'startup:Steam' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    Assert ((Get-RegValue $script:ApprovedKey 'Steam').Value[0] -eq 2) 'on should be 02 00...'
+    Assert (Get-TweakState (Tweak 'startup:Steam')) 'should read as on'
+}
+
+Test 'startup: an app Task Manager turned off shows as off and keeps its other bytes' {
+    Add-StartupApp 'Spotify' 'Spotify.exe /minimized'
+    Set-RegValue $script:ApprovedKey 'Spotify' ([byte[]](3, 0, 0, 0, 9, 8, 7, 6, 5, 4, 3, 2)) 'Binary'
+    Assert (-not (Get-TweakState (Tweak 'startup:Spotify'))) 'should read as off'
+    Invoke-Changes -Desired @{ 'startup:Spotify' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    $bytes = [byte[]](Get-RegValue $script:ApprovedKey 'Spotify').Value
+    Assert ("$bytes" -eq '2 0 0 0 9 8 7 6 5 4 3 2') "only the on/off bit should change, got $bytes"
+}
+
+Test 'startup: Undo all puts the app back the way it was' {
+    Add-StartupApp 'Steam' 'steam.exe -silent'
+    Invoke-Changes -Desired @{ 'startup:Steam' = $false } -IsWin11 $true -IsAdmin $false | Out-Null
+    Invoke-GlowCommand -Undo -NoRestart 6>$null | Out-Null
+    Assert (-not (Get-RegValue $script:ApprovedKey 'Steam').Exists) 'the entry Glow made should be gone'
+    Assert ((Get-RegValue $script:RunKey 'Steam').Exists) 'the app itself must never be removed'
+    Assert (Get-TweakState (Tweak 'startup:Steam')) 'should start with Windows again'
+}
+
+Test 'startup: setup files and looks leave startup apps alone' {
+    Add-StartupApp 'Steam' 'steam.exe -silent'
+    Assert (-not (Get-CurrentSwitches).Contains('startup:Steam')) 'setup files should not list startup apps'
+    foreach ($l in Get-Looks) {
+        Assert (-not ($l.Switches.Keys | Where-Object { $_ -like 'startup:*' })) "$($l.Name) look touches startup apps"
+    }
+    Assert (-not (Get-RecommendedSwitches).ContainsKey('startup:Steam')) 'Recommended should not touch startup apps'
+}
+
+Test 'startup: command line can switch an app off' {
+    Add-StartupApp 'Steam' 'steam.exe -silent'
+    Assert ((Invoke-GlowCommand -Off 'startup:Steam' 6>$null) -eq 0) 'command failed'
+    Assert (-not (Get-TweakState (Tweak 'startup:Steam'))) 'should be off'
+    Assert ($script:Restarts -eq 0) 'no taskbar restart for startup apps'
+}
+
+Test 'check-up: many startup apps get a tip' {
+    $f = @(Get-CheckupFindings (Facts @{ StartupApps = 8 }) $script:Today)
+    Assert (@($f | Where-Object Text -like '8 apps start with Windows*').Count -eq 1) "no startup tip: $($f.Text -join ' | ')"
+    $f = @(Get-CheckupFindings (Facts @{ StartupApps = 3 }) $script:Today)
+    Assert (@($f | Where-Object Text -like '*start with Windows*').Count -eq 0) 'a few startup apps are fine'
 }
 
 Write-Host ""
