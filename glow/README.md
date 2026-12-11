@@ -49,6 +49,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Accent color on Start and taskbar (needs dark mode)
 - Snappier menus (after you sign out and back in)
 - Fewer animations: windows minimize and restore straight away (fully after you sign out and back in)
+- Always show scrollbars full size *(11)*
 - **Dark mode schedule:** dark mode from an evening time, light mode from a morning time, switched automatically. Windows Task Scheduler runs Glow at those times (and catches up if your PC was off), so keep the Glow folder where it is. A PowerShell window may flash for a moment when it switches.
 - **Accent color picker:** 12 preset colors, or type any hex code like `#7C6CF2`. Picking a color stops Windows choosing one from your wallpaper, and switches on "Accent color on title bars and borders" so you can see it.
 
@@ -62,6 +63,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Compact File Explorer, with tighter spacing *(11)*
 - Show hidden files, such as AppData where many games keep saves
 - No " - Shortcut" on the end of new shortcuts
+- No snap layouts pop-up on the maximize button (snapping still works) *(11)*
 - Open File Explorer to This PC
 - Show file extensions
 - No Sticky Keys pop-up when you press Shift five times (after you sign out and back in)
@@ -77,7 +79,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No mouse acceleration (steadier aim, not more FPS; after you sign out and back in)
 
 The Gaming tab also has:
-- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), and a nearly full Windows drive. Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
+- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), a nearly full Windows drive, and apps using a lot of the processor right now (it watches for a second, adding up apps like browsers that run as many processes). Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
 - **Game session:** switches on the Max FPS options while you play, then puts back exactly what was there before, power plan included. **Add Start menu shortcuts** adds "Glow - Start gaming" and "Glow - Stop gaming", so you can do it without opening Glow.
 
 It also shows how to make **Wallpaper Engine pause while you play**, which usually gives back more FPS than any Windows setting.
@@ -109,6 +111,8 @@ Windows settings can't add much speed to a game that's already limited by your g
 
 The **History** tab lists what Glow changed and when, newest first: from the window, the command line, the dark mode schedule or a game session. It keeps the last 200 entries.
 
+**Keep my settings** (also on the History tab): big Windows updates sometimes put settings back to Windows' own. Turn this on and Glow checks each time you sign in, about a minute after, and puts back anything that changed. It remembers changes you apply later, leaves dark mode alone while the dark mode schedule is on, and waits while a game session is running. It's a Task Scheduler task, "Glow keep my settings", in the Glow folder. Undo all turns it off.
+
 ## Save and load your setup
 
 Click **Save setup** to save your switches and accent color to a `.glow.json` file. Click **Load setup** to load one, on this PC or another, then click **Apply**. Options that don't exist on that PC (for example, Windows 11 options on Windows 10) are skipped, and Glow tells you which.
@@ -125,6 +129,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Look wallpaper
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -On dark-mode,clock-seconds -Off taskbar-left
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Schedule 19:00-07:00
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Checkup
+powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Keep on
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -GameSession start
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Save my-setup.glow.json
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Load my-setup.glow.json
@@ -135,6 +140,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Recommended` and `-Load` switch options on (and `-Load` switches them off too, to match the file).
 - `-Checkup` runs the FPS check-up and prints what it finds.
 - `-GameSession start` / `-GameSession stop` start and end a game session.
+- `-Keep on` / `-Keep off` turn Keep my settings on and off; `-Keep now` puts your setup back straight away.
 - `-On` and `-Off` switch single options by the ids `-List` shows. Startup apps have ids like `startup:Steam`.
 - `-Schedule 19:00-07:00` turns on the dark mode schedule (dark from, light from); `-Schedule off` turns it off.
 - `-Look` applies a look: `clean`, `midnight`, `wallpaper` or `classic`.
@@ -143,7 +149,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 
 ## Undo
 
-Before Glow changes a setting for the first time, it saves the original value to `%LOCALAPPDATA%\Glow\backup.json`. **Undo all** restores those originals, even if you've applied changes several times since, turns off the dark mode schedule and ends any game session.
+Before Glow changes a setting for the first time, it saves the original value to `%LOCALAPPDATA%\Glow\backup.json`. **Undo all** restores those originals, even if you've applied changes several times since, turns off the dark mode schedule and Keep my settings, and ends any game session.
 
 Glow changes settings for your own Windows account (the `HKEY_CURRENT_USER` part of the registry), with three exceptions:
 - "No web results" writes a per-user policy, which needs administrator rights.

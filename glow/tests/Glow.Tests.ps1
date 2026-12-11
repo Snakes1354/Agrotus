@@ -74,6 +74,8 @@ function Restart-Explorer { $script:Restarts++ }
 $script:Tasks = @()
 function Register-GlowTask { param([string]$Dark, [string]$Light) $script:Tasks += "register $Dark $Light" }
 function Unregister-GlowTask { $script:Tasks += 'unregister' }
+function Register-KeepTask { $script:Tasks += 'keep on' }
+function Unregister-KeepTask { $script:Tasks += 'keep off' }
 function Send-ColorChange { }
 
 # A stand-in for powercfg.
@@ -811,7 +813,7 @@ function Facts([hashtable]$Change) {
     $f = [ordered]@{
         OnBattery = $false; WallpaperEngine = $false; FreeMemoryGB = 8.0; TotalMemoryGB = 16.0
         GameMode = $true; Recording = $false; HighPerformance = $true; StartupApps = 2
-        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0
+        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0; BusyApps = @()
         Gpus = @([pscustomobject]@{ Name = 'NVIDIA GeForce RTX 4070'; DriverDate = (Get-Date '2026-11-20') })
     }
     foreach ($k in $Change.Keys) { $f[$k] = $Change[$k] }
@@ -1030,6 +1032,68 @@ Test 'new options switch on and off cleanly' {
 
 Test 'the startup delay option is kept in setup files' {
     Assert ((Get-CurrentSwitches).Contains('startup-no-delay')) 'it is the same on every PC, so setup files should carry it'
+}
+
+Test 'check-up: apps busy right now get a tip each' {
+    $busy = @([pscustomobject]@{ Name = 'Google Chrome'; Percent = 34 }, [pscustomobject]@{ Name = 'OneDrive'; Percent = 12 })
+    $f = @(Get-CheckupFindings (Facts @{ BusyApps = $busy }) $script:Today)
+    Assert (@($f | Where-Object Text -like 'Google Chrome is using 34%*').Count -eq 1) "no Chrome tip: $($f.Text -join ' | ')"
+    Assert (@($f | Where-Object Text -like 'OneDrive is using 12%*').Count -eq 1) 'no OneDrive tip'
+}
+
+Test 'keep my settings: turning on remembers the setup and adds the sign-in task' {
+    Invoke-Changes -Desired @{ 'taskbar-left' = $true; 'hide-widgets' = $true } -IsWin11 $true -IsAdmin $false -Accent '#7C6CF2' | Out-Null
+    Assert ((Invoke-GlowCommand -Keep on 6>$null) -eq 0) 'command failed'
+    Assert (Test-KeepSettings) 'keep file missing'
+    Assert ($script:Tasks -contains 'keep on') "tasks: $($script:Tasks -join ',')"
+    $file = Import-GlowProfile -Path (Get-KeepPath)
+    Assert ($file.Switches['taskbar-left'] -and $file.Switches['hide-widgets']) 'switches not remembered'
+    Assert ($file.Accent -eq '#7C6CF2') "accent: $($file.Accent)"
+}
+
+Test 'keep my settings: puts back what a Windows update reset, and only that' {
+    Invoke-Changes -Desired @{ 'taskbar-left' = $true; 'hide-widgets' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    Set-KeepSettings $true
+    $script:Restarts = 0
+    # Windows puts the taskbar back in the middle.
+    Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarAl' 1
+    $r = Invoke-KeepSettings
+    Assert ($r.Changed -eq 1) "changed $($r.Changed)"
+    Assert (Get-TweakState (Tweak 'taskbar-left')) 'taskbar should be on the left again'
+    Assert ($script:Restarts -eq 1) 'taskbar should restart once'
+    $r = Invoke-KeepSettings
+    Assert ($r.Changed -eq 0 -and $script:Restarts -eq 1) 'nothing to do the second time'
+    Assert ((Read-History)[1].source -eq 'Keep my settings') 'should be in the history'
+}
+
+Test 'keep my settings: changes you make later are remembered' {
+    Set-KeepSettings $true
+    Invoke-GlowCommand -On 'clock-seconds' -NoRestart 6>$null | Out-Null
+    Assert ((Import-GlowProfile -Path (Get-KeepPath)).Switches['clock-seconds']) 'new change not remembered'
+    Invoke-GlowCommand -Off 'clock-seconds' -NoRestart 6>$null | Out-Null
+    Assert (-not (Import-GlowProfile -Path (Get-KeepPath)).Switches['clock-seconds']) 'switching off not remembered'
+}
+
+Test 'keep my settings: waits during a game session and leaves dark mode to the schedule' {
+    Set-KeepSettings $true
+    Invoke-GlowCommand -GameSession start 6>$null 3>$null | Out-Null
+    Assert ($null -eq (Invoke-KeepSettings)) 'should not run during a game session'
+    Invoke-GlowCommand -GameSession stop 6>$null 3>$null | Out-Null
+    Set-DarkSchedule -Dark '00:00' -Light '00:01'
+    Save-KeepFile
+    Assert (-not (Import-GlowProfile -Path (Get-KeepPath)).Switches.ContainsKey('dark-mode')) 'dark mode belongs to the schedule'
+}
+
+Test 'keep my settings: Undo all and -Keep off turn it off' {
+    Set-KeepSettings $true
+    Invoke-Changes -Desired @{ 'taskbar-left' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    Invoke-GlowCommand -Undo -NoRestart 6>$null | Out-Null
+    Assert (-not (Test-KeepSettings)) 'Undo all should turn it off'
+    Assert ($script:Tasks -contains 'keep off') 'task should be removed'
+    Set-KeepSettings $true
+    Assert ((Invoke-GlowCommand -Keep off 6>$null) -eq 0 -and -not (Test-KeepSettings)) '-Keep off failed'
+    Assert ((Invoke-GlowCommand -Keep sometimes 6>$null 3>$null) -eq 1) 'bad value should exit 1'
+    Assert ((Invoke-GlowCommand -Keep now 6>$null) -eq 0) '-Keep now with nothing kept is fine'
 }
 
 Write-Host ""

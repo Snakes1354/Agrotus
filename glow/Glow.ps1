@@ -47,6 +47,11 @@
 .PARAMETER Checkup
     Look for things that slow games down on this PC.
 
+.PARAMETER Keep
+    'on' re-applies your current setup each time you sign in, in case a
+    Windows update reset something; 'off' stops that; 'now' re-applies it
+    straight away (Windows runs this).
+
 .PARAMETER Undo
     Put every setting Glow changed back the way it was, and turn off the
     dark mode schedule.
@@ -74,6 +79,7 @@ param(
     [switch]$ApplySchedule,
     [string]$GameSession,
     [switch]$Checkup,
+    [string]$Keep,
     [switch]$Undo,
     [switch]$NoRestart,
     [switch]$NoGui
@@ -98,6 +104,8 @@ $script:ExtraCards = @()
 $script:HistoryPanel = $null
 $script:HistoryHeaderCount = 0
 $script:SessionButton = $null
+$script:KeepButton = $null
+$script:KeepText = $null
 $script:CheckupResults = $null
 $script:Batch = 0
 $script:ButtonUpdates = 0
@@ -366,6 +374,11 @@ function Get-StaticTweaks {
                 New-Setting 'HKCU:\Control Panel\Desktop\WindowMetrics' 'MinAnimate' '0' '1' -Type String
             )
 
+        New-Tweak -Id 'always-scrollbars' -NoRestart -Win11Only -Group Effects `
+            -Title 'Always show scrollbars' `
+            -Description "Scrollbars stay full size instead of shrinking to a thin line when you're not using them, so they're easier to see and grab. Takes effect in apps you open afterwards." `
+            -Settings @(New-Setting 'HKCU:\Control Panel\Accessibility' 'DynamicScrollbars' 0 1)
+
         New-Tweak -Id 'accent-taskbar' -Group Effects `
             -Title 'Accent color on Start and taskbar' `
             -Description 'Tints the taskbar and Start menu with your accent color. Needs dark mode.' `
@@ -425,6 +438,11 @@ function Get-StaticTweaks {
             -Title 'Show file extensions' `
             -Description 'See .jpg, .pdf or .exe at the end of file names, so you can tell files apart.' `
             -Settings @(New-Setting $adv 'HideFileExt' 0 1)
+
+        New-Tweak -Id 'no-snap-flyout' -Win11Only -Group Declutter `
+            -Title 'No snap layouts pop-up on the maximize button' `
+            -Description 'Hovering over a window''s maximize button no longer opens the layouts box. Snapping with the mouse or Windows+arrow keys still works, and Windows+Z still shows the layouts.' `
+            -Settings @(New-Setting $adv 'EnableSnapAssistFlyout' 0 1)
 
         New-Tweak -Id 'show-hidden-files' -Group Declutter `
             -Title 'Show hidden files' `
@@ -1069,12 +1087,45 @@ function Format-HistoryEntry($Entry) {
 
 # What Windows says about this PC. Each part is optional: a part Windows
 # won't answer is left out rather than failing the check-up.
+# Apps using a lot of processor right now, measured over a second and
+# added up per app (a browser runs as many processes): name and percent of
+# the whole processor, busiest first.
+function Get-BusyApps {
+    param([int]$Milliseconds = 1000)
+    $skip = @('Idle', 'System', 'Registry', 'Memory Compression', 'Secure System', 'dwm', 'csrss', 'audiodg', 'powershell', 'pwsh')
+    $before = @{}
+    foreach ($p in Get-Process) { if ($p.CPU) { $before[$p.Id] = $p.CPU } }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep -Milliseconds $Milliseconds
+    $seconds = $clock.Elapsed.TotalSeconds * [Environment]::ProcessorCount
+    $used = @{}
+    $sample = @{}
+    foreach ($p in Get-Process) {
+        if (-not $p.CPU -or -not $before.ContainsKey($p.Id) -or $p.Id -eq $PID -or $skip -contains $p.ProcessName) { continue }
+        $used[$p.ProcessName] = [double]$used[$p.ProcessName] + ($p.CPU - $before[$p.Id])
+        $sample[$p.ProcessName] = $p
+    }
+    foreach ($name in @($used.Keys | Sort-Object { $used[$_] } -Descending | Select-Object -First 3)) {
+        $percent = [int][math]::Round(100 * $used[$name] / $seconds)
+        if ($percent -lt 10) { continue }
+        # A friendlier name, such as 'Google Chrome' for chrome, where Windows lets us read it.
+        $label = $name
+        try {
+            $description = $sample[$name].MainModule.FileVersionInfo.FileDescription
+            if ($description) { $label = $description }
+        }
+        catch { }
+        [pscustomobject]@{ Name = $label; Percent = $percent }
+    }
+}
+
 function Get-CheckupFacts {
     $facts = [ordered]@{
         OnBattery = $false; WallpaperEngine = $false; Gpus = @()
         FreeMemoryGB = $null; TotalMemoryGB = $null
         GameMode = $true; Recording = $false; HighPerformance = $false; StartupApps = 0
         RefreshNow = 0; RefreshBest = 0; DiskFreeGB = $null; DiskSizeGB = $null
+        BusyApps = @()
     }
     try {
         $batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop)
@@ -1112,6 +1163,7 @@ function Get-CheckupFacts {
         }
     }
     catch { }
+    try { $facts.BusyApps = @(Get-BusyApps) } catch { }
     $facts.GameMode = Get-TweakState (Get-Tweak 'game-mode')
     $facts.Recording = -not (Get-TweakState (Get-Tweak 'no-game-recording'))
     $facts.HighPerformance = Get-TweakState (Get-Tweak 'power-plan')
@@ -1169,6 +1221,9 @@ function Get-CheckupFindings {
     if ($Facts.TotalMemoryGB -and $Facts.FreeMemoryGB -ne $null -and ($Facts.FreeMemoryGB / $Facts.TotalMemoryGB) -lt 0.15) {
         $found += New-Finding 'tip' "Only $($Facts.FreeMemoryGB) GB of $($Facts.TotalMemoryGB) GB memory is free. Close browsers and launchers you don't need before playing."
     }
+    foreach ($app in @($Facts.BusyApps)) {
+        $found += New-Finding 'tip' "$($app.Name) is using $($app.Percent)% of your processor right now. If you don't need it while you play, close it first."
+    }
     if ($Facts.StartupApps -ge 6) {
         $found += New-Finding 'tip' "$($Facts.StartupApps) apps start with Windows and keep running in the background. Turn off the ones you don't need on the Startup tab."
     }
@@ -1221,6 +1276,70 @@ function Stop-GameSession {
     [pscustomobject]@{ Changed = $changed.Count; NeedsRestart = $false; Errors = $errors; Skipped = @() }
 }
 
+# ---------------------------------------------------------------------------
+# Keep my settings: big Windows updates sometimes put settings back to
+# Windows' own. With this on, Glow re-applies your setup when you sign in.
+# ---------------------------------------------------------------------------
+
+$script:KeepTaskName = 'Glow keep my settings'
+function Get-KeepPath { Join-Path $script:DataDir 'keep.glow.json' }
+function Test-KeepSettings { Test-Path -LiteralPath (Get-KeepPath) }
+
+function Register-KeepTask {
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" -Keep now"
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+    $trigger.Delay = 'PT1M'
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    Register-ScheduledTask -TaskName $script:KeepTaskName -TaskPath $script:TaskPath -Action $action `
+        -Trigger $trigger -Settings $settings -Description 'Puts back your Glow setup if Windows reset it. Made by Glow.' -Force | Out-Null
+}
+function Unregister-KeepTask {
+    Unregister-ScheduledTask -TaskName $script:KeepTaskName -TaskPath $script:TaskPath -Confirm:$false -ErrorAction SilentlyContinue
+}
+
+# Remembers the setup as it is now. The dark mode schedule owns dark mode,
+# so it is left out while a schedule is on.
+function Save-KeepFile {
+    if (-not (Test-Path -LiteralPath $script:DataDir)) {
+        New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    }
+    $switches = Get-CurrentSwitches
+    if (Get-Schedule) { $switches.Remove('dark-mode') }
+    Export-GlowProfile -Path (Get-KeepPath) -Switches $switches -Accent (Get-CurrentAccent)
+}
+
+# After you change something on purpose, remember the new setup.
+function Update-KeepFile { if (Test-KeepSettings) { Save-KeepFile } }
+
+function Set-KeepSettings([bool]$On) {
+    if ($On) {
+        Register-KeepTask
+        Save-KeepFile
+        Add-HistoryEntry -Source 'Keep my settings' -Items @('Turned on: your setup is put back each time you sign in')
+        return
+    }
+    $had = Test-KeepSettings
+    Unregister-KeepTask
+    Remove-Item -LiteralPath (Get-KeepPath) -Force -ErrorAction SilentlyContinue
+    if ($had) { Add-HistoryEntry -Source 'Keep my settings' -Items @('Turned off') }
+}
+
+# Puts back anything that no longer matches. Skipped during a game session,
+# which has its own way back.
+function Invoke-KeepSettings {
+    if (-not (Test-KeepSettings) -or (Test-GameSession)) { return $null }
+    $file = Import-GlowProfile -Path (Get-KeepPath)
+    $switches = $file.Switches
+    if (Get-Schedule) { $switches.Remove('dark-mode') }
+    $isWin11 = (Get-WindowsBuild) -ge 22000
+    $result = Invoke-Changes -Desired $switches -IsWin11 $isWin11 -IsAdmin (Test-IsAdmin) -Accent $file.Accent -Source 'Keep my settings'
+    if ($result.NeedsRestart) { Restart-Explorer }
+    elseif ($result.Changed) { Send-ColorChange }
+    $result
+}
+
 function Export-GlowProfile {
     param([string]$Path, [System.Collections.IDictionary]$Switches, [string]$Accent)
     $data = [ordered]@{ app = 'Glow'; version = 1; switches = $Switches }
@@ -1260,7 +1379,7 @@ function Invoke-GlowCommand {
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
         [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
-        [switch]$Undo, [switch]$NoRestart
+        [string]$Keep, [switch]$Undo, [switch]$NoRestart
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -1293,7 +1412,8 @@ function Invoke-GlowCommand {
         foreach ($f in Get-CheckupFindings (Get-CheckupFacts)) {
             $mark = @{ warn = '[!]'; tip = '[i]'; good = '[ok]' }[$f.Level]
             $line = "$mark $($f.Text)"
-            if ($f.Fix) { $line += "  (fix: -On $($f.Fix))" }
+            if ($f.Fix -like 'ms-settings:*') { $line += "  (open: $($f.Fix))" }
+            elseif ($f.Fix) { $line += "  (fix: -On $($f.Fix))" }
             Write-Host $line
         }
         return 0
@@ -1312,6 +1432,21 @@ function Invoke-GlowCommand {
         Write-Host $(if ($GameSession -eq 'start') { "Game session started: $($result.Changed) changes. Run -GameSession stop when you're done." } else { "Game session ended: $($result.Changed) changes put back." })
         if ($result.Errors) { return 1 }
         return 0
+    }
+
+    if ($Keep) {
+        if ($Keep -notin 'on', 'off', 'now') { Write-Warning 'Use -Keep on, -Keep off or -Keep now.'; return 1 }
+        try {
+            if ($Keep -eq 'on') { Set-KeepSettings $true; Write-Host 'Glow will put your setup back each time you sign in.'; return 0 }
+            if ($Keep -eq 'off') { Set-KeepSettings $false; Write-Host 'Keep my settings is off.'; return 0 }
+            $result = Invoke-KeepSettings
+            if ($null -eq $result) { Write-Host 'Nothing to keep (it is off, or a game session is running).'; return 0 }
+            foreach ($e in $result.Errors) { Write-Warning $e }
+            Write-Host "Put back $($result.Changed) setting$(if ($result.Changed -ne 1) { 's' })."
+            if ($result.Errors) { return 1 }
+            return 0
+        }
+        catch { Write-Warning $_.Exception.Message; return 1 }
     }
 
     if ($ApplySchedule) {
@@ -1341,6 +1476,7 @@ function Invoke-GlowCommand {
 
     if ($Undo) {
         if (Get-Schedule) { Set-DarkSchedule; Write-Host 'Turned off the dark mode schedule.' }
+        if (Test-KeepSettings) { Set-KeepSettings $false; Write-Host 'Turned off Keep my settings.' }
         Remove-Item -LiteralPath (Get-SessionPath) -Force -ErrorAction SilentlyContinue
         if (-not (Test-Backup)) { Write-Host 'Nothing to undo.'; return 0 }
         $errors = @(Restore-Backup)
@@ -1383,6 +1519,7 @@ function Invoke-GlowCommand {
     }
     if (-not $Accent -and $lookAccent) { $Accent = $lookAccent }
     $result = Invoke-Changes -Desired $desired -IsWin11 $isWin11 -IsAdmin $isAdmin -Accent $Accent -Source 'Command line'
+    if ($result.Changed) { Update-KeepFile }
     foreach ($s in $result.Skipped) { Write-Warning "Skipped $s" }
     foreach ($e in $result.Errors) { Write-Warning $e }
     if ($result.NeedsRestart -and -not $NoRestart) { Restart-Explorer }
@@ -1980,6 +2117,7 @@ function Update-Rows {
         Update-ScheduleCard
         Update-LookCounts
         Update-SessionCard
+        Update-KeepCard
         if ($script:CurrentGroup -eq 'History') { Update-HistoryCard }
     }
     finally { $script:Batch-- }
@@ -2280,6 +2418,37 @@ function New-SessionCard {
     $shell.Card
 }
 
+function New-KeepCard {
+    param($Window)
+    $shell = New-CardShell 'Keep my settings' "Big Windows updates sometimes put settings back to Windows' own. With this on, Glow checks each time you sign in and quietly puts back anything that changed."
+    $script:KeepText = [Windows.Controls.TextBlock]::new()
+    $script:KeepText.FontSize = 12
+    $script:KeepText.TextWrapping = 'Wrap'
+    $script:KeepText.Margin = '0,0,0,8'
+    [void]$shell.Panel.Children.Add($script:KeepText)
+    $script:KeepButton = New-SmallButton $Window 'Turn on'
+    $script:KeepButton.HorizontalAlignment = 'Left'
+    $script:KeepButton.Add_Click({ Invoke-KeepToggle })
+    [void]$shell.Panel.Children.Add($script:KeepButton)
+    $shell.Card
+}
+function Update-KeepCard {
+    if (-not $script:KeepButton) { return }
+    $on = Test-KeepSettings
+    $script:KeepButton.Content = if ($on) { 'Turn off' } else { 'Turn on' }
+    $script:KeepText.Text = if ($on) { 'On. Changes you apply in Glow are remembered too.' } else { 'Off.' }
+    $script:KeepText.Foreground = ConvertTo-Brush $(if ($on) { '#5AC98A' } else { '#9A9AB0' })
+}
+function Invoke-KeepToggle {
+    try {
+        $on = -not (Test-KeepSettings)
+        Set-KeepSettings $on
+        Update-KeepCard
+        Update-HistoryCard
+        Set-Status $(if ($on) { 'Keep my settings is on. Glow will put your setup back each time you sign in.' } else { 'Keep my settings is off.' })
+    }
+    catch { Set-Status "Keep my settings: $($_.Exception.Message)" }
+}
 function Update-SessionCard {
     if (-not $script:SessionButton) { return }
     $script:SessionButton.Content = if (Test-GameSession) { 'End game session' } else { 'Start game session' }
@@ -2459,6 +2628,7 @@ function Invoke-Apply {
     $script:Window.Cursor = 'Wait'
     try {
         $result = Invoke-Changes -Desired $desired -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin -Accent $script:AccentPending -Source 'Glow window'
+        if ($result.Changed) { Update-KeepFile }
         $errors = @($result.Errors)
         $n = $result.Changed
         if ($result.NeedsRestart) { Restart-Explorer }
@@ -2493,13 +2663,16 @@ function Confirm-Glow([string]$Text, [string]$Title) {
 }
 
 function Invoke-Undo {
-    $ok = Confirm-Glow 'Put every setting Glow changed back the way it was before you first used Glow, and turn off the dark mode schedule?' 'Undo all'
+    $ok = Confirm-Glow 'Put every setting Glow changed back the way it was before you first used Glow, and turn off the dark mode schedule and Keep my settings?' 'Undo all'
     if (-not $ok) { return }
     $script:Window.Cursor = 'Wait'
     try {
         $errors = @()
         if (Get-Schedule) {
             try { Set-DarkSchedule } catch { $errors += "Dark mode schedule: $($_.Exception.Message)" }
+        }
+        if (Test-KeepSettings) {
+            try { Set-KeepSettings $false } catch { $errors += "Keep my settings: $($_.Exception.Message)" }
         }
         Remove-Item -LiteralPath (Get-SessionPath) -Force -ErrorAction SilentlyContinue
         $errors += @(Restore-Backup)
@@ -2667,6 +2840,9 @@ function Initialize-GlowWindow {
         $script:InfoCards += $card
     }
 
+    $keep = New-KeepCard -Window $script:Window
+    [void]$list.Children.Add($keep)
+    Add-ExtraCard $keep 'History' 'Keep my settings windows update reset sign in put back'
     $history = New-HistoryCard
     [void]$list.Children.Add($history)
     Add-ExtraCard $history 'History' 'History changes changed log undo'
@@ -2726,10 +2902,10 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Schedule -or $ApplySchedule -or
-    $GameSession -or $Checkup -or $Undo) {
+    $GameSession -or $Checkup -or $Keep -or $Undo) {
     exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
-            -Checkup:$Checkup -Undo:$Undo -NoRestart:$NoRestart)
+            -Checkup:$Checkup -Keep $Keep -Undo:$Undo -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.

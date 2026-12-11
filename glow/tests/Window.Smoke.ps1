@@ -54,6 +54,8 @@ function Restart-Explorer { $script:Restarts++ }
 function Send-ColorChange { }
 function Register-GlowTask { param([string]$Dark, [string]$Light) }
 function Unregister-GlowTask { }
+function Register-KeepTask { }
+function Unregister-KeepTask { }
 $script:PowerScheme = '381b4222-f694-41f0-9685-ff5bb260df2e'
 function Get-ActivePowerScheme { $script:PowerScheme }
 function Set-ActivePowerScheme([string]$Guid) { $script:PowerScheme = $Guid }
@@ -171,9 +173,18 @@ Step 'apply' {
     Save-Picture '10-history-after-apply'
 }
 
+Step 'keep my settings' {
+    Invoke-KeepToggle
+    Wait-Ui
+    if (-not (Test-KeepSettings)) { throw "didn't turn on: $(Get-Status)" }
+    if ([string]$script:KeepButton.Content -ne 'Turn off') { throw "button says $($script:KeepButton.Content)" }
+    Save-Picture '10b-keep-on'
+}
+
 Step 'undo all' {
     Invoke-Undo
     Wait-Ui
+    if (Test-KeepSettings) { throw 'Undo all should turn off Keep my settings' }
     if ((Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run' 'Steam').Exists) {
         throw 'Undo all should remove what Glow added'
     }
