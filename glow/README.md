@@ -45,6 +45,8 @@ A look only changes the options it's about and leaves the rest as they are.
 - Transparency effects
 - Accent color on title bars and window borders
 - Accent color on Start and taskbar (needs dark mode)
+- Snappier menus (after you sign out and back in)
+- **Dark mode schedule:** dark mode from an evening time, light mode from a morning time, switched automatically. Windows Task Scheduler runs Glow at those times (and catches up if your PC was off), so keep the Glow folder where it is. A PowerShell window may flash for a moment when it switches.
 - **Accent color picker:** 12 preset colors, or type any hex code like `#7C6CF2`. Picking a color stops Windows choosing one from your wallpaper, and switches on "Accent color on title bars and borders" so you can see it.
 
 **Declutter**
@@ -54,6 +56,7 @@ A look only changes the options it's about and leaves the rest as they are.
 - No doodles, trending searches or highlights in the search box
 - Hide the Spotlight "Learn about this picture" desktop icon *(11)*
 - Hide recent files and frequent folders in File Explorer
+- Compact File Explorer, with tighter spacing *(11)*
 - Open File Explorer to This PC
 - Full right-click menu, without "Show more options" *(11)*
 
@@ -61,6 +64,7 @@ Options marked *(11)* are greyed out on Windows 10.
 
 ## Handy extras
 
+- **Add to Start** puts Glow in your Start menu, so you can open it without finding the folder.
 - **Search** (top right) finds any option across all the tabs.
 - Options you've changed but not applied yet get a purple outline.
 - Keyboard shortcuts: **Ctrl+Enter** apply, **Ctrl+S** save setup, **Ctrl+O** load setup, **Ctrl+F** search, **Esc** clears the search.
@@ -78,6 +82,8 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -List
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Recommended
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Accent '#7C6CF2'
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Look wallpaper
+powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -On dark-mode,clock-seconds -Off taskbar-left
+powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Schedule 19:00-07:00
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Save my-setup.glow.json
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Load my-setup.glow.json
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
@@ -85,13 +91,15 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 
 - `-List` shows every option and whether it's on.
 - `-Recommended` and `-Load` switch options on (and `-Load` switches them off too, to match the file).
+- `-On` and `-Off` switch single options by the ids `-List` shows.
+- `-Schedule 19:00-07:00` turns on the dark mode schedule (dark from, light from); `-Schedule off` turns it off.
 - `-Look` applies a look: `clean`, `midnight`, `wallpaper` or `classic`.
 - `-Accent` sets the accent color. It can be combined with `-Recommended` or `-Load`, and wins over the color in a setup file or look.
 - Add `-NoRestart` to skip restarting the taskbar.
 
 ## Undo
 
-Before Glow changes a setting for the first time, it saves the original value to `%LOCALAPPDATA%\Glow\backup.json`. **Undo all** restores those originals, even if you've applied changes several times since.
+Before Glow changes a setting for the first time, it saves the original value to `%LOCALAPPDATA%\Glow\backup.json`. **Undo all** restores those originals, even if you've applied changes several times since, and turns off the dark mode schedule.
 
 Glow only changes settings for your own Windows account (the `HKEY_CURRENT_USER` part of the registry). The "no web results" option writes a per-user policy, which is why it needs administrator rights.
 

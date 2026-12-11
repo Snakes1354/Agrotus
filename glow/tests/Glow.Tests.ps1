@@ -49,13 +49,54 @@ function Get-WindowsBuild { if ($script:FakeWin11) { 22631 } else { 19045 } }
 function Test-IsAdmin { $script:FakeAdmin }
 function Restart-Explorer { $script:Restarts++ }
 
+# The dark mode schedule talks to Task Scheduler and other windows: record instead.
+$script:Tasks = @()
+function Register-GlowTask { param([string]$Dark, [string]$Light) $script:Tasks += "register $Dark $Light" }
+function Unregister-GlowTask { $script:Tasks += 'unregister' }
+function Send-ColorChange { }
+
+# Stand-in window controls, so the window's logic runs without WPF.
+function F([hashtable]$Properties) { [pscustomobject]$Properties }
+function ConvertTo-Brush([string]$Color) { $Color }
+function Set-FakeWindow {
+    $script:AccentCurrent = $null; $script:AccentPending = $null
+    $script:ScheduleCurrent = $null; $script:CurrentGroup = 'Looks'
+    $script:IsWin11 = $true; $script:IsAdmin = $false
+    $script:Window = F @{ Cursor = $null }
+    $script:Window | Add-Member -MemberType ScriptMethod -Name Activate -Value { $true }
+    $script:ApplyButton = F @{ IsEnabled = $false; Content = '' }
+    $script:UndoButton = F @{ IsEnabled = $false }
+    $script:StatusText = F @{ Text = '' }
+    $script:SearchBox = F @{ Text = '' }
+    $script:SearchHint = F @{ Visibility = '' }
+    $script:NoResults = F @{ Text = ''; Visibility = '' }
+    $script:Swatches = @($script:AccentPresets | ForEach-Object { F @{ Tag = $_; BorderBrush = '' } })
+    $script:AccentBox = F @{ Text = '' }
+    $script:AccentPreview = F @{ Background = ''; BorderBrush = ''; BorderThickness = '' }
+    $script:AccentNow = F @{ Text = '' }
+    $script:AccentCard = F @{ Visibility = ''; BorderBrush = '' }
+    $script:ScheduleCard = F @{ Visibility = ''; BorderBrush = '' }
+    $script:SchedSwitch = F @{ IsChecked = $false }
+    $script:SchedDark = F @{ Text = '19:00' }
+    $script:SchedLight = F @{ Text = '07:00' }
+    $script:LookCards = @(Get-Looks | ForEach-Object { F @{ Tag = $_; Visibility = '' } })
+    $script:Rows = @(Get-Tweaks | ForEach-Object {
+            F @{
+                Tweak = $_; IsOn = $false
+                Card = (F @{ Visibility = ''; BorderBrush = '' })
+                Switch = (F @{ IsChecked = $false; IsEnabled = (-not (Get-Availability $_ $true $false)) })
+            }
+        })
+}
+function Row([string]$Id) { $script:Rows | Where-Object { $_.Tweak.Id -eq $Id } }
+
 # --- Tiny test runner ---------------------------------------------------------
 $script:Failures = 0
 $script:Count = 0
 function Test([string]$Name, [scriptblock]$Body) {
     $script:Count++
     Reset-Fake
-    $script:FakeWin11 = $true; $script:FakeAdmin = $false; $script:Restarts = 0
+    $script:FakeWin11 = $true; $script:FakeAdmin = $false; $script:Restarts = 0; $script:Tasks = @()
     try { & $Body; Write-Host "  ok    $Name" }
     catch { $script:Failures++; Write-Host "  FAIL  $Name`n        $($_.Exception.Message)" -ForegroundColor Red }
 }
@@ -409,6 +450,138 @@ Test 'command line: -Look applies switches and accent' {
     Assert (Get-TweakState (Tweak 'classic-menu')) 'classic menu should be on'
     $code = Invoke-GlowCommand -Look 'sparkles' -NoRestart 6>$null 3>$null
     Assert ($code -eq 1) "unknown look should exit 1, got $code"
+}
+
+Test 'schedule times are cleaned up and checked' {
+    Assert ((ConvertTo-ScheduleTime '7:00') -eq '07:00') '7:00'
+    Assert ((ConvertTo-ScheduleTime ' 19:30 ') -eq '19:30') '19:30'
+    foreach ($bad in '24:00', '7pm', '19:60', '', '1900') {
+        $threw = $false
+        try { ConvertTo-ScheduleTime $bad | Out-Null } catch { $threw = $true }
+        Assert $threw "'$bad' should be rejected"
+    }
+}
+
+Test 'dark time covers the night, including past midnight' {
+    $day = Get-Date '2026-01-01'
+    $cases = @(
+        @('06:59', $true), @('07:00', $false), @('12:00', $false), @('18:59', $false),
+        @('19:00', $true), @('23:59', $true), @('00:00', $true)
+    )
+    foreach ($c in $cases) {
+        $now = $day.Add([TimeSpan]::Parse($c[0]))
+        Assert ((Test-IsDarkTime $now '19:00' '07:00') -eq $c[1]) "$($c[0]) should be dark=$($c[1])"
+    }
+    # A daytime "dark" window works too.
+    Assert (Test-IsDarkTime ($day.AddHours(13)) '12:00' '14:00') '13:00 in 12-14 should be dark'
+    Assert (-not (Test-IsDarkTime ($day.AddHours(15)) '12:00' '14:00')) '15:00 in 12-14 should be light'
+}
+
+Test 'turning the schedule on registers it and sets the mode for now' {
+    Set-DarkSchedule -Dark '0:00' -Light '0:01'
+    Assert ($script:Tasks -contains 'register 00:00 00:01') "tasks: $($script:Tasks -join ';')"
+    $s = Get-Schedule
+    Assert ($s.Dark -eq '00:00' -and $s.Light -eq '00:01') 'schedule not saved'
+    Assert ((Invoke-ScheduledMode -Now (Get-Date '2026-01-01 00:00:30')) -eq $true) 'just after midnight should be dark'
+    Assert (Get-TweakState (Tweak 'dark-mode')) 'dark mode should be on'
+    Assert ((Invoke-ScheduledMode -Now (Get-Date '2026-01-01 12:00')) -eq $false) 'noon should be light'
+    Assert (-not (Get-TweakState (Tweak 'dark-mode'))) 'dark mode should be off'
+}
+
+Test 'schedule refuses equal times and changes nothing' {
+    $threw = $false
+    try { Set-DarkSchedule -Dark '19:00' -Light '19:00' } catch { $threw = $true }
+    Assert $threw 'equal times should be refused'
+    Assert ($script:Tasks.Count -eq 0 -and $null -eq (Get-Schedule)) 'nothing should be registered'
+}
+
+Test 'command line: -Schedule on and off, and -Undo turns it off' {
+    Assert ((Invoke-GlowCommand -Schedule '19:00-07:00' 6>$null) -eq 0) 'schedule on failed'
+    Assert ((Get-Schedule).Dark -eq '19:00') 'not saved'
+    Assert ((Invoke-GlowCommand -Schedule 'off' 6>$null) -eq 0) 'schedule off failed'
+    Assert ($null -eq (Get-Schedule) -and $script:Tasks[-1] -eq 'unregister') 'not removed'
+    Assert ((Invoke-GlowCommand -Schedule 'tonight' 6>$null 3>$null) -eq 1) 'bad schedule should exit 1'
+    Invoke-GlowCommand -Schedule '19:00-07:00' 6>$null | Out-Null
+    Invoke-GlowCommand -Undo -NoRestart 6>$null | Out-Null
+    Assert ($null -eq (Get-Schedule)) 'undo should turn the schedule off'
+    Assert ($script:FakeReg.Count -eq 0) 'undo should restore the registry'
+}
+
+Test 'command line: -On and -Off' {
+    Assert ((Invoke-GlowCommand -On 'clock-seconds, hide-search' -NoRestart 6>$null) -eq 0) '-On failed'
+    Assert ((Get-TweakState (Tweak 'clock-seconds')) -and (Get-TweakState (Tweak 'hide-search'))) 'both should be on'
+    Assert ((Invoke-GlowCommand -Off 'hide-search' -NoRestart 6>$null) -eq 0) '-Off failed'
+    Assert (-not (Get-TweakState (Tweak 'hide-search'))) 'hide-search should be off'
+    Assert ((Invoke-GlowCommand -On 'make-it-pretty' -NoRestart 6>$null 3>$null) -eq 1) 'unknown option should exit 1'
+}
+
+Test 'window: first load with options already on' {
+    Set-Tweak (Tweak 'dark-mode') $true | Out-Null
+    Set-FakeWindow
+    Update-Rows
+    Update-Visibility
+    Assert ((Row 'dark-mode').Switch.IsChecked) 'dark mode switch should be on'
+    Assert (-not $script:ApplyButton.IsEnabled -and $script:ApplyButton.Content -eq 'Apply') 'nothing should be pending'
+    Assert (@($script:LookCards | Where-Object Visibility -eq 'Visible').Count -eq @(Get-Looks).Count) 'looks tab should show'
+    Assert ((Row 'dark-mode').Card.Visibility -eq 'Collapsed') 'switches should be hidden on the looks tab'
+}
+
+Test 'window: tabs show the right cards' {
+    Set-FakeWindow; Update-Rows
+    Show-Group 'Effects'
+    Assert ((Row 'dark-mode').Card.Visibility -eq 'Visible') 'dark mode should show'
+    Assert ((Row 'hide-search').Card.Visibility -eq 'Collapsed') 'taskbar option should hide'
+    Assert ($script:AccentCard.Visibility -eq 'Visible' -and $script:ScheduleCard.Visibility -eq 'Visible') 'accent and schedule should show'
+    Show-Group 'Declutter'
+    Assert ($script:ScheduleCard.Visibility -eq 'Collapsed') 'schedule should hide'
+}
+
+Test 'window: picking a look marks changes as pending' {
+    Set-FakeWindow; Update-Rows
+    Use-Look (Find-Look 'midnight')
+    Assert ($script:AccentPending -eq '#7C6CF2') 'accent should be pending'
+    Assert ($script:ApplyButton.IsEnabled -and $script:ApplyButton.Content -like 'Apply * changes') "button says '$($script:ApplyButton.Content)'"
+    Assert ((Row 'dark-mode').Card.BorderBrush -eq '#7C6CF2') 'pending card should be outlined'
+    Assert ((Row 'taskbar-left').Card.BorderBrush -eq '#2A2A3A') 'untouched card should not be outlined'
+    Assert ($script:StatusText.Text -like '*Midnight*Apply*') "status: $($script:StatusText.Text)"
+}
+
+Test 'window: search finds options across tabs' {
+    Set-FakeWindow; Update-Rows
+    $script:SearchBox.Text = 'WALLPAPER'
+    Update-Visibility
+    Assert ((Row 'hide-desktop-icons').Card.Visibility -eq 'Visible') 'desktop icons option should match'
+    Assert ($script:AccentCard.Visibility -eq 'Visible') 'accent card should match'
+    Assert ((Row 'dark-mode').Card.Visibility -eq 'Collapsed') 'dark mode should not match'
+    Assert ($script:NoResults.Visibility -eq 'Collapsed') 'there are results'
+    $script:SearchBox.Text = 'zzzz'
+    Update-Visibility
+    Assert ($script:NoResults.Visibility -eq 'Visible') 'should say nothing matches'
+}
+
+Test 'window: Apply runs switches, accent and schedule together' {
+    Set-FakeWindow; Update-Rows
+    (Row 'clock-seconds').Switch.IsChecked = $true
+    $script:AccentPending = '#E81123'
+    $script:SchedSwitch.IsChecked = $true
+    Assert ((Get-PendingCount) -eq 3) "expected 3 pending, got $(Get-PendingCount)"
+    Invoke-Apply
+    Assert ($script:StatusText.Text -eq 'Done! Applied 3 changes.') "status: $($script:StatusText.Text)"
+    Assert (Get-TweakState (Tweak 'clock-seconds')) 'clock seconds should be on'
+    Assert ((Get-CurrentAccent) -eq '#E81123') 'accent should be red'
+    Assert ((Get-Schedule).Light -eq '07:00') 'schedule should be on'
+    Assert ($script:Restarts -eq 1) 'taskbar should restart once'
+    Assert ((Get-PendingCount) -eq 0 -and -not $script:ApplyButton.IsEnabled) 'nothing should be pending after'
+}
+
+Test 'window: a bad schedule time stops Apply before anything changes' {
+    Set-FakeWindow; Update-Rows
+    (Row 'clock-seconds').Switch.IsChecked = $true
+    $script:SchedSwitch.IsChecked = $true
+    $script:SchedDark.Text = 'late'
+    Invoke-Apply
+    Assert ($script:StatusText.Text -like "Dark mode schedule:*isn't a time*") "status: $($script:StatusText.Text)"
+    Assert (-not (Get-TweakState (Tweak 'clock-seconds'))) 'nothing should have changed'
 }
 
 Write-Host ""

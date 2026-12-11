@@ -27,8 +27,22 @@
 .PARAMETER Look
     Apply one of the ready-made looks: clean, midnight, wallpaper or classic.
 
+.PARAMETER On
+    Switch on options by id (see -List), e.g. -On dark-mode,clock-seconds
+
+.PARAMETER Off
+    Switch off options by id.
+
+.PARAMETER Schedule
+    Dark mode schedule: '19:00-07:00' for dark from 19:00 and light from
+    07:00, or 'off'.
+
+.PARAMETER ApplySchedule
+    Set dark or light mode for the current time (Windows runs this).
+
 .PARAMETER Undo
-    Put every setting Glow changed back the way it was.
+    Put every setting Glow changed back the way it was, and turn off the
+    dark mode schedule.
 
 .PARAMETER NoRestart
     With -Recommended, -Load or -Undo: don't restart the taskbar afterwards.
@@ -47,6 +61,10 @@ param(
     [string]$Save,
     [string]$Accent,
     [string]$Look,
+    [string[]]$On,
+    [string[]]$Off,
+    [string]$Schedule,
+    [switch]$ApplySchedule,
     [switch]$Undo,
     [switch]$NoRestart,
     [switch]$NoGui
@@ -253,6 +271,11 @@ function Get-Tweaks {
             -Description 'Tints the top bar and edge of the active window with your accent color.' `
             -Settings @(New-Setting $dwm 'ColorPrevalence' 1 0)
 
+        New-Tweak -Id 'faster-menus' -Group Effects `
+            -Title 'Snappier menus' `
+            -Description 'Menus open faster when you hover over them. Takes effect after you sign out and back in.' `
+            -Settings @(New-Setting 'HKCU:\Control Panel\Desktop' 'MenuShowDelay' '100' '400' -Type String)
+
         New-Tweak -Id 'accent-taskbar' -Group Effects `
             -Title 'Accent color on Start and taskbar' `
             -Description 'Tints the taskbar and Start menu with your accent color. Needs dark mode.' `
@@ -301,6 +324,11 @@ function Get-Tweaks {
                 New-Setting $explorer 'ShowRecent' 0 1
                 New-Setting $explorer 'ShowFrequent' 0 1
             )
+
+        New-Tweak -Id 'explorer-compact' -Group Declutter -Win11Only `
+            -Title 'Compact File Explorer' `
+            -Description 'Tighter spacing in File Explorer, so you see more files at once.' `
+            -Settings @(New-Setting $adv 'UseCompactMode' 1 0)
 
         New-Tweak -Id 'explorer-this-pc' -Group Declutter `
             -Title 'Open File Explorer to This PC' `
@@ -513,6 +541,118 @@ function Get-AccentTweak {
 }
 
 # ---------------------------------------------------------------------------
+# Dark mode schedule
+# ---------------------------------------------------------------------------
+
+$script:TaskName = 'Glow dark mode schedule'
+$script:TaskPath = '\Glow\'
+
+# Turns '7:00' or '19:30' into '07:00' / '19:30'.
+function ConvertTo-ScheduleTime {
+    param([string]$Text)
+    $t = "$Text".Trim()
+    if ($t -match '^(\d{1,2}):(\d{2})$' -and [int]$Matches[1] -lt 24 -and [int]$Matches[2] -lt 60) {
+        return '{0:D2}:{1}' -f [int]$Matches[1], $Matches[2]
+    }
+    throw "'$Text' isn't a time. Use 24-hour time like 19:00."
+}
+
+function Get-ScheduleMinutes([string]$Time) {
+    $parts = $Time.Split(':')
+    [int]$parts[0] * 60 + [int]$parts[1]
+}
+
+# Whether it should be dark at $Now, given dark-from and light-from times.
+function Test-IsDarkTime {
+    param([datetime]$Now, [string]$Dark, [string]$Light)
+    $n = $Now.Hour * 60 + $Now.Minute
+    $d = Get-ScheduleMinutes $Dark
+    $l = Get-ScheduleMinutes $Light
+    if ($d -eq $l) { return $false }
+    if ($d -gt $l) { return ($n -ge $d -or $n -lt $l) }
+    ($n -ge $d -and $n -lt $l)
+}
+
+function Get-SchedulePath { Join-Path $script:DataDir 'schedule.json' }
+
+# The saved schedule, or $null when there isn't one.
+function Get-Schedule {
+    $path = Get-SchedulePath
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        $j = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        [pscustomobject]@{ Dark = (ConvertTo-ScheduleTime $j.dark); Light = (ConvertTo-ScheduleTime $j.light) }
+    }
+    catch { $null }
+}
+
+# Windows Task Scheduler runs Glow at both times, and catches up after the
+# PC was off.
+function Register-GlowTask {
+    param([string]$Dark, [string]$Light)
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" -ApplySchedule"
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
+    $triggers = @(
+        New-ScheduledTaskTrigger -Daily -At ([datetime]::ParseExact($Dark, 'HH:mm', $null))
+        New-ScheduledTaskTrigger -Daily -At ([datetime]::ParseExact($Light, 'HH:mm', $null))
+    )
+    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    Register-ScheduledTask -TaskName $script:TaskName -TaskPath $script:TaskPath -Action $action `
+        -Trigger $triggers -Settings $settings -Description 'Switches between light and dark mode. Made by Glow.' -Force | Out-Null
+}
+
+function Unregister-GlowTask {
+    Unregister-ScheduledTask -TaskName $script:TaskName -TaskPath $script:TaskPath -Confirm:$false -ErrorAction SilentlyContinue
+}
+
+# Sets dark or light mode for the time of day. Returns $true for dark,
+# $false for light, $null when there's no schedule.
+function Invoke-ScheduledMode {
+    param([datetime]$Now = (Get-Date))
+    $schedule = Get-Schedule
+    if (-not $schedule) { return $null }
+    $dark = Test-IsDarkTime -Now $Now -Dark $schedule.Dark -Light $schedule.Light
+    $result = Invoke-Changes -Desired @{ 'dark-mode' = $dark } -IsWin11 $true -IsAdmin $false
+    if ($result.Changed) { Send-ColorChange }
+    $dark
+}
+
+# Turns the schedule on with the given times, or off when $Dark is empty.
+function Set-DarkSchedule {
+    param([string]$Dark, [string]$Light)
+    if (-not $Dark) {
+        Unregister-GlowTask
+        Remove-Item -LiteralPath (Get-SchedulePath) -Force -ErrorAction SilentlyContinue
+        return
+    }
+    $Dark = ConvertTo-ScheduleTime $Dark
+    $Light = ConvertTo-ScheduleTime $Light
+    if ($Dark -eq $Light) { throw 'Dark and light mode need different times.' }
+    Register-GlowTask -Dark $Dark -Light $Light
+    if (-not (Test-Path -LiteralPath $script:DataDir)) {
+        New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    }
+    ConvertTo-Json -InputObject ([ordered]@{ dark = $Dark; light = $Light }) |
+        Set-Content -LiteralPath (Get-SchedulePath) -Encoding UTF8
+    [void](Invoke-ScheduledMode)
+}
+
+# Adds Glow to the Start menu's app list.
+function New-GlowShortcut {
+    $path = Join-Path ([Environment]::GetFolderPath('Programs')) 'Glow.lnk'
+    $shell = New-Object -ComObject WScript.Shell
+    $lnk = $shell.CreateShortcut($path)
+    $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$PSCommandPath`""
+    $lnk.WorkingDirectory = Split-Path -Parent $PSCommandPath
+    $lnk.WindowStyle = 7
+    $lnk.Description = 'Make Windows look better'
+    $lnk.Save()
+    $path
+}
+
+# ---------------------------------------------------------------------------
 # Applying a set of choices, setup files and the command line
 # ---------------------------------------------------------------------------
 
@@ -645,7 +785,8 @@ function Import-GlowProfile {
 function Invoke-GlowCommand {
     param(
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
-        [string]$Accent, [string]$Look, [switch]$Undo, [switch]$NoRestart
+        [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off,
+        [string]$Schedule, [switch]$ApplySchedule, [switch]$Undo, [switch]$NoRestart
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -674,7 +815,33 @@ function Invoke-GlowCommand {
         return 0
     }
 
+    if ($ApplySchedule) {
+        $dark = Invoke-ScheduledMode
+        if ($null -eq $dark) { Write-Host 'There is no dark mode schedule.' }
+        else { Write-Host $(if ($dark) { 'Dark mode is on.' } else { 'Light mode is on.' }) }
+        return 0
+    }
+
+    if ($Schedule) {
+        try {
+            if ($Schedule -eq 'off') {
+                Set-DarkSchedule
+                Write-Host 'The dark mode schedule is off.'
+            }
+            else {
+                $times = $Schedule.Split('-')
+                if ($times.Count -ne 2) { throw "Use -Schedule '19:00-07:00' (dark from, light from) or -Schedule off." }
+                Set-DarkSchedule -Dark $times[0] -Light $times[1]
+                $now = Get-Schedule
+                Write-Host "Dark mode from $($now.Dark), light mode from $($now.Light)."
+            }
+        }
+        catch { Write-Warning $_.Exception.Message; return 1 }
+        return 0
+    }
+
     if ($Undo) {
+        if (Get-Schedule) { Set-DarkSchedule; Write-Host 'Turned off the dark mode schedule.' }
         if (-not (Test-Backup)) { Write-Host 'Nothing to undo.'; return 0 }
         $errors = @(Restore-Backup)
         if (-not $NoRestart) { Restart-Explorer }
@@ -694,6 +861,17 @@ function Invoke-GlowCommand {
         }
         foreach ($k in $chosen.Switches.Keys) { $desired[$k] = $chosen.Switches[$k] }
         if ($chosen.Accent -and -not $Accent) { $lookAccent = $chosen.Accent }
+    }
+    $known = @{}
+    foreach ($t in Get-Tweaks) { $known[$t.Id] = $true }
+    foreach ($pair in @(@($On, $true), @($Off, $false))) {
+        foreach ($id in @($pair[0] | Where-Object { $_ } | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+            if (-not $known.ContainsKey($id)) {
+                Write-Warning "There's no option called '$id'. Run with -List to see them all."
+                return 1
+            }
+            $desired[$id] = $pair[1]
+        }
     }
     if ($Load) {
         try { $file = Import-GlowProfile -Path $Load }
@@ -886,6 +1064,7 @@ function Get-WindowXaml {
                    Foreground="#A8A8BC" Margin="0,2,0,0" TextWrapping="Wrap"/>
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,8,0,0">
+        <Button x:Name="ShortcutButton" Style="{StaticResource BaseButton}" Content="Add to Start" ToolTip="Put Glow in your Start menu"/>
         <Button x:Name="LoadButton" Style="{StaticResource BaseButton}" Content="Load setup" ToolTip="Ctrl+O"/>
         <Button x:Name="SaveButton" Style="{StaticResource BaseButton}" Content="Save setup" ToolTip="Ctrl+S"/>
       </StackPanel>
@@ -1084,6 +1263,104 @@ function New-AccentCard {
     $card
 }
 
+function New-TimeBox([string]$Text) {
+    $box = New-Object Windows.Controls.TextBox
+    $box.Width = 64
+    $box.Padding = '6,4'
+    $box.Text = $Text
+    $box.Background = ConvertTo-Brush '#14141C'
+    $box.Foreground = ConvertTo-Brush '#ECECF4'
+    $box.BorderBrush = ConvertTo-Brush '#33334A'
+    $box.CaretBrush = ConvertTo-Brush '#ECECF4'
+    $box.VerticalContentAlignment = 'Center'
+    $box.Add_TextChanged({ Update-Buttons })
+    $box
+}
+
+function New-Label([string]$Text, [string]$Margin) {
+    $l = New-Object Windows.Controls.TextBlock
+    $l.Text = $Text
+    $l.Foreground = ConvertTo-Brush '#9A9AB0'
+    $l.VerticalAlignment = 'Center'
+    $l.Margin = $Margin
+    $l
+}
+
+function New-ScheduleCard {
+    param($Window)
+
+    $title = New-Object Windows.Controls.TextBlock
+    $title.Text = 'Dark mode schedule'
+    $title.FontSize = 14
+    $title.FontWeight = [Windows.FontWeights]::SemiBold
+
+    $desc = New-Object Windows.Controls.TextBlock
+    $desc.Text = 'Dark mode in the evening, light mode in the morning, switched automatically. Windows runs Glow from this folder to do it, so keep the folder where it is.'
+    $desc.Foreground = ConvertTo-Brush '#9A9AB0'
+    $desc.FontSize = 12
+    $desc.TextWrapping = 'Wrap'
+    $desc.Margin = '0,3,0,10'
+
+    $script:SchedDark = New-TimeBox '19:00'
+    $script:SchedLight = New-TimeBox '07:00'
+    $times = New-Object Windows.Controls.StackPanel
+    $times.Orientation = 'Horizontal'
+    foreach ($c in (New-Label 'Dark from' '0,0,8,0'), $script:SchedDark, (New-Label 'Light from' '16,0,8,0'), $script:SchedLight) {
+        [void]$times.Children.Add($c)
+    }
+
+    $text = New-Object Windows.Controls.StackPanel
+    $text.Margin = '0,0,16,0'
+    foreach ($c in $title, $desc, $times) { [void]$text.Children.Add($c) }
+
+    $script:SchedSwitch = New-Object Windows.Controls.CheckBox
+    $script:SchedSwitch.Style = $Window.FindResource('Switch')
+    $script:SchedSwitch.VerticalAlignment = 'Top'
+    $script:SchedSwitch.Margin = '0,2,0,0'
+    $script:SchedSwitch.Add_Checked({ Update-Buttons })
+    $script:SchedSwitch.Add_Unchecked({ Update-Buttons })
+    [Windows.Controls.Grid]::SetColumn($script:SchedSwitch, 1)
+
+    $grid = New-Object Windows.Controls.Grid
+    foreach ($w in '*', 'Auto') {
+        $cd = New-Object Windows.Controls.ColumnDefinition
+        $cd.Width = $w
+        [void]$grid.ColumnDefinitions.Add($cd)
+    }
+    [void]$grid.Children.Add($text)
+    [void]$grid.Children.Add($script:SchedSwitch)
+
+    $card = New-Object Windows.Controls.Border
+    $card.CornerRadius = '10'
+    $card.Background = ConvertTo-Brush '#1E1E2A'
+    $card.BorderBrush = ConvertTo-Brush '#2A2A3A'
+    $card.BorderThickness = '1'
+    $card.Padding = '16,12'
+    $card.Margin = '0,0,0,8'
+    $card.Child = $grid
+    $card
+}
+
+function Update-ScheduleCard {
+    $script:ScheduleCurrent = Get-Schedule
+    $script:SchedSwitch.IsChecked = [bool]$script:ScheduleCurrent
+    if ($script:ScheduleCurrent) {
+        $script:SchedDark.Text = $script:ScheduleCurrent.Dark
+        $script:SchedLight.Text = $script:ScheduleCurrent.Light
+    }
+}
+
+function Test-SchedulePending {
+    $on = [bool]$script:SchedSwitch.IsChecked
+    if ($on -ne [bool]$script:ScheduleCurrent) { return $true }
+    if (-not $on) { return $false }
+    try {
+        ((ConvertTo-ScheduleTime $script:SchedDark.Text) -ne $script:ScheduleCurrent.Dark) -or
+        ((ConvertTo-ScheduleTime $script:SchedLight.Text) -ne $script:ScheduleCurrent.Light)
+    }
+    catch { $true }
+}
+
 # Shows the chosen (or current) accent on the swatches and preview.
 function Update-AccentCard {
     $shown = if ($script:AccentPending) { $script:AccentPending } else { $script:AccentCurrent }
@@ -1122,6 +1399,7 @@ function Update-Rows {
     $script:AccentCurrent = Get-CurrentAccent
     $script:AccentPending = $null
     Update-AccentCard
+    Update-ScheduleCard
     Update-Buttons
 }
 
@@ -1130,7 +1408,7 @@ function Get-PendingRows {
 }
 
 function Get-PendingCount {
-    (Get-PendingRows).Count + $(if ($script:AccentPending) { 1 } else { 0 })
+    @(Get-PendingRows).Count + $(if ($script:AccentPending) { 1 } else { 0 }) + $(if (Test-SchedulePending) { 1 } else { 0 })
 }
 
 function New-LookCard {
@@ -1222,6 +1500,7 @@ function Update-Highlights {
         $r.Card.BorderBrush = if ($isPending) { $pendingBrush } else { $normalBrush }
     }
     $script:AccentCard.BorderBrush = if ($script:AccentPending) { $pendingBrush } else { $normalBrush }
+    $script:ScheduleCard.BorderBrush = if (Test-SchedulePending) { $pendingBrush } else { $normalBrush }
 }
 
 function Test-Match([string]$Text, [string]$Query) {
@@ -1241,6 +1520,9 @@ function Update-Visibility {
     $accentVisible = if ($q) { Test-Match 'Accent color colour hex wallpaper' $q } else { $script:CurrentGroup -eq 'Effects' }
     $script:AccentCard.Visibility = if ($accentVisible) { 'Visible' } else { 'Collapsed' }
     if ($accentVisible) { $shown++ }
+    $scheduleVisible = if ($q) { Test-Match 'Dark mode schedule light evening morning night automatic time' $q } else { $script:CurrentGroup -eq 'Effects' }
+    $script:ScheduleCard.Visibility = if ($scheduleVisible) { 'Visible' } else { 'Collapsed' }
+    if ($scheduleVisible) { $shown++ }
     foreach ($c in $script:LookCards) {
         $visible = if ($q) { Test-Match "$($c.Tag.Name) $($c.Tag.Description) look" $q } else { $script:CurrentGroup -eq 'Looks' }
         $c.Visibility = if ($visible) { 'Visible' } else { 'Collapsed' }
@@ -1255,7 +1537,7 @@ function Update-Buttons {
     $n = Get-PendingCount
     $script:ApplyButton.IsEnabled = $n -gt 0
     $script:ApplyButton.Content = if ($n -eq 0) { 'Apply' } elseif ($n -eq 1) { 'Apply 1 change' } else { "Apply $n changes" }
-    $script:UndoButton.IsEnabled = Test-Backup
+    $script:UndoButton.IsEnabled = (Test-Backup) -or [bool]$script:ScheduleCurrent
 }
 
 function Show-Group([string]$Group) {
@@ -1271,16 +1553,34 @@ function Invoke-Apply {
     $pending = Get-PendingRows
     $desired = @{}
     foreach ($r in $pending) { $desired[$r.Tweak.Id] = [bool]$r.Switch.IsChecked }
+    $schedulePending = Test-SchedulePending
+    $scheduleOn = [bool]$script:SchedSwitch.IsChecked
+    if ($schedulePending -and $scheduleOn) {
+        try {
+            $dark = ConvertTo-ScheduleTime $script:SchedDark.Text
+            $light = ConvertTo-ScheduleTime $script:SchedLight.Text
+            if ($dark -eq $light) { throw 'Dark and light mode need different times.' }
+        }
+        catch { Set-Status "Dark mode schedule: $($_.Exception.Message)"; return }
+    }
     $script:Window.Cursor = 'Wait'
     try {
         $result = Invoke-Changes -Desired $desired -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin -Accent $script:AccentPending
+        $errors = @($result.Errors)
+        $n = $result.Changed
         if ($result.Changed) { Restart-Explorer }
+        if ($schedulePending) {
+            try {
+                if ($scheduleOn) { Set-DarkSchedule -Dark $dark -Light $light } else { Set-DarkSchedule }
+                $n++
+            }
+            catch { $errors += "Dark mode schedule: $($_.Exception.Message)" }
+        }
         Update-Rows
-        if ($result.Errors) {
-            Set-Status ("Done, but some changes didn't stick:`n" + ($result.Errors -join "`n"))
+        if ($errors) {
+            Set-Status ("Done, but some changes didn't stick:`n" + ($errors -join "`n"))
         }
         else {
-            $n = $result.Changed
             Set-Status ("Done! Applied $n change" + $(if ($n -ne 1) { 's' }) + '.')
         }
     }
@@ -1295,12 +1595,16 @@ function Invoke-Apply {
 
 function Invoke-Undo {
     $answer = [Windows.MessageBox]::Show(
-        'Put every setting Glow changed back the way it was before you first used Glow?',
+        'Put every setting Glow changed back the way it was before you first used Glow, and turn off the dark mode schedule?',
         'Undo all', 'YesNo', 'Question')
     if ($answer -ne 'Yes') { return }
     $script:Window.Cursor = 'Wait'
     try {
-        $errors = @(Restore-Backup)
+        $errors = @()
+        if (Get-Schedule) {
+            try { Set-DarkSchedule } catch { $errors += "Dark mode schedule: $($_.Exception.Message)" }
+        }
+        $errors += @(Restore-Backup)
         Restart-Explorer
         Update-Rows
         if ($errors) { Set-Status ("Some settings couldn't be put back:`n" + ($errors -join "`n")) }
@@ -1349,6 +1653,14 @@ function Invoke-LoadSetup {
     Set-Status $msg
 }
 
+function Invoke-AddToStart {
+    try {
+        [void](New-GlowShortcut)
+        Set-Status 'Glow is in your Start menu now. Search for Glow, or find it under All apps.'
+    }
+    catch { Set-Status "Couldn't add Glow to Start: $($_.Exception.Message)" }
+}
+
 function Restart-AsAdmin {
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
     try {
@@ -1389,6 +1701,12 @@ function Show-GlowWindow {
     $script:IsAdmin = Test-IsAdmin
     $isAdmin = $script:IsAdmin
 
+    # Window state, set before any event handler can read it.
+    $script:AccentCurrent = $null
+    $script:AccentPending = $null
+    $script:ScheduleCurrent = $null
+    $script:CurrentGroup = 'Looks'
+
     $script:SearchBox = $script:Window.FindName('SearchBox')
     $script:SearchHint = $script:Window.FindName('SearchHint')
 
@@ -1402,6 +1720,7 @@ function Show-GlowWindow {
 
     $script:Rows = @()
     $script:AccentCard = New-AccentCard -Window $script:Window
+    $script:ScheduleCard = New-ScheduleCard -Window $script:Window
     $lastEffects = (Get-Tweaks | Where-Object Group -eq 'Effects' | Select-Object -Last 1).Id
     foreach ($t in Get-Tweaks) {
         $unavailable = Get-Availability $t $script:IsWin11 $isAdmin
@@ -1411,7 +1730,10 @@ function Show-GlowWindow {
         $row.Switch.Add_Unchecked({ Update-Buttons })
         [void]$list.Children.Add($row.Card)
         $script:Rows += $row
-        if ($t.Id -eq $lastEffects) { [void]$list.Children.Add($script:AccentCard) }
+        if ($t.Id -eq $lastEffects) {
+            [void]$list.Children.Add($script:AccentCard)
+            [void]$list.Children.Add($script:ScheduleCard)
+        }
     }
 
     $script:NoResults = New-Object Windows.Controls.TextBlock
@@ -1433,6 +1755,7 @@ function Show-GlowWindow {
     $adminButton.Add_Click({ Restart-AsAdmin })
     $script:Window.FindName('SaveButton').Add_Click({ Invoke-SaveSetup })
     $script:Window.FindName('LoadButton').Add_Click({ Invoke-LoadSetup })
+    $script:Window.FindName('ShortcutButton').Add_Click({ Invoke-AddToStart })
     $script:Window.Add_SourceInitialized({ param($src, $e) Enable-DarkTitleBar $src })
     $script:SearchBox.Add_TextChanged({ Update-Visibility })
     $script:SearchBox.Add_KeyDown({ param($src, $e) if ($e.Key -eq 'Escape') { $src.Text = '' } })
@@ -1465,8 +1788,9 @@ if ($env:OS -ne 'Windows_NT') {
     return
 }
 
-if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $Undo) {
-    exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look -Undo:$Undo -NoRestart:$NoRestart)
+if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Schedule -or $ApplySchedule -or $Undo) {
+    exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
+            -On $On -Off $Off -Schedule $Schedule -ApplySchedule:$ApplySchedule -Undo:$Undo -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.
