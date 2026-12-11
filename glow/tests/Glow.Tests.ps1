@@ -162,7 +162,7 @@ Test 'tweak list is well formed' {
     Assert ($all.Count -ge 15) "expected at least 15 tweaks, got $($all.Count)"
     $ids = $all | ForEach-Object Id
     Assert (@($ids | Sort-Object -Unique).Count -eq $ids.Count) 'tweak ids are not unique'
-    foreach ($g in 'Taskbar', 'Effects', 'Declutter', 'Handy', 'Gaming') {
+    foreach ($g in 'Taskbar', 'Effects', 'Declutter', 'Privacy', 'Handy', 'Gaming') {
         Assert (@($all | Where-Object Group -eq $g).Count -gt 0) "group $g is empty"
     }
     foreach ($t in $all) {
@@ -268,7 +268,7 @@ Test 'backup survives a round trip through JSON' {
 Test 'window XAML is valid XML with every named control' {
     [xml]$x = Get-WindowXaml
     $names = $x.SelectNodes('//*[@*[local-name()="Name"]]') | ForEach-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') }
-    foreach ($n in 'TweakList', 'ApplyButton', 'UndoButton', 'RecommendedButton', 'AdminButton', 'StatusText', 'NavTaskbar', 'NavEffects', 'NavDeclutter', 'NavHandy', 'NavStartup', 'NavHistory', 'SaveButton', 'LoadButton', 'NavLooks', 'SearchBox', 'SearchHint') {
+    foreach ($n in 'TweakList', 'ApplyButton', 'UndoButton', 'RecommendedButton', 'AdminButton', 'StatusText', 'NavTaskbar', 'NavEffects', 'NavDeclutter', 'NavPrivacy', 'NavHandy', 'NavStartup', 'NavHistory', 'SaveButton', 'LoadButton', 'NavLooks', 'SearchBox', 'SearchHint') {
         Assert ($names -contains $n) "missing control $n"
     }
 }
@@ -1262,6 +1262,28 @@ Test 'command line: -Reset' {
     Assert ((Invoke-GlowCommand -Reset 'no-such-option' 6>$null 3>$null) -eq 1) 'unknown id should exit 1'
     $h = @(Read-History)
     Assert ($h[0].source -eq 'Put back') "history: $($h[0].source)"
+}
+
+Test 'privacy options switch on, and back to Windows defaults' {
+    $ids = 'no-advertising-id', 'no-tailored-experiences', 'no-language-list', 'no-typing-data'
+    $on = @{}; $off = @{}
+    foreach ($id in $ids) { $on[$id] = $true; $off[$id] = $false }
+    $r = Invoke-Changes -Desired $on -IsWin11 $true -IsAdmin $false
+    Assert ($r.Changed -eq 4 -and -not $r.NeedsRestart) "changed $($r.Changed)"
+    foreach ($id in $ids) { Assert (Get-TweakState (Tweak $id)) "$id should be on" }
+    Invoke-Changes -Desired $off -IsWin11 $true -IsAdmin $false | Out-Null
+    foreach ($id in $ids) { Assert (-not (Get-TweakState (Tweak $id))) "$id should be off" }
+}
+
+Test 'update options need admin and put Windows back when switched off' {
+    $r = Invoke-Changes -Desired @{ 'update-hours' = $true; 'no-update-sharing' = $true } -IsWin11 $true -IsAdmin $false
+    Assert (@($r.Skipped).Count -eq 2) 'both need admin'
+    Invoke-Changes -Desired @{ 'update-hours' = $true; 'no-update-sharing' = $true } -IsWin11 $true -IsAdmin $true | Out-Null
+    $ux = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
+    Assert ((Get-RegValue $ux 'ActiveHoursStart').Value -eq 8 -and (Get-RegValue $ux 'ActiveHoursEnd').Value -eq 2) 'active hours not set'
+    Invoke-Changes -Desired @{ 'update-hours' = $false; 'no-update-sharing' = $false } -IsWin11 $true -IsAdmin $true | Out-Null
+    Assert ((Get-RegValue $ux 'ActiveHoursEnd').Value -eq 17) 'should go back to Windows default 8 to 17'
+    Assert (-not (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' 'DODownloadMode').Exists) 'policy should be removed'
 }
 
 Write-Host ""

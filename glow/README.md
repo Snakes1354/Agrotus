@@ -78,7 +78,14 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No Sticky Keys pop-up when you press Shift five times (after you sign out and back in)
 - Full right-click menu, without "Show more options" *(11)*
 
+**Privacy**
+- No advertising ID for apps
+- No tips and ads based on your diagnostic data
+- Websites can't read your language list
+- Keep your typing and handwriting to yourself (suggestions still work)
+
 **Handy**
+- No update restarts from 8:00 to 2:00, so Windows doesn't restart mid-game (needs administrator)
 - Clipboard history: Windows+V pastes anything you copied recently
 - Num Lock on when you sign in
 - Print Screen opens the snipping tool, so you can pick part of the screen
@@ -87,6 +94,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 **Gaming**
 - Game Mode (on by default; this makes sure it is)
 - No background game recording by Xbox Game Bar
+- Don't upload updates to other PCs over the internet, so your upload is free while you play online (needs administrator)
 - The controller's Xbox button doesn't open Game Bar over your game
 - Optimizations for windowed games: less lag and often more FPS in older DirectX games in windowed or borderless mode *(11)*
 - Auto HDR: older games look brighter and richer on an HDR screen *(11)*
@@ -127,7 +135,7 @@ Windows settings can't add much speed to a game that's already limited by your g
 - Labels on options show what's special about them: **Recommended**, **Windows 11**, **Needs admin**, **Restarts taskbar**.
 - **Right-click** an option to put just that one back the way it was before Glow, or to copy its id for the command line.
 - Glow remembers its size, position and the section you had open.
-- Keyboard shortcuts: **Ctrl+1** to **Ctrl+8** open the sections, **Ctrl+Enter** apply, **Ctrl+S** save setup, **Ctrl+O** load setup, **Ctrl+F** search, **Esc** clears the search.
+- Keyboard shortcuts: **Ctrl+1** to **Ctrl+9** open the sections, **Ctrl+Enter** apply, **Ctrl+S** save setup, **Ctrl+O** load setup, **Ctrl+F** search, **Esc** clears the search.
 
 ## History
 

@@ -225,7 +225,7 @@ function New-Setting {
 function New-Tweak {
     param(
         [string]$Id,
-        [ValidateSet('Taskbar', 'Effects', 'Declutter', 'Handy', 'Gaming', 'Startup')][string]$Group,
+        [ValidateSet('Taskbar', 'Effects', 'Declutter', 'Privacy', 'Handy', 'Gaming', 'Startup')][string]$Group,
         [string]$Title,
         [string]$Description,
         [object[]]$Settings,
@@ -547,6 +547,39 @@ function Get-StaticTweaks {
             -Description 'Windows gives the game priority and holds back updates and notifications while you play. On by default; this makes sure it is.' `
             -Settings @(New-Setting 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 1 1)
 
+        New-Tweak -Id 'no-advertising-id' -NoRestart -Group Privacy -Recommended `
+            -Title 'No advertising ID' `
+            -Description 'Apps can no longer use an ID Windows gives you to show ads based on what you do across apps.' `
+            -Settings @(New-Setting 'HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo' 'Enabled' 0 1)
+
+        New-Tweak -Id 'no-tailored-experiences' -NoRestart -Group Privacy -Recommended `
+            -Title 'No tips and ads based on your diagnostic data' `
+            -Description 'Microsoft stops using the diagnostic data Windows sends to pick tips, ads and recommendations for you.' `
+            -Settings @(New-Setting 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Privacy' 'TailoredExperiencesWithDiagnosticDataEnabled' 0 1)
+
+        New-Tweak -Id 'no-language-list' -NoRestart -Group Privacy `
+            -Title "Websites can't read your language list" `
+            -Description 'Websites get one language instead of your whole list, which makes you a little harder to track. Takes effect in browsers you open afterwards.' `
+            -Settings @(New-Setting 'HKCU:\Control Panel\International\User Profile' 'HttpAcceptLanguageOptOut' 1 0)
+
+        New-Tweak -Id 'no-typing-data' -NoRestart -Group Privacy `
+            -Title 'Keep your typing and handwriting to yourself' `
+            -Description "Windows stops collecting what you type and write to build a personal dictionary. Typing suggestions still work, they just don't learn from you." `
+            -Settings @(
+                New-Setting 'HKCU:\Software\Microsoft\InputPersonalization' 'RestrictImplicitTextCollection' 1 0
+                New-Setting 'HKCU:\Software\Microsoft\InputPersonalization' 'RestrictImplicitInkCollection' 1 0
+                New-Setting 'HKCU:\Software\Microsoft\Personalization\Settings' 'AcceptedPrivacyPolicy' 0 1
+            )
+
+        New-Tweak -Id 'update-hours' -NoRestart -NeedsAdmin -Group Handy `
+            -Title 'No update restarts from 8:00 to 2:00' `
+            -Description "Windows won't restart to install updates between 8 in the morning and 2 at night, so it doesn't happen mid-game. Updates still install; restarts wait until the night." `
+            -Settings @(
+                New-Setting 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' 'ActiveHoursStart' 8 8
+                New-Setting 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' 'ActiveHoursEnd' 2 17
+                New-Setting 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' 'SmartActiveHoursState' 0 $null
+            )
+
         New-Tweak -Id 'clipboard-history' -NoRestart -Group Handy `
             -Title 'Clipboard history' `
             -Description 'Press Windows+V to paste anything you copied recently, not just the last thing. Kept on this PC only, and cleared when you restart.' `
@@ -566,6 +599,11 @@ function Get-StaticTweaks {
             -Title 'Faster key repeat' `
             -Description 'Holding a key (like Backspace or an arrow) starts repeating sooner. Takes effect after you sign out and back in.' `
             -Settings @(New-Setting 'HKCU:\Control Panel\Keyboard' 'KeyboardDelay' '0' '1' -Type String)
+
+        New-Tweak -Id 'no-update-sharing' -NoRestart -NeedsAdmin -Group Gaming `
+            -Title "Don't upload updates to other PCs" `
+            -Description 'Windows stops sharing downloaded updates with other people''s PCs over the internet, so it doesn''t use your upload while you play online. Updates still download as normal.' `
+            -Settings @(New-Setting 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' 'DODownloadMode' 0 $null)
 
         New-Tweak -Id 'no-xbox-button' -NoRestart -Group Gaming `
             -Title "Controller's Xbox button doesn't open Game Bar" `
@@ -2246,6 +2284,7 @@ function Get-WindowXaml {
             <RadioButton x:Name="NavTaskbar" Style="{StaticResource NavButton}" Tag="&#xE8A9;" Content="Taskbar &amp; Start"/>
             <RadioButton x:Name="NavEffects" Style="{StaticResource NavButton}" Tag="&#xE706;" Content="Window effects"/>
             <RadioButton x:Name="NavDeclutter" Style="{StaticResource NavButton}" Tag="&#xE74D;" Content="Declutter"/>
+            <RadioButton x:Name="NavPrivacy" Style="{StaticResource NavButton}" Tag="&#xE72E;" Content="Privacy"/>
             <RadioButton x:Name="NavHandy" Style="{StaticResource NavButton}" Tag="&#xE765;" Content="Handy"/>
             <RadioButton x:Name="NavGaming" Style="{StaticResource NavButton}" Tag="&#xE7FC;" Content="Gaming"/>
             <RadioButton x:Name="NavStartup" Style="{StaticResource NavButton}" Tag="&#xE7E8;" Content="Startup"/>
@@ -3263,8 +3302,8 @@ function Update-Buttons {
     Update-NavBadges -Pending $pending -SchedulePending $schedulePending
 }
 
-# Sections, in sidebar order; Ctrl+1 to Ctrl+8 open them.
-$script:NavOrder = @('Looks', 'Taskbar', 'Effects', 'Declutter', 'Handy', 'Gaming', 'Startup', 'History')
+# Sections, in sidebar order; Ctrl+1 to Ctrl+9 open them.
+$script:NavOrder = @('Looks', 'Taskbar', 'Effects', 'Declutter', 'Privacy', 'Handy', 'Gaming', 'Startup', 'History')
 
 # The little count on each sidebar section of changes not applied yet.
 function Update-NavBadges {
@@ -3337,6 +3376,7 @@ $script:PageText = @{
     Taskbar   = @('Taskbar & Start', 'Tidy up the taskbar and make Start show what you want.')
     Effects   = @('Window effects', 'Dark mode, glass, accent colors and how quick things feel.')
     Declutter = @('Declutter', 'Fewer ads, tips and things you never asked for.')
+    Privacy   = @('Privacy', 'Less of your activity used for ads and suggestions. None of these turn off anything you need.')
     Handy     = @('Handy', 'Small things that save time every day.')
     Gaming    = @('Gaming', 'Find what slows your games down, and get more FPS.')
     Startup   = @('Startup', 'Choose which apps open by themselves when you sign in.')
@@ -3647,6 +3687,7 @@ function Initialize-GlowWindow {
     $script:Window.FindName('NavTaskbar').Add_Checked({ Show-Group 'Taskbar' })
     $script:Window.FindName('NavEffects').Add_Checked({ Show-Group 'Effects' })
     $script:Window.FindName('NavDeclutter').Add_Checked({ Show-Group 'Declutter' })
+    $script:Window.FindName('NavPrivacy').Add_Checked({ Show-Group 'Privacy' })
     $script:Window.FindName('NavHandy').Add_Checked({ Show-Group 'Handy' })
     $script:Window.FindName('NavGaming').Add_Checked({ Show-Group 'Gaming' })
     $script:Window.FindName('NavStartup').Add_Checked({ Show-Group 'Startup' })
@@ -3670,7 +3711,7 @@ function Initialize-GlowWindow {
                 'O' { $e.Handled = $true; Invoke-LoadSetup }
                 'F' { $e.Handled = $true; [void]$script:SearchBox.Focus(); $script:SearchBox.SelectAll() }
                 default {
-                    if ($e.Key.ToString() -match '^D([1-8])$') {
+                    if ($e.Key.ToString() -match '^D([1-9])$') {
                         $e.Handled = $true
                         $script:NavButtons[$script:NavOrder[[int]$Matches[1] - 1]].IsChecked = $true
                     }
