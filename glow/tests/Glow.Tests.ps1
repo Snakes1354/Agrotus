@@ -1231,6 +1231,39 @@ Test 'silent notifications removes its setting when switched off' {
     Assert (-not (Get-RegValue $key 'NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND').Exists) 'should be back to Windows default'
 }
 
+Test 'put back one option leaves the others alone' {
+    Invoke-Changes -Desired @{ 'taskbar-left' = $true; 'hide-widgets' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    $r = Reset-Tweak (Tweak 'taskbar-left')
+    Assert ($r.Changed -and $r.NeedsRestart -and -not $r.Errors) "result: $($r | Out-String)"
+    Assert (-not (Get-TweakState (Tweak 'taskbar-left'))) 'taskbar-left should be back to Windows default'
+    Assert (Get-TweakState (Tweak 'hide-widgets')) 'hide-widgets must stay on'
+    Assert ($null -eq (Reset-Tweak (Tweak 'taskbar-left'))) 'nothing left to put back the second time'
+    Invoke-Changes -Desired @{ 'taskbar-left' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    Invoke-GlowCommand -Undo -NoRestart 6>$null | Out-Null
+    Assert (-not (Get-TweakState (Tweak 'taskbar-left')) -and -not (Get-TweakState (Tweak 'hide-widgets'))) 'Undo all still restores everything'
+}
+
+Test 'put back one of the options that share the DirectX value' {
+    $key = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
+    Set-RegValue $key 'DirectXUserGlobalSettings' 'SwapEffectUpgradeEnable=0;' 'String'
+    Invoke-Changes -Desired @{ 'windowed-games' = $true; 'auto-hdr' = $true; 'vrr-games' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    Reset-Tweak (Tweak 'auto-hdr') | Out-Null
+    Assert (-not (Get-TweakState (Tweak 'auto-hdr'))) 'Auto HDR should be off again'
+    Assert ((Get-TweakState (Tweak 'windowed-games')) -and (Get-TweakState (Tweak 'vrr-games'))) 'the other two must stay on'
+    Assert ([string](Get-RegValue $key 'DirectXUserGlobalSettings').Value -notlike '*AutoHDREnable*') 'Auto HDR entry should be gone, as before Glow'
+    Reset-Tweak (Tweak 'windowed-games') | Out-Null
+    Assert ([string](Get-RegValue $key 'DirectXUserGlobalSettings').Value -like '*SwapEffectUpgradeEnable=0*') 'windowed games back to its own old value'
+}
+
+Test 'command line: -Reset' {
+    Invoke-GlowCommand -On 'taskbar-one-screen,hide-recycle-bin' -NoRestart 6>$null | Out-Null
+    Assert ((Invoke-GlowCommand -Reset 'taskbar-one-screen' -NoRestart 6>$null) -eq 0) 'reset failed'
+    Assert (-not (Get-TweakState (Tweak 'taskbar-one-screen')) -and (Get-TweakState (Tweak 'hide-recycle-bin'))) 'only one should go back'
+    Assert ((Invoke-GlowCommand -Reset 'no-such-option' 6>$null 3>$null) -eq 1) 'unknown id should exit 1'
+    $h = @(Read-History)
+    Assert ($h[0].source -eq 'Put back') "history: $($h[0].source)"
+}
+
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green

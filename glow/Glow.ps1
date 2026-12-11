@@ -57,6 +57,10 @@
 .PARAMETER NormalGpu
     Let Windows pick the graphics card for that game again.
 
+.PARAMETER Reset
+    Put options back the way they were before Glow changed them, by id,
+    e.g. -Reset taskbar-left. Undo all does this for everything.
+
 .PARAMETER Keep
     'on' re-applies your current setup each time you sign in, in case a
     Windows update reset something; 'off' stops that; 'now' re-applies it
@@ -86,6 +90,7 @@ param(
     [string[]]$On,
     [string[]]$Off,
     [string[]]$Toggle,
+    [string[]]$Reset,
     [string]$Schedule,
     [switch]$ApplySchedule,
     [string]$GameSession,
@@ -304,6 +309,11 @@ function Get-StaticTweaks {
             -Description 'Line the taskbar up on the left, like older versions of Windows.' `
             -Settings @(New-Setting $adv 'TaskbarAl' 0 1)
 
+        New-Tweak -Id 'taskbar-one-screen' -Group Taskbar `
+            -Title 'Taskbar only on the main screen' `
+            -Description 'With more than one screen, the others stay clear for games, videos or your wallpaper. Does nothing with one screen.' `
+            -Settings @(New-Setting $adv 'MMTaskbarEnabled' 0 1)
+
         New-Tweak -Id 'taskbar-autohide' -Group Taskbar `
             -Title 'Auto-hide the taskbar' `
             -Description 'The taskbar slides away until you move the mouse to the bottom of the screen, so your wallpaper fills it.' `
@@ -427,6 +437,11 @@ function Get-StaticTweaks {
             -Settings @(New-Setting $theme 'ColorPrevalence' 1 0)
 
         # --- Declutter -------------------------------------------------------
+        New-Tweak -Id 'hide-recycle-bin' -Group Declutter `
+            -Title 'No Recycle Bin on the desktop' `
+            -Description 'Keeps the desktop clear. The Recycle Bin is still in File Explorer''s address bar and Start search.' `
+            -Settings @(New-Setting $desktopIcons '{645FF040-5081-101B-9F08-00AA002F954E}' 1 0)
+
         New-Tweak -Id 'hide-desktop-icons' -Group Declutter `
             -Title 'Hide desktop icons' `
             -Description 'A clean desktop that shows off your wallpaper. Your files stay in the Desktop folder.' `
@@ -570,6 +585,11 @@ function Get-StaticTweaks {
             -Title 'Optimizations for windowed games' `
             -Description 'Older DirectX games in windowed or borderless mode run with less lag and often more FPS. Takes effect the next time you start a game.' `
             -Settings @(New-Setting 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' 'DirectXUserGlobalSettings' '1' '0' -Type ListItem -Key 'SwapEffectUpgradeEnable')
+
+        New-Tweak -Id 'auto-hdr' -NoRestart -Group Gaming -Win11Only `
+            -Title 'Auto HDR' `
+            -Description 'Older DirectX 11 and 12 games get brighter highlights and richer colors on an HDR screen. Needs HDR switched on in Settings > Display; does nothing otherwise. Takes effect the next time you start a game.' `
+            -Settings @(New-Setting 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' 'DirectXUserGlobalSettings' '1' '0' -Type ListItem -Key 'AutoHDREnable')
 
         New-Tweak -Id 'vrr-games' -NoRestart -Group Gaming -Win11Only `
             -Title 'Variable refresh rate for more games' `
@@ -782,6 +802,53 @@ function New-BackupEntry($Setting) {
 }
 
 # Puts every setting back the way it was before Glow first changed it.
+# Puts one option back the way it was before Glow first changed it, and
+# forgets that original so a later change records it afresh. Returns $null
+# when Glow never changed it.
+function Reset-Tweak($Tweak) {
+    $entries = @(Read-Backup)
+    $keys = @{}
+    foreach ($s in $Tweak.Settings) { $keys["$($s.Path)|$($s.Name)"] = $s }
+    $mine = @($entries | Where-Object { $keys.ContainsKey("$($_.Path)|$($_.Name)") })
+    if (-not $mine) { return $null }
+    $before = Get-TweakState $Tweak
+    $errors = @()
+    $restored = @()
+    foreach ($e in $mine) {
+        $setting = $keys["$($e.Path)|$($e.Name)"]
+        try {
+            if ($setting.Type -eq 'ListItem') {
+                # Several options share this value: put back only this one's part.
+                $old = ConvertFrom-ListValue $(if ($e.Exists) { [string](ConvertFrom-SavedValue $e.Value) } else { '' })
+                $cur = Get-RegValue $setting.Path $setting.Name
+                $map = ConvertFrom-ListValue $(if ($cur.Exists) { [string]$cur.Value } else { '' })
+                if ($old.Contains($setting.Key)) { $map[$setting.Key] = $old[$setting.Key] } else { $map.Remove($setting.Key) }
+                Set-RegValue $setting.Path $setting.Name (ConvertTo-ListValue $map) 'String'
+                continue
+            }
+            $err = @(Restore-Entries @($e))
+            if ($err) { $errors += $err } else { $restored += $e }
+        }
+        catch { $errors += "$($Tweak.Title): $($_.Exception.Message)" }
+    }
+    if ($restored) {
+        $gone = @{}
+        foreach ($e in $restored) { $gone["$($e.Path)|$($e.Name)"] = $true }
+        Write-Backup @($entries | Where-Object { -not $gone.ContainsKey("$($_.Path)|$($_.Name)") })
+    }
+    $after = Get-TweakState $Tweak
+    if ($after -ne $before) {
+        $word = if ($after) { 'on' } else { 'off' }
+        Add-HistoryEntry -Source 'Put back' -Items @("$($Tweak.Title): back to how it was before Glow ($word)")
+    }
+    [pscustomobject]@{ Changed = ($after -ne $before); Errors = $errors; NeedsRestart = ($Tweak.NeedsRestart -and $after -ne $before) }
+}
+
+function Write-Backup([object[]]$Entries) {
+    if (-not $Entries) { Remove-Item -LiteralPath (Get-BackupPath) -Force -ErrorAction SilentlyContinue; return }
+    ConvertTo-Json -InputObject @($Entries) -Depth 5 | Set-Content -LiteralPath (Get-BackupPath) -Encoding UTF8
+}
+
 function Restore-Backup {
     $errors = @(Restore-Entries @(Read-Backup))
     if (-not $errors) { Remove-Item -LiteralPath (Get-BackupPath) -Force -ErrorAction SilentlyContinue }
@@ -1565,7 +1632,7 @@ function Import-GlowProfile {
 function Invoke-GlowCommand {
     param(
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
-        [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle,
+        [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle, [string[]]$Reset,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
         [string]$Keep, [string]$FastGpu, [string]$NormalGpu, [switch]$Undo, [switch]$NoRestart
     )
@@ -1619,6 +1686,24 @@ function Invoke-GlowCommand {
         foreach ($e in $result.Errors) { Write-Warning $e }
         Write-Host $(if ($GameSession -eq 'start') { "Game session started: $($result.Changed) changes. Run -GameSession stop when you're done." } else { "Game session ended: $($result.Changed) changes put back." })
         if ($result.Errors) { return 1 }
+        return 0
+    }
+
+    if ($Reset) {
+        $restart = $false
+        $failed = $false
+        foreach ($id in @($Reset | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+            $t = Get-Tweak $id
+            if (-not $t) { Write-Warning "There's no option called '$id'. Run with -List to see them all."; return 1 }
+            $r = Reset-Tweak $t
+            if ($null -eq $r) { Write-Host "Glow hasn't changed '$id', so there's nothing to put back."; continue }
+            foreach ($e in $r.Errors) { Write-Warning $e; $failed = $true }
+            if ($r.NeedsRestart) { $restart = $true }
+            Write-Host "Put back '$id' the way it was before Glow."
+        }
+        if ($restart -and -not $NoRestart) { Restart-Explorer } else { Send-ColorChange }
+        Update-KeepFile
+        if ($failed) { return 1 }
         return 0
     }
 
@@ -2069,6 +2154,37 @@ function Get-WindowXaml {
       </Setter>
     </Style>
 
+    <Style TargetType="ContextMenu">
+      <Setter Property="Foreground" Value="#ECECF4"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ContextMenu">
+            <Border Background="#1C1C26" BorderBrush="#30303F" BorderThickness="1" CornerRadius="8" Padding="4">
+              <ItemsPresenter/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="MenuItem">
+      <Setter Property="Foreground" Value="#ECECF4"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="MenuItem">
+            <Border x:Name="Bd" CornerRadius="5" Padding="12,7" Background="Transparent">
+              <ContentPresenter ContentSource="Header"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsHighlighted" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="#2A2545"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <Style x:Key="Search" TargetType="TextBox">
       <Setter Property="Foreground" Value="#ECECF4"/>
       <Setter Property="CaretBrush" Value="#ECECF4"/>
@@ -2264,6 +2380,23 @@ function New-TweakRow {
     $card.Child = $grid
     $card.Tag = $switch
     if (-not $Unavailable) { $card.Cursor = 'Hand' }
+
+    # Right-click: put just this option back, or copy its id.
+    $menu = [Windows.Controls.ContextMenu]::new()
+    $reset = [Windows.Controls.MenuItem]::new()
+    $reset.Header = 'Put back how it was before Glow'
+    $reset.Tag = $Tweak
+    $reset.Add_Click({ param($src, $e) Invoke-ResetRow $src.Tag })
+    $copy = [Windows.Controls.MenuItem]::new()
+    $copy.Header = "Copy id for the command line ($($Tweak.Id))"
+    $copy.Tag = $Tweak.Id
+    $copy.Add_Click({
+            param($src, $e)
+            try { [Windows.Clipboard]::SetText($src.Tag); Set-Status "Copied '$($src.Tag)'." } catch { Set-Status "Couldn't copy: $($_.Exception.Message)" }
+        })
+    [void]$menu.Items.Add($reset)
+    [void]$menu.Items.Add($copy)
+    $card.ContextMenu = $menu
 
     # Clicking anywhere on the card flips the switch.
     $card.Add_MouseLeftButtonUp({
@@ -3311,6 +3444,29 @@ function Invoke-Undo {
     }
 }
 
+function Invoke-ResetRow($Tweak) {
+    try {
+        $result = Reset-Tweak $Tweak
+        if ($null -eq $result) { Set-Status "Glow hasn't changed '$($Tweak.Title)', so there's nothing to put back."; return }
+        if ($result.NeedsRestart) { Restart-Explorer } elseif ($result.Changed) { Send-ColorChange }
+        if ($result.Changed) { Update-KeepFile }
+        Update-RowsKeepingChoices -Except $Tweak.Id
+        if ($result.Errors) { Set-Status ("Couldn't put it all back:`n" + ($result.Errors -join "`n")) }
+        else { Set-Status "Put back '$($Tweak.Title)' the way it was before Glow." }
+    }
+    catch { Set-Status "Something went wrong: $($_.Exception.Message)" }
+}
+
+# Reads every option from Windows again, but keeps the switches you've
+# changed and not applied yet (apart from -Except).
+function Update-RowsKeepingChoices([string]$Except) {
+    $choices = @{}
+    foreach ($r in @(Get-PendingRows)) { if ($r.Tweak.Id -ne $Except) { $choices[$r.Tweak.Id] = [bool]$r.Switch.IsChecked } }
+    $accent = $script:AccentPending
+    Update-Rows
+    if ($choices.Count -or $accent) { [void](Set-Choices -Switches $choices -Accent $accent) }
+}
+
 function Invoke-Recommended {
     [void](Set-Choices -Switches (Get-RecommendedSwitches))
     Set-Status 'Recommended options are switched on. Click Apply to use them.'
@@ -3544,10 +3700,10 @@ if ($env:OS -ne 'Windows_NT') {
     return
 }
 
-if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Schedule -or $ApplySchedule -or
+if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
     $GameSession -or $Checkup -or $Keep -or $FastGpu -or $NormalGpu -or $Undo) {
     exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
-            -On $On -Off $Off -Toggle $Toggle -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
+            -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
             -Checkup:$Checkup -Keep $Keep -FastGpu $FastGpu -NormalGpu $NormalGpu -Undo:$Undo -NoRestart:$NoRestart)
 }
 

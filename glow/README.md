@@ -41,6 +41,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Hide badges (unread counts and dots) on taskbar apps *(11)*
 - Show more pinned apps in Start *(11)*
 - No most used apps in Start
+- Taskbar only on the main screen, when you have more than one
 - Hide recommendations in Start *(11)*
 - No web results in Start search: needs administrator; click **Run as admin** in Glow
 
@@ -71,6 +72,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No " - Shortcut" on the end of new shortcuts
 - No snap layouts pop-up on the maximize button (snapping still works) *(11)*
 - This PC on the desktop
+- No Recycle Bin on the desktop
 - Open File Explorer to This PC
 - Show file extensions
 - No Sticky Keys pop-up when you press Shift five times (after you sign out and back in)
@@ -87,6 +89,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No background game recording by Xbox Game Bar
 - The controller's Xbox button doesn't open Game Bar over your game
 - Optimizations for windowed games: less lag and often more FPS in older DirectX games in windowed or borderless mode *(11)*
+- Auto HDR: older games look brighter and richer on an HDR screen *(11)*
 - Variable refresh rate for more games, on G-SYNC and FreeSync screens *(11)*
 - High performance power plan (more power use and heat on laptops)
 - Hardware-accelerated GPU scheduling: needs administrator and a PC restart; helps some games, does nothing for others
@@ -122,6 +125,7 @@ Windows settings can't add much speed to a game that's already limited by your g
 - **Search** (top of the sidebar) finds any option across all the sections.
 - Options you've changed but not applied yet get a purple outline, and each section in the sidebar shows how many are waiting.
 - Labels on options show what's special about them: **Recommended**, **Windows 11**, **Needs admin**, **Restarts taskbar**.
+- **Right-click** an option to put just that one back the way it was before Glow, or to copy its id for the command line.
 - Glow remembers its size, position and the section you had open.
 - Keyboard shortcuts: **Ctrl+1** to **Ctrl+8** open the sections, **Ctrl+Enter** apply, **Ctrl+S** save setup, **Ctrl+O** load setup, **Ctrl+F** search, **Esc** clears the search.
 
@@ -160,6 +164,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-GameSession start` / `-GameSession stop` start and end a game session.
 - `-Keep on` / `-Keep off` turn Keep my settings on and off; `-Keep now` puts your setup back straight away.
 - `-FastGpu 'C:\Games\Game.exe'` runs a game on the fast graphics card; `-NormalGpu` with the same path lets Windows choose again.
+- `-Reset taskbar-left` puts one option back the way it was before Glow.
 - `-Toggle dark-mode` switches an option to the opposite of how it is now.
 - `-On` and `-Off` switch single options by the ids `-List` shows. Startup apps have ids like `startup:Steam`.
 - `-Schedule 19:00-07:00` turns on the dark mode schedule (dark from, light from); `-Schedule off` turns it off.

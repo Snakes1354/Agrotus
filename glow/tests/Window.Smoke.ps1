@@ -220,6 +220,21 @@ Step 'apply' {
     Save-Picture '10-history-after-apply'
 }
 
+Step 'put back one option from its right-click menu' {
+    $other = $script:Rows | Where-Object { $_.Tweak.Id -eq 'numlock-on' }
+    $other.Switch.IsChecked = -not [bool]$other.Switch.IsChecked
+    $steam = $script:Rows | Where-Object { $_.Tweak.Id -eq 'startup:Steam' }
+    $menu = $steam.Card.ContextMenu
+    if (@($menu.Items).Count -ne 2) { throw 'right-click menu missing' }
+    $menu.Items[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.MenuItem]::ClickEvent))
+    Wait-Ui
+    if (-not (Get-TweakState (Get-Tweak 'startup:Steam'))) { throw "Steam should start with Windows again: $(Get-Status)" }
+    if (-not $steam.Switch.IsChecked) { throw 'switch should show it back on' }
+    if (@(Get-PendingRows | Where-Object { $_.Tweak.Id -eq 'numlock-on' }).Count -ne 1) { throw 'a change not applied yet was lost' }
+    $other.Switch.IsChecked = -not [bool]$other.Switch.IsChecked
+    Note "Put back: $(Get-Status)"
+}
+
 Step 'keep my settings' {
     Invoke-KeepToggle
     Wait-Ui
