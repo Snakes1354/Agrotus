@@ -55,6 +55,17 @@ function Register-GlowTask { param([string]$Dark, [string]$Light) $script:Tasks 
 function Unregister-GlowTask { $script:Tasks += 'unregister' }
 function Send-ColorChange { }
 
+# A stand-in for powercfg.
+$script:Balanced = '381b4222-f694-41f0-9685-ff5bb260df2e'
+$script:HighPerf = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
+$script:PowerScheme = $script:Balanced
+$script:PowerFails = $false
+function Get-ActivePowerScheme { $script:PowerScheme }
+function Set-ActivePowerScheme([string]$Guid) {
+    if ($script:PowerFails) { throw "Windows couldn't switch to that power plan." }
+    $script:PowerScheme = $Guid
+}
+
 # Stand-in window controls, so the window's logic runs without WPF.
 function F([hashtable]$Properties) { [pscustomobject]$Properties }
 function ConvertTo-Brush([string]$Color) { $Color }
@@ -94,6 +105,7 @@ function Set-FakeWindow {
     $script:SchedDark = F @{ Text = '19:00' }
     $script:SchedLight = F @{ Text = '07:00' }
     $script:LookCards = @(Get-Looks | ForEach-Object { F @{ Tag = $_; Visibility = '' } })
+    $script:InfoCards = @(Get-InfoCards | ForEach-Object { F @{ Tag = $_; Visibility = '' } })
     $script:Rows = @(Get-Tweaks | ForEach-Object {
             F @{
                 Tweak = $_; IsOn = $false
@@ -111,6 +123,7 @@ function Test([string]$Name, [scriptblock]$Body) {
     $script:Count++
     Reset-Fake
     $script:FakeWin11 = $true; $script:FakeAdmin = $false; $script:Restarts = 0; $script:Tasks = @()
+    $script:PowerScheme = $script:Balanced; $script:PowerFails = $false
     try { & $Body; Write-Host "  ok    $Name" }
     catch { $script:Failures++; Write-Host "  FAIL  $Name`n        $($_.Exception.Message)" -ForegroundColor Red }
 }
@@ -123,14 +136,15 @@ Test 'tweak list is well formed' {
     Assert ($all.Count -ge 15) "expected at least 15 tweaks, got $($all.Count)"
     $ids = $all | ForEach-Object Id
     Assert (@($ids | Sort-Object -Unique).Count -eq $ids.Count) 'tweak ids are not unique'
-    foreach ($g in 'Taskbar', 'Effects', 'Declutter') {
+    foreach ($g in 'Taskbar', 'Effects', 'Declutter', 'Gaming') {
         Assert (@($all | Where-Object Group -eq $g).Count -gt 0) "group $g is empty"
     }
     foreach ($t in $all) {
         Assert (@($t.Settings).Count -gt 0) "$($t.Id) has no settings"
         foreach ($s in $t.Settings) {
-            Assert ($s.Path -like 'HKCU:\*') "$($t.Id) writes outside HKCU: $($s.Path)"
-            Assert ($s.Type -in 'DWord', 'String', 'BinaryBit') "$($t.Id) has odd type $($s.Type)"
+            $ok = ($s.Path -like 'HKCU:\*') -or ($s.Type -eq 'PowerPlan') -or ($t.NeedsAdmin -and $s.Path -like 'HKLM:\*')
+            Assert $ok "$($t.Id) writes outside HKCU without needing admin: $($s.Path)"
+            Assert ($s.Type -in 'DWord', 'String', 'BinaryBit', 'ListItem', 'PowerPlan') "$($t.Id) has odd type $($s.Type)"
         }
     }
     Assert (@($all | Where-Object Recommended).Count -gt 0) 'nothing is recommended'
@@ -658,6 +672,79 @@ Test 'speed: window logic stays quick' {
     $look = (Measure-Command { Use-Look (Find-Look 'classic') }).TotalMilliseconds
     Write-Host ("        load {0:N0} ms, flip {1:N0} ms, look {2:N0} ms" -f $load, $flip, $look)
     Assert ($load -lt 1000 -and $flip -lt 200 -and $look -lt 500) 'too slow'
+}
+
+Test 'power plan switches and undo puts the old one back' {
+    $t = Tweak 'power-plan'
+    $script:PowerScheme = 'aaaaaaaa-1111-2222-3333-444444444444'   # a custom plan
+    Assert (-not (Get-TweakState $t)) 'should start off'
+    Invoke-Changes -Desired @{ 'power-plan' = $true } -IsWin11 $true -IsAdmin $false | Out-Null
+    Assert ($script:PowerScheme -eq $script:HighPerf) 'should be high performance'
+    Assert (Get-TweakState $t) 'should read as on'
+    Restore-Backup | Out-Null
+    Assert ($script:PowerScheme -eq 'aaaaaaaa-1111-2222-3333-444444444444') 'undo should bring back the custom plan'
+}
+
+Test 'power plan explains itself when the PC only has Balanced' {
+    $script:PowerFails = $true
+    $errors = @(Set-Tweak (Tweak 'power-plan') $true)
+    Assert ($errors.Count -eq 2 -and $errors[1] -like '*Power mode > Best performance*') "errors: $($errors -join ' | ')"
+}
+
+Test 'windowed-game optimization keeps the other DirectX settings' {
+    $t = Tweak 'windowed-games'
+    $path = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
+    Set-RegValue $path 'DirectXUserGlobalSettings' 'VRROptimizeEnable=0;SwapEffectUpgradeEnable=0;' 'String'
+    Assert (-not (Get-TweakState $t)) 'should start off'
+    Set-Tweak $t $true | Out-Null
+    Assert ((Get-RegValue $path 'DirectXUserGlobalSettings').Value -eq 'VRROptimizeEnable=0;SwapEffectUpgradeEnable=1;') "value: $((Get-RegValue $path 'DirectXUserGlobalSettings').Value)"
+    Assert (Get-TweakState $t) 'should be on'
+    Set-Tweak $t $false | Out-Null
+    Assert ((Get-RegValue $path 'DirectXUserGlobalSettings').Value -eq 'VRROptimizeEnable=0;SwapEffectUpgradeEnable=0;') 'off should keep VRR'
+}
+
+Test 'windowed-game optimization starts from nothing' {
+    $t = Tweak 'windowed-games'
+    Set-Tweak $t $true | Out-Null
+    Assert ((Get-RegValue 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' 'DirectXUserGlobalSettings').Value -eq 'SwapEffectUpgradeEnable=1;') 'value wrong'
+    Restore-Backup | Out-Null
+}
+
+Test 'gaming changes never restart the taskbar' {
+    foreach ($t in Get-Tweaks | Where-Object Group -eq 'Gaming') { Assert (-not $t.NeedsRestart) "$($t.Id) restarts the taskbar" }
+    Assert ((Invoke-GlowCommand -Look 'max-fps' 6>$null 3>$null) -eq 0) 'Max FPS failed'
+    Assert ($script:Restarts -eq 0) 'Max FPS should not restart the taskbar'
+}
+
+Test 'Max FPS look: on without admin, GPU scheduling is skipped' {
+    $r = Invoke-Changes -Desired (Find-Look 'max-fps').Switches -IsWin11 $true -IsAdmin $false
+    Assert (@($r.Skipped -match 'GPU scheduling').Count -eq 1) "skipped: $($r.Skipped -join ';')"
+    foreach ($id in 'no-game-recording', 'windowed-games', 'power-plan', 'no-background-apps') {
+        Assert (Get-TweakState (Tweak $id)) "$id should be on"
+    }
+    Assert (-not (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode').Exists) 'HKLM untouched without admin'
+    $r = Invoke-Changes -Desired (Find-Look 'max-fps').Switches -IsWin11 $true -IsAdmin $true
+    Assert ($r.Changed -eq 1 -and (Get-TweakState (Tweak 'gpu-scheduling'))) 'with admin, GPU scheduling turns on'
+}
+
+Test 'window: Gaming tab shows the Wallpaper Engine tip and gaming options' {
+    Set-FakeWindow; Update-Rows
+    Show-Group 'Gaming'
+    Assert ((Row 'power-plan').Card.Visibility -eq 'Visible') 'power plan should show'
+    Assert ((Row 'dark-mode').Card.Visibility -eq 'Collapsed') 'dark mode should hide'
+    Assert (@($script:InfoCards | Where-Object Visibility -eq 'Visible').Count -eq 2) 'both tips should show'
+    Show-Group 'Effects'
+    Assert (@($script:InfoCards | Where-Object Visibility -eq 'Visible').Count -eq 0) 'tips should hide on other tabs'
+    $script:SearchBox.Text = 'fps'
+    Update-Visibility
+    Assert ($script:InfoCards[0].Visibility -eq 'Visible') 'searching fps should find the Wallpaper Engine tip'
+    Assert ((Row 'no-game-recording').Card.Visibility -eq 'Visible') 'searching fps should find background recording'
+}
+
+Test 'window: picking Max FPS without admin explains the skip' {
+    Set-FakeWindow; Update-Rows
+    Use-Look (Find-Look 'max-fps')
+    Assert ($script:StatusText.Text -like '*Skipped*Run as admin*GPU scheduling*') "status: $($script:StatusText.Text)"
 }
 
 Write-Host ""

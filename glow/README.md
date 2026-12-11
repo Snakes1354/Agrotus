@@ -23,6 +23,7 @@ One click sets several options at once. You still review them and click **Apply*
 - **Clean & light:** everything from Recommended, in light mode.
 - **Midnight:** dark mode, see-through glass and a purple accent on title bars, Start and the taskbar.
 - **Wallpaper first:** made for Wallpaper Engine: no desktop icons, an auto-hiding taskbar, dark see-through menus.
+- **Max FPS:** the gaming options below that help frame rate, without changing how Windows looks.
 - **Classic:** icons on the left, labelled taskbar buttons, the full right-click menu and blue title bars.
 
 A look only changes the options it's about and leaves the rest as they are. Each look says how many things it would change on your PC.
@@ -63,7 +64,24 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No Sticky Keys pop-up when you press Shift five times (after you sign out and back in)
 - Full right-click menu, without "Show more options" *(11)*
 
+**Gaming**
+- Game Mode (on by default; this makes sure it is)
+- No background game recording by Xbox Game Bar
+- Optimizations for windowed games: less lag and often more FPS in older DirectX games in windowed or borderless mode *(11)*
+- High performance power plan (more power use and heat on laptops)
+- Hardware-accelerated GPU scheduling: needs administrator and a PC restart; helps some games, does nothing for others
+- Stop apps running in the background
+- No mouse acceleration (steadier aim, not more FPS; after you sign out and back in)
+
+The Gaming tab also shows how to make **Wallpaper Engine pause while you play**, which usually gives back more FPS than any Windows setting.
+
+None of the gaming options change any looks, and none of them restart the taskbar.
+
 Options marked *(11)* are greyed out on Windows 10.
+
+### What to expect from the gaming options
+
+Windows settings can't add much speed to a game that's already limited by your graphics card. They help most when something is taking resources in the background (recording, a moving wallpaper, background apps) or when the PC is saving power. Glow leaves out popular "FPS boost" tweaks that don't work on current Windows or that trade away security.
 
 ## Handy extras
 
@@ -104,7 +122,10 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 
 Before Glow changes a setting for the first time, it saves the original value to `%LOCALAPPDATA%\Glow\backup.json`. **Undo all** restores those originals, even if you've applied changes several times since, and turns off the dark mode schedule.
 
-Glow only changes settings for your own Windows account (the `HKEY_CURRENT_USER` part of the registry). The "no web results" option writes a per-user policy, which is why it needs administrator rights.
+Glow changes settings for your own Windows account (the `HKEY_CURRENT_USER` part of the registry), with three exceptions:
+- "No web results" writes a per-user policy, which needs administrator rights.
+- GPU scheduling is a setting for the whole PC, which also needs administrator rights.
+- The power plan is switched with Windows' own `powercfg` tool. Undo all switches back to the plan you had.
 
 If Windows refuses a change (newer Windows 11 versions lock the Widgets setting, for example), Glow tells you, with a tip on where to change it in Settings instead.
 

@@ -80,6 +80,7 @@ $script:TweakCache = $null
 $script:LooksCache = $null
 $script:BrushCache = @{}
 $script:LookCountText = @{}
+$script:InfoCards = @()
 $script:Batch = 0
 $script:ButtonUpdates = 0
 $script:HasBackup = $false
@@ -150,18 +151,20 @@ function New-Setting {
         [string]$CleanupKey = '',
         # For Type BinaryBit: which byte of the binary value, and which bit.
         [int]$Index = -1,
-        [int]$Mask = 0
+        [int]$Mask = 0,
+        # For Type ListItem: the entry inside a 'name=value;name=value;' string.
+        [string]$Key = ''
     )
     [pscustomobject]@{
         Path = $Path; Name = $Name; On = $On; Default = $Default
-        Type = $Type; CleanupKey = $CleanupKey; Index = $Index; Mask = $Mask
+        Type = $Type; CleanupKey = $CleanupKey; Index = $Index; Mask = $Mask; Key = $Key
     }
 }
 
 function New-Tweak {
     param(
         [string]$Id,
-        [ValidateSet('Taskbar', 'Effects', 'Declutter')][string]$Group,
+        [ValidateSet('Taskbar', 'Effects', 'Declutter', 'Gaming')][string]$Group,
         [string]$Title,
         [string]$Description,
         [object[]]$Settings,
@@ -368,6 +371,51 @@ function Get-Tweaks {
             -Title 'Full right-click menu' `
             -Description 'Right-click shows every option straight away, without "Show more options".' `
             -Settings @(New-Setting "$menuKey\InprocServer32" '' '' $null -Type String -CleanupKey $menuKey)
+
+        # --- Gaming ----------------------------------------------------------
+        New-Tweak -Id 'game-mode' -NoRestart -Group Gaming `
+            -Title 'Game Mode' `
+            -Description 'Windows gives the game priority and holds back updates and notifications while you play. On by default; this makes sure it is.' `
+            -Settings @(New-Setting 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 1 1)
+
+        New-Tweak -Id 'no-game-recording' -NoRestart -Group Gaming `
+            -Title 'No background game recording' `
+            -Description 'Stops Xbox Game Bar capturing gameplay in the background, which costs FPS whenever it is on. You can still take screenshots.' `
+            -Settings @(
+                New-Setting 'HKCU:\System\GameConfigStore' 'GameDVR_Enabled' 0 1
+                New-Setting 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' 'AppCaptureEnabled' 0 1
+                New-Setting 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' 'HistoricalCaptureEnabled' 0 0
+            )
+
+        New-Tweak -Id 'windowed-games' -NoRestart -Group Gaming -Win11Only `
+            -Title 'Optimizations for windowed games' `
+            -Description 'Older DirectX games in windowed or borderless mode run with less lag and often more FPS. Takes effect the next time you start a game.' `
+            -Settings @(New-Setting 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' 'DirectXUserGlobalSettings' '1' '0' -Type ListItem -Key 'SwapEffectUpgradeEnable')
+
+        New-Tweak -Id 'power-plan' -NoRestart -Group Gaming `
+            -Title 'High performance power plan' `
+            -Description 'Keeps the processor at full speed instead of saving power. Can raise and steady FPS in CPU-heavy games, but uses more power and makes laptops run warmer.' `
+            -Hint 'Your PC may only have the Balanced plan (common on laptops). Use Settings > System > Power > Power mode > Best performance instead.' `
+            -Settings @(New-Setting 'powercfg' 'active scheme' '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c' '381b4222-f694-41f0-9685-ff5bb260df2e' -Type PowerPlan)
+
+        New-Tweak -Id 'gpu-scheduling' -NoRestart -Group Gaming -NeedsAdmin `
+            -Title 'Hardware-accelerated GPU scheduling' `
+            -Description 'Lets the graphics card manage its own memory. Helps some games and does nothing for others; needs a recent graphics card and driver. Takes effect after you restart your PC.' `
+            -Settings @(New-Setting 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode' 2 1)
+
+        New-Tweak -Id 'no-background-apps' -NoRestart -Group Gaming `
+            -Title 'Stop apps running in the background' `
+            -Description 'Store apps stop running when you are not using them, leaving a little more for games. Newer Windows 11 versions may ignore this.' `
+            -Settings @(New-Setting 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' 'GlobalUserDisabled' 1 0)
+
+        New-Tweak -Id 'no-mouse-acceleration' -NoRestart -Group Gaming `
+            -Title 'No mouse acceleration' `
+            -Description 'The pointer moves the same distance however fast you move the mouse, for steadier aim. Not an FPS change. Takes effect after you sign out and back in.' `
+            -Settings @(
+                New-Setting 'HKCU:\Control Panel\Mouse' 'MouseSpeed' '0' '1' -Type String
+                New-Setting 'HKCU:\Control Panel\Mouse' 'MouseThreshold1' '0' '6' -Type String
+                New-Setting 'HKCU:\Control Panel\Mouse' 'MouseThreshold2' '0' '10' -Type String
+            )
     )
     $script:TweakCache
 }
@@ -376,10 +424,56 @@ function Get-Tweaks {
 # State, apply and undo
 # ---------------------------------------------------------------------------
 
+# The power plan in use, as a lowercase GUID.
+function Get-ActivePowerScheme {
+    $out = (powercfg.exe /getactivescheme) -join ' '
+    if ($out -match '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}') {
+        return $Matches[0].ToLowerInvariant()
+    }
+    throw "Couldn't read the power plan."
+}
+
+function Set-ActivePowerScheme([string]$Guid) {
+    $out = powercfg.exe /setactive $Guid 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Windows couldn't switch to that power plan. $out" }
+}
+
+# 'a=1;b=2;' <-> ordered name/value pairs.
+function ConvertFrom-ListValue([string]$Text) {
+    $map = [ordered]@{}
+    foreach ($part in "$Text".Split(';')) {
+        $i = $part.IndexOf('=')
+        if ($i -gt 0) { $map[$part.Substring(0, $i).Trim()] = $part.Substring($i + 1).Trim() }
+    }
+    $map
+}
+
+function ConvertTo-ListValue($Map) {
+    -join ($Map.Keys | ForEach-Object { "$_=$($Map[$_]);" })
+}
+
+# What a setting holds now, in the shape Get-RegValue returns.
+function Get-SettingRaw($Setting) {
+    if ($Setting.Type -eq 'PowerPlan') {
+        return [pscustomobject]@{ Exists = $true; Value = (Get-ActivePowerScheme); Kind = 'PowerPlan' }
+    }
+    Get-RegValue $Setting.Path $Setting.Name
+}
+
 function Get-TweakState {
     param($Tweak)
     foreach ($s in $Tweak.Settings) {
+        if ($s.Type -eq 'PowerPlan') {
+            try { if ((Get-ActivePowerScheme) -ne $s.On) { return $false } } catch { return $false }
+            continue
+        }
         $cur = Get-RegValue $s.Path $s.Name
+        if ($s.Type -eq 'ListItem') {
+            $map = ConvertFrom-ListValue $(if ($cur.Exists) { [string]$cur.Value } else { '' })
+            $val = if ($map.Contains($s.Key)) { $map[$s.Key] } else { $s.Default }
+            if ("$val" -ne "$($s.On)") { return $false }
+            continue
+        }
         if ($s.Type -eq 'BinaryBit') {
             if (-not $cur.Exists -or @($cur.Value).Count -le $s.Index) { return $false }
             if (($cur.Value[$s.Index] -band $s.Mask) -eq 0) { return $false }
@@ -396,7 +490,16 @@ function Set-Tweak {
     $errors = @()
     foreach ($s in $Tweak.Settings) {
         try {
-            if ($s.Type -eq 'BinaryBit') {
+            if ($s.Type -eq 'PowerPlan') {
+                Set-ActivePowerScheme $(if ($Enable) { $s.On } else { $s.Default })
+            }
+            elseif ($s.Type -eq 'ListItem') {
+                $cur = Get-RegValue $s.Path $s.Name
+                $map = ConvertFrom-ListValue $(if ($cur.Exists) { [string]$cur.Value } else { '' })
+                $map[$s.Key] = if ($Enable) { $s.On } else { $s.Default }
+                Set-RegValue $s.Path $s.Name (ConvertTo-ListValue $map) 'String'
+            }
+            elseif ($s.Type -eq 'BinaryBit') {
                 $cur = Get-RegValue $s.Path $s.Name
                 if (-not $cur.Exists -or @($cur.Value).Count -le $s.Index) {
                     throw "Windows hasn't created this setting yet."
@@ -448,7 +551,7 @@ function Save-Backup {
         foreach ($s in $t.Settings) {
             $k = "$($s.Path)|$($s.Name)"
             if ($seen.ContainsKey($k)) { continue }
-            $cur = Get-RegValue $s.Path $s.Name
+            $cur = Get-SettingRaw $s
             [void]$entries.Add([pscustomobject]@{
                     Path = $s.Path; Name = $s.Name; Exists = $cur.Exists
                     Value = $cur.Value; Kind = $cur.Kind; CleanupKey = $s.CleanupKey
@@ -469,7 +572,10 @@ function Restore-Backup {
     $errors = @()
     foreach ($e in Read-Backup) {
         try {
-            if ($e.Exists) {
+            if ($e.Kind -eq 'PowerPlan') {
+                Set-ActivePowerScheme $e.Value
+            }
+            elseif ($e.Exists) {
                 $v = $e.Value
                 if ($e.Kind -eq 'Binary') { $v = [byte[]]@($v) }
                 elseif ($e.Kind -eq 'MultiString') { $v = [string[]]@($v) }
@@ -763,6 +869,14 @@ function Get-Looks {
         [pscustomobject]@{
             Id = 'wallpaper'; Name = 'Wallpaper first'; Accent = $null; Switches = $wallpaper
             Description = 'Made for Wallpaper Engine: no desktop icons, a taskbar that hides itself, dark see-through menus.'
+        }
+        [pscustomobject]@{
+            Id = 'max-fps'; Name = 'Max FPS'; Accent = $null
+            Description = 'Game Mode on, no background recording, windowed-game optimizations, the high performance power plan and no background apps. Leaves your look alone.'
+            Switches = @{
+                'game-mode' = $true; 'no-game-recording' = $true; 'windowed-games' = $true
+                'power-plan' = $true; 'no-background-apps' = $true; 'gpu-scheduling' = $true
+            }
         }
         [pscustomobject]@{
             Id = 'classic'; Name = 'Classic'; Accent = '#0078D4'
@@ -1145,6 +1259,7 @@ function Get-WindowXaml {
         <RadioButton x:Name="NavTaskbar" Style="{StaticResource NavButton}" Content="Taskbar &amp; Start"/>
         <RadioButton x:Name="NavEffects" Style="{StaticResource NavButton}" Content="Window effects"/>
         <RadioButton x:Name="NavDeclutter" Style="{StaticResource NavButton}" Content="Declutter"/>
+        <RadioButton x:Name="NavGaming" Style="{StaticResource NavButton}" Content="Gaming"/>
       </WrapPanel>
       <Grid Grid.Column="1" Width="190" VerticalAlignment="Center" Margin="12,0,0,0">
         <TextBox x:Name="SearchBox" Padding="10,6" Background="#1E1E2A" Foreground="#ECECF4"
@@ -1599,7 +1714,7 @@ function Use-Look($Look) {
     $skipped = @(Set-Choices -Switches $Look.Switches -Accent $Look.Accent)
     $msg = "Picked the $($Look.Name) look. Click Apply to use it."
     if ((Get-PendingCount) -eq 0) { $msg = "You already have the $($Look.Name) look." }
-    if ($skipped) { $msg += "`nNot available on this PC: " + ($skipped -join ', ') }
+    if ($skipped) { $msg += "`nSkipped (Windows 11 only, or click Run as admin first): " + ($skipped -join ', ') }
     Set-Status $msg
 }
 
@@ -1619,6 +1734,58 @@ function Test-Match([string]$Text, [string]$Query) {
     $Text.IndexOf($Query, [StringComparison]::OrdinalIgnoreCase) -ge 0
 }
 
+function New-InfoCard {
+    param([string]$Title, [string[]]$Lines)
+    $panel = [Windows.Controls.StackPanel]::new()
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Title
+    $t.FontSize = 14
+    $t.FontWeight = [Windows.FontWeights]::SemiBold
+    [void]$panel.Children.Add($t)
+    foreach ($line in $Lines) {
+        $l = [Windows.Controls.TextBlock]::new()
+        $l.Text = $line
+        $l.Foreground = ConvertTo-Brush '#B8B8CC'
+        $l.FontSize = 12
+        $l.TextWrapping = 'Wrap'
+        $l.Margin = '0,4,0,0'
+        [void]$panel.Children.Add($l)
+    }
+    $card = [Windows.Controls.Border]::new()
+    $card.CornerRadius = '10'
+    $card.Background = ConvertTo-Brush '#22203A'
+    $card.BorderBrush = ConvertTo-Brush '#3A3466'
+    $card.BorderThickness = '1'
+    $card.Padding = '16,12'
+    $card.Margin = '0,0,0,8'
+    $card.Child = $panel
+    $card
+}
+
+# Tips that Glow can't switch for you, shown on a tab and found by search.
+function Get-InfoCards {
+    @(
+        [pscustomobject]@{
+            Group = 'Gaming'; Title = 'Biggest win: pause Wallpaper Engine while you play'
+            Lines = @(
+                'A moving wallpaper keeps using your graphics card during games. In Wallpaper Engine, open Settings > Performance and set:'
+                '  Other application focused: Pause'
+                '  Other application maximized: Pause'
+                '  Other application fullscreen: Stop (free memory)'
+                'This usually gives back more FPS than any Windows setting.'
+            )
+        }
+        [pscustomobject]@{
+            Group = 'Gaming'; Title = 'Also worth checking'
+            Lines = @(
+                'Update your graphics driver from NVIDIA, AMD or Intel.'
+                'Plug a gaming laptop in: most run much slower on battery.'
+                "In each game, lower the setting that costs most (usually shadows or resolution) before anything else."
+            )
+        }
+    )
+}
+
 # Shows the current tab, or everything that matches the search box.
 function Update-Visibility {
     $q = $script:SearchBox.Text.Trim()
@@ -1635,6 +1802,12 @@ function Update-Visibility {
     $scheduleVisible = if ($q) { Test-Match 'Dark mode schedule light evening morning night automatic time' $q } else { $script:CurrentGroup -eq 'Effects' }
     $script:ScheduleCard.Visibility = if ($scheduleVisible) { 'Visible' } else { 'Collapsed' }
     if ($scheduleVisible) { $shown++ }
+    foreach ($c in $script:InfoCards) {
+        $info = $c.Tag
+        $visible = if ($q) { Test-Match "$($info.Title) $($info.Lines -join ' ')" $q } else { $script:CurrentGroup -eq $info.Group }
+        $c.Visibility = if ($visible) { 'Visible' } else { 'Collapsed' }
+        if ($visible) { $shown++ }
+    }
     foreach ($c in $script:LookCards) {
         $visible = if ($q) { Test-Match "$($c.Tag.Name) $($c.Tag.Description) look" $q } else { $script:CurrentGroup -eq 'Looks' }
         $c.Visibility = if ($visible) { 'Visible' } else { 'Collapsed' }
@@ -1838,7 +2011,17 @@ function Show-GlowWindow {
     $script:AccentCard = New-AccentCard -Window $script:Window
     $script:ScheduleCard = New-ScheduleCard -Window $script:Window
     $lastEffects = (Get-Tweaks | Where-Object Group -eq 'Effects' | Select-Object -Last 1).Id
+    $firstGaming = (Get-Tweaks | Where-Object Group -eq 'Gaming' | Select-Object -First 1).Id
+    $script:InfoCards = @()
     foreach ($t in Get-Tweaks) {
+        if ($t.Id -eq $firstGaming) {
+            foreach ($info in Get-InfoCards) {
+                $card = New-InfoCard -Title $info.Title -Lines $info.Lines
+                $card.Tag = $info
+                [void]$list.Children.Add($card)
+                $script:InfoCards += $card
+            }
+        }
         $unavailable = Get-Availability $t $script:IsWin11 $isAdmin
         if ($unavailable -eq 'needs administrator') { $unavailable = 'click Run as admin to use this' }
         $row = New-TweakRow -Window $script:Window -Tweak $t -Unavailable $unavailable
@@ -1865,6 +2048,7 @@ function Show-GlowWindow {
     $script:Window.FindName('NavTaskbar').Add_Checked({ Show-Group 'Taskbar' })
     $script:Window.FindName('NavEffects').Add_Checked({ Show-Group 'Effects' })
     $script:Window.FindName('NavDeclutter').Add_Checked({ Show-Group 'Declutter' })
+    $script:Window.FindName('NavGaming').Add_Checked({ Show-Group 'Gaming' })
     $script:ApplyButton.Add_Click({ Invoke-Apply })
     $script:UndoButton.Add_Click({ Invoke-Undo })
     $script:Window.FindName('RecommendedButton').Add_Click({ Invoke-Recommended })
