@@ -95,6 +95,19 @@ function Save-Picture([string]$Name) {
     $stream = [IO.File]::Create($file)
     try { $png.Save($stream) } finally { $stream.Dispose() }
     Note "Saved $Name.png ($w x $h)"
+    # Also print it into the log as text, so the picture can be read
+    # where the saved files can't be downloaded.
+    if ($env:GLOW_PRINT_PICTURES) {
+        $jpg = [Windows.Media.Imaging.JpegBitmapEncoder]::new()
+        $jpg.QualityLevel = 85
+        $jpg.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+        $mem = [IO.MemoryStream]::new()
+        $jpg.Save($mem)
+        $text = [Convert]::ToBase64String($mem.ToArray())
+        Write-Host "GLOWPIC-BEGIN $Name"
+        for ($i = 0; $i -lt $text.Length; $i += 4000) { Write-Host ('GLOWPIC ' + $text.Substring($i, [Math]::Min(4000, $text.Length - $i))) }
+        Write-Host "GLOWPIC-END $Name"
+    }
 }
 
 function Get-Status { [string]$script:StatusText.Text }

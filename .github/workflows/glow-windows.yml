@@ -24,6 +24,8 @@ jobs:
       - name: Build the real window and take screenshots
         if: always()
         shell: cmd
+        env:
+          GLOW_PRINT_PICTURES: '1'
         run: powershell -NoProfile -STA -ExecutionPolicy Bypass -File glow\tests\Window.Smoke.ps1 -OutDir "%RUNNER_TEMP%\glow-screenshots"
 
       - name: Save screenshots
