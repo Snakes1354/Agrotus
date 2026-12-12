@@ -155,6 +155,17 @@ Setup files, looks and **Recommended** never touch your startup apps: they diffe
 
 Options marked *(11)* are greyed out on Windows 10.
 
+### Use less memory and CPU
+
+The **Use less memory and CPU** card in Gaming has a live meter: how much memory Windows is using, out of how much, and how many programs are running. Click **Use less** and Glow switches off what Windows keeps running in the background:
+
+- Edge preloading at sign-in, and Edge staying in the background after you close it
+- Widgets (button and the panel itself), and Copilot
+- the telemetry service
+- background Store apps, background game recording and uploading updates to other PCs
+
+Widgets and the telemetry service need **Run as admin**. The meter then shows how it compares with before. Some of the saving only shows after a restart, and memory use always goes up and down with what you have open. **Put it back** (or **Undo all**) switches back on exactly what Use less switched off. Each of these is also an option of its own that you can switch on and off. From the command line: `-UseLess on`, `-UseLess off`, `-UseLess status`.
+
 ### What to expect from the gaming options
 
 Windows settings can't add much speed to a game that's already limited by your graphics card. They help most when something is taking resources in the background (recording, a moving wallpaper, background apps) or when the PC is saving power. Glow leaves out popular "FPS boost" tweaks that don't work on current Windows or that trade away security.
@@ -217,6 +228,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Keep on` / `-Keep off` turn Keep my settings on and off; `-Keep now` puts your setup back straight away.
 - `-Glass clear`, `-Glass frosted` or `-Glass milky` sets the glass taskbar's strength and switches it on.
 - `-RestartTaskbar` restarts the taskbar.
+- `-UseLess on` / `-UseLess off` switch Use less memory and CPU on and off; `-UseLess status` shows the memory meter.
 - `-Clean` cleans up junk files and prints how much space it freed.
 - `-RemoveApps list` shows the preinstalled apps Glow can remove; `-RemoveApps Clipchamp,News` or `-RemoveApps all` removes them.
 - `-RestorePoint` makes a Windows restore point (run as administrator).

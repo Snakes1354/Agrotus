@@ -178,6 +178,24 @@ else {
     }
 }
 
+Write-Host 'Use less, for real'
+$r = Invoke-Glow @('-UseLess', 'on', '-NoRestart')
+Check '-UseLess on' ($r.Code -eq 0) "exit $($r.Code): $($r.Text)"
+Write-Host $r.Text
+foreach ($id in $script:UseLessIds) {
+    $t = Get-Tweak $id
+    if (Get-Availability $t $isWin11 $true) { continue }
+    Check "Use less switched on $id" (Get-TweakState $t)
+}
+Check 'the telemetry service is stopped' ((Get-Service DiagTrack -ErrorAction SilentlyContinue).Status -ne 'Running') "$((Get-Service DiagTrack -ErrorAction SilentlyContinue).Status)"
+Check 'Widgets is not running' (-not (Get-Process -Name Widgets -ErrorAction SilentlyContinue))
+$r = Invoke-Glow @('-UseLess', 'status')
+Check '-UseLess status shows the meter and the before' ($r.Code -eq 0 -and $r.Text -match 'Windows is using' -and $r.Text -match 'Before Use less') $r.Text
+Write-Host $r.Text
+$r = Invoke-Glow @('-UseLess', 'off', '-NoRestart')
+Check '-UseLess off' ($r.Code -eq 0 -and -not (Get-TweakState (Get-Tweak 'edge-no-startup-boost')) -and -not (Get-TweakState (Get-Tweak 'no-telemetry-service'))) "exit $($r.Code): $($r.Text)"
+Start-Service DiagTrack -ErrorAction SilentlyContinue
+
 Write-Host 'Tidy up, for real'
 $junkDir = Join-Path ([IO.Path]::GetTempPath()) 'glow-real-junk'
 New-Item -ItemType Directory -Path $junkDir -Force | Out-Null

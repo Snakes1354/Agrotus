@@ -1858,6 +1858,42 @@ Test 'restore point: needs admin, and puts the once-a-day limit back' {
     Assert (-not (Get-RegValue 'HKLM:\Software\Microsoft\Windows NT\CurrentVersion\SystemRestore' 'SystemRestorePointCreationFrequency').Exists) 'limit put back after a failure'
 }
 
+Test 'use less: switches background things off, remembers before, puts back only its own changes' {
+    $script:MemNow = [pscustomobject]@{ UsedBytes = 6GB; TotalBytes = 16GB; Processes = 240 }
+    function Get-MemoryUse { $script:MemNow }
+    function Stop-BackgroundExtras { param([bool]$IsAdmin) $script:Stopped = $true }
+    [void](Set-Tweak (Tweak 'no-game-recording') $true)
+    $r = Enable-UseLess -IsWin11 $true -IsAdmin $true
+    foreach ($id in $script:UseLessIds) { Assert (Get-TweakState (Tweak $id)) "$id should be on" }
+    Assert ($script:Stopped) 'background things closed straight away'
+    Assert (@($r.Changed) -notcontains 'no-game-recording') 'already on: not counted as changed'
+    Assert (@($r.Changed).Count -eq $script:UseLessIds.Count - 1) "changed: $(@($r.Changed) -join ',')"
+    $state = Get-UseLessState
+    Assert ([double]$state.BeforeBytes -eq 6GB -and $state.BeforeProcesses -eq 240) 'before remembered'
+    $script:MemNow = [pscustomobject]@{ UsedBytes = 5GB; TotalBytes = 16GB; Processes = 225 }
+    $text = Format-MemoryText -Now (Get-MemoryUse) -State $state
+    Assert ($text -like '*5.0 GB of 16.0 GB*31%*225 programs*') "meter: $text"
+    Assert ($text -like '*Now 1.0 GB less and 15 fewer programs*') "saving: $text"
+    # A second click keeps the first 'before'.
+    $script:MemNow = [pscustomobject]@{ UsedBytes = 4GB; TotalBytes = 16GB; Processes = 200 }
+    [void](Enable-UseLess -IsWin11 $true -IsAdmin $true)
+    Assert ([double](Get-UseLessState).BeforeBytes -eq 6GB) 'first before kept'
+    [void](Disable-UseLess -IsWin11 $true -IsAdmin $true)
+    Assert (-not (Get-UseLessState)) 'state cleared'
+    Assert (-not (Get-TweakState (Tweak 'edge-no-startup-boost'))) 'Edge put back'
+    Assert (-not (Get-TweakState (Tweak 'no-telemetry-service'))) 'telemetry put back'
+    Assert (Get-TweakState (Tweak 'no-game-recording')) 'what you had on yourself stays on'
+    # Without admin: the admin ones wait.
+    $r = Enable-UseLess -IsWin11 $true -IsAdmin $false
+    Assert (-not (Get-TweakState (Tweak 'no-widgets-service'))) 'needs admin'
+    Assert (Get-TweakState (Tweak 'edge-no-background')) 'the rest works without admin'
+    Assert ((Invoke-GlowCommand -UseLess off -NoRestart 6>$null) -eq 0) '-UseLess off'
+    Assert (-not (Get-TweakState (Tweak 'edge-no-background'))) '-UseLess off puts back'
+    Assert ((Invoke-GlowCommand -UseLess status 6>$null) -eq 0) '-UseLess status'
+    Assert ((Invoke-GlowCommand -UseLess maybe 6>$null 3>$null) -eq 1) 'bad value'
+    Assert ((Format-MemoryText -Now $null -State $null) -like "Couldn't*") 'no reading'
+}
+
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green

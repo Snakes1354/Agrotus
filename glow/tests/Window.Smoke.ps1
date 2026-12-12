@@ -320,6 +320,25 @@ Step 'Handy: Windows settings and restart the taskbar' {
     Save-Picture '12b-handy-cards'
 }
 
+Step 'use less memory: meter, Use less and Put it back' {
+    $script:Window.FindName('NavGaming').IsChecked = $true
+    Wait-Ui
+    if ($script:UseLessCard.Visibility -ne 'Visible') { throw 'the Use less card should show on Gaming' }
+    if ($script:MemoryText.Text -notlike 'Windows is using *') { throw "meter: $($script:MemoryText.Text)" }
+    if ($script:MemoryBar.Value -le 0) { throw 'the memory bar should show something' }
+    Invoke-UseLess
+    if ((Get-Status) -notlike 'Use less switched off*' -and (Get-Status) -notlike 'Everything Use less*') { throw "status: $(Get-Status)" }
+    Update-MemoryMeter
+    if ($script:MemoryText.Text -notlike '*Before Use less*') { throw "meter after: $($script:MemoryText.Text)" }
+    if ($script:UseLessBackButton.Visibility -ne 'Visible') { throw 'Put it back should show' }
+    $script:UseLessCard.BringIntoView()
+    Wait-Ui
+    Save-Picture '11b-use-less'
+    Invoke-UseLessOff
+    if ($script:UseLessBackButton.Visibility -ne 'Collapsed') { throw 'Put it back should hide' }
+    if (Get-UseLessState) { throw 'state should be gone' }
+}
+
 Step 'Handy: clean up junk, preinstalled apps, restore point' {
     $script:Window.FindName('NavHandy').IsChecked = $true
     Wait-Ui

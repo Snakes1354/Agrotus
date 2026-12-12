@@ -100,6 +100,10 @@
     names (comma-separated) or 'all' removes them.
 .PARAMETER RestorePoint
     Makes a Windows restore point (needs administrator).
+.PARAMETER UseLess
+    'on' switches off what Windows keeps running in the background (Edge
+    preloading, Widgets, Copilot, telemetry, background apps); 'off' puts
+    it back; 'status' shows memory use.
 .PARAMETER NoRestart
     With -Recommended, -Load or -Undo: don't restart the taskbar afterwards.
 
@@ -139,6 +143,7 @@ param(
     [switch]$Clean,
     [string]$RemoveApps,
     [switch]$RestorePoint,
+    [string]$UseLess,
     [switch]$NoRestart,
     [switch]$NoGui
 )
@@ -673,6 +678,21 @@ function Get-StaticTweaks {
             -Description 'Windows gives the game priority and holds back updates and notifications while you play. On by default; this makes sure it is.' `
             -Settings @(New-Setting 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 1 1)
 
+        New-Tweak -Id 'no-widgets-service' -NoRestart -Win11Only -NeedsAdmin -Group Declutter `
+            -Title 'Turn Widgets off completely' `
+            -Description "Widgets (the news and weather panel) stops running in the background at all, not just its button, so it uses no memory. Fully takes effect after a restart." `
+            -Settings @(New-Setting 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' 0 $null)
+
+        New-Tweak -Id 'no-copilot' -NoRestart -Win11Only -Group Declutter `
+            -Title 'Turn Copilot off' `
+            -Description "Switches Windows Copilot off. Newer Windows 11 versions have Copilot as a separate app instead: remove it with Remove preinstalled apps in Handy." `
+            -Settings @(New-Setting 'HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot' 1 $null)
+
+        New-Tweak -Id 'no-telemetry-service' -NoRestart -NeedsAdmin -Group Privacy `
+            -Title 'Stop the telemetry service' `
+            -Description "Windows' Connected User Experiences and Telemetry service stops running in the background, so it stops collecting and sending usage data and uses no memory. Fully takes effect after a restart." `
+            -Settings @(New-Setting 'HKLM:\SYSTEM\CurrentControlSet\Services\DiagTrack' 'Start' 4 2)
+
         New-Tweak -Id 'no-recall' -NoRestart -Win11Only -NeedsAdmin -Group Privacy `
             -Title 'No Recall snapshots' `
             -Description "Copilot+ PCs: Windows doesn't save pictures of your screen for Recall. Does nothing on other PCs." `
@@ -795,6 +815,16 @@ function Get-StaticTweaks {
             -Title 'Stop apps running in the background' `
             -Description 'Store apps stop running when you are not using them, leaving a little more for games. Newer Windows 11 versions may ignore this.' `
             -Settings @(New-Setting 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' 'GlobalUserDisabled' 1 0)
+
+        New-Tweak -Id 'edge-no-startup-boost' -NoRestart -Group Gaming `
+            -Title "Edge doesn't preload when you sign in" `
+            -Description "Microsoft Edge stops starting itself in the background at sign-in (Startup boost), so it isn't sitting in memory when you don't use it. Edge opens a moment slower. Edge's settings then say it's managed by your organization: that only means this setting was chosen for it." `
+            -Settings @(New-Setting 'HKCU:\Software\Policies\Microsoft\Edge' 'StartupBoostEnabled' 0 $null)
+
+        New-Tweak -Id 'edge-no-background' -NoRestart -Group Gaming `
+            -Title 'Edge closes fully when you close it' `
+            -Description "Edge stops running in the background after you close its last window, so it gives its memory back. Edge's settings then say it's managed by your organization." `
+            -Settings @(New-Setting 'HKCU:\Software\Policies\Microsoft\Edge' 'BackgroundModeEnabled' 0 $null)
 
         New-Tweak -Id 'no-mouse-acceleration' -NoRestart -Group Gaming `
             -Title 'No mouse acceleration' `
@@ -1253,8 +1283,15 @@ function Set-DarkSchedule {
 
 # What changed in each version, newest first. Shown on the History page,
 # and once after Glow updates itself.
-$script:GlowVersion = '2026.12.12.11'
+$script:GlowVersion = '2026.12.12.12'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.12.12'; Items = @(
+            'Use less memory and CPU (Gaming): one click switches off what Windows keeps running in the background',
+            'A live memory meter shows how much Windows uses, and how much Use less saved',
+            'New options: Edge does not preload, Edge closes fully, Widgets fully off, Copilot off, telemetry service off',
+            'Command line: -UseLess on, off or status'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.12.11'; Items = @(
             'Clean up junk files: temporary files, old Windows Update downloads, crash dumps and the Recycle Bin (Handy)',
             'Remove preinstalled apps like Candy Crush, Clipchamp and News: you pick which (Handy)',
@@ -1512,7 +1549,7 @@ $script:RemovableApps = @(
     @('Microsoft.ZuneVideo', 'Movies & TV'), @('Microsoft.549981C3F5F10', 'Cortana'), @('MicrosoftTeams', 'Teams (free, personal)')
     @('Microsoft.Windows.DevHome', 'Dev Home'), @('Microsoft.MixedReality.Portal', 'Mixed Reality Portal')
     @('Microsoft.SkypeApp', 'Skype'), @('Microsoft.Messaging', 'Messaging'), @('Microsoft.3DBuilder', '3D Builder')
-    @('Microsoft.Microsoft3DViewer', '3D Viewer'), @('Microsoft.OneConnect', 'Mobile Plans')
+    @('Microsoft.Microsoft3DViewer', '3D Viewer'), @('Microsoft.OneConnect', 'Mobile Plans'), @('Microsoft.Copilot', 'Copilot')
 )
 function Get-AllAppPackages { @(Get-AppxPackage -ErrorAction Stop) }
 
@@ -1571,6 +1608,109 @@ function New-GlowRestorePoint {
         else { Remove-RegValue $key 'SystemRestorePointCreationFrequency' '' }
     }
     Add-HistoryEntry -Source 'Restore point' -Items @("Made the restore point '$Description'")
+}
+
+# --- Use less: Windows uses less memory and CPU --------------------------------
+# The options that stop things running in the background.
+$script:UseLessIds = @(
+    'no-background-apps', 'no-game-recording', 'no-update-sharing', 'edge-no-startup-boost', 'edge-no-background',
+    'hide-widgets', 'no-widgets-service', 'no-copilot', 'no-telemetry-service'
+)
+
+# How much memory Windows is using now: @{ UsedBytes; TotalBytes; Processes }, or $null.
+function Get-MemoryUse {
+    try {
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+        $total = [double]$os.TotalVisibleMemorySize * 1KB
+        [pscustomobject]@{
+            UsedBytes  = $total - [double]$os.FreePhysicalMemory * 1KB
+            TotalBytes = $total
+            Processes  = @(Get-Process -ErrorAction SilentlyContinue).Count
+        }
+    }
+    catch { $null }
+}
+
+function Get-UseLessPath { Join-Path $script:DataDir 'use-less.json' }
+# @{ Changed; BeforeBytes; BeforeProcesses; At } while Use less is on, else $null.
+function Get-UseLessState {
+    $path = Get-UseLessPath
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try { Get-Content -LiteralPath $path -Raw | ConvertFrom-Json } catch { $null }
+}
+
+# Closes what the options just switched off, so the memory comes back now
+# instead of after a restart. Edge is only closed when none of its windows
+# are open.
+function Stop-BackgroundExtras {
+    param([bool]$IsAdmin)
+    if (Get-TweakState (Get-Tweak 'no-widgets-service')) {
+        Get-Process -Name 'Widgets', 'WidgetService' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+    if (Get-TweakState (Get-Tweak 'edge-no-background')) {
+        $edge = @(Get-Process -Name 'msedge' -ErrorAction SilentlyContinue)
+        if ($edge -and -not ($edge | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })) {
+            $edge | Stop-Process -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($IsAdmin -and (Get-TweakState (Get-Tweak 'no-telemetry-service'))) {
+        try { Stop-Service -Name 'DiagTrack' -Force -ErrorAction Stop } catch { }
+    }
+}
+
+# Switches on every Use less option this PC can use. Returns @{ Result;
+# Before; Changed }; Undo all or Disable-UseLess puts it back.
+function Enable-UseLess {
+    param([bool]$IsWin11, [bool]$IsAdmin)
+    $before = Get-MemoryUse
+    $desired = @{}
+    $changed = @()
+    foreach ($id in $script:UseLessIds) {
+        $t = Get-Tweak $id
+        $desired[$id] = $true
+        if (-not (Get-TweakState $t) -and -not (Get-Availability $t $IsWin11 $IsAdmin)) { $changed += $id }
+    }
+    $result = Invoke-Changes -Desired $desired -IsWin11 $IsWin11 -IsAdmin $IsAdmin -Source 'Use less'
+    try { Stop-BackgroundExtras -IsAdmin $IsAdmin } catch { }
+    $old = Get-UseLessState
+    if ($old) { $changed = @(@($old.Changed) + $changed | Select-Object -Unique) }
+    if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+    $state = [ordered]@{
+        Changed         = @($changed)
+        BeforeBytes     = $(if ($old) { $old.BeforeBytes } elseif ($before) { $before.UsedBytes } else { 0 })
+        BeforeProcesses = $(if ($old) { $old.BeforeProcesses } elseif ($before) { $before.Processes } else { 0 })
+        At              = $(if ($old) { $old.At } else { (Get-Date).ToString('o') })
+    }
+    ConvertTo-Json -InputObject $state | Set-Content -LiteralPath (Get-UseLessPath) -Encoding UTF8
+    [pscustomobject]@{ Result = $result; Before = $before; Changed = $changed }
+}
+
+# Puts back the options Use less switched on (only those).
+function Disable-UseLess {
+    param([bool]$IsWin11, [bool]$IsAdmin)
+    $state = Get-UseLessState
+    $desired = @{}
+    if ($state) { foreach ($id in @($state.Changed)) { if ($id) { $desired[[string]$id] = $false } } }
+    $result = Invoke-Changes -Desired $desired -IsWin11 $IsWin11 -IsAdmin $IsAdmin -Source 'Use less off'
+    Remove-Item -LiteralPath (Get-UseLessPath) -Force -ErrorAction SilentlyContinue
+    $result
+}
+
+# What the meter says: memory in use now, and compared with before Use less.
+function Format-MemoryText {
+    param($Now, $State)
+    if (-not $Now) { return "Couldn't read how much memory Windows is using." }
+    $pct = if ($Now.TotalBytes) { [math]::Round($Now.UsedBytes / $Now.TotalBytes * 100) } else { 0 }
+    $text = "Windows is using $(Format-Size $Now.UsedBytes) of $(Format-Size $Now.TotalBytes) memory ($pct%), with $($Now.Processes) programs running."
+    if ($State -and $State.BeforeBytes) {
+        $saved = [double]$State.BeforeBytes - $Now.UsedBytes
+        $fewer = [int]$State.BeforeProcesses - $Now.Processes
+        $text += "`nBefore Use less: $(Format-Size $State.BeforeBytes) and $($State.BeforeProcesses) programs. "
+        if ($saved -gt 0) { $text += "Now $(Format-Size $saved) less" } else { $text += 'Memory use goes up and down with what you have open' }
+        if ($fewer -gt 0) { $text += " and $fewer fewer programs" }
+        $text += '. Some changes only free memory after you restart the PC.'
+    }
+    $text
 }
 
 # Why a tweak can't be used on this PC, or '' when it can.
@@ -2374,7 +2514,7 @@ function Invoke-GlowCommand {
         [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle, [string[]]$Reset,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
         [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Share, [string]$SaveLook, [string]$Play, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart,
-        [switch]$Clean, [string]$RemoveApps, [switch]$RestorePoint
+        [switch]$Clean, [string]$RemoveApps, [switch]$RestorePoint, [string]$UseLess
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -2382,6 +2522,26 @@ function Invoke-GlowCommand {
     if ($Accent) {
         try { $Accent = ConvertTo-AccentHex $Accent }
         catch { Write-Warning $_.Exception.Message; return 1 }
+    }
+
+    if ($UseLess) {
+        switch ($UseLess) {
+            'on' {
+                $r = Enable-UseLess -IsWin11 $isWin11 -IsAdmin $isAdmin
+                if ($r.Result.Changed -and $r.Result.NeedsRestart -and -not $NoRestart) { Restart-Explorer }
+                Write-Host "Use less is on: switched off $(@($r.Changed).Count) things running in the background."
+                if ($r.Result.Skipped) { foreach ($k in $r.Result.Skipped) { Write-Warning "Skipped $k" } }
+            }
+            'off' {
+                $r = Disable-UseLess -IsWin11 $isWin11 -IsAdmin $isAdmin
+                if ($r.Changed -and $r.NeedsRestart -and -not $NoRestart) { Restart-Explorer }
+                Write-Host 'Use less is off: everything it switched off is back.'
+            }
+            'status' { }
+            default { Write-Warning "Use -UseLess on, off or status."; return 1 }
+        }
+        Write-Host (Format-MemoryText -Now (Get-MemoryUse) -State (Get-UseLessState))
+        return 0
     }
 
     if ($Clean) {
@@ -4499,6 +4659,73 @@ $script:SettingsLinks = @(
     @('Game Mode', 'ms-settings:gaming-gamemode'), @('Storage', 'ms-settings:storagesense'), @('Windows Update', 'ms-settings:windowsupdate')
 )
 # --- Tidy up cards ----------------------------------------------------------
+# --- Use less card: a memory meter and one button ----------------------------
+function New-UseLessCard {
+    param($Window)
+    $shell = New-CardShell 'Use less memory and CPU' "One click switches off what Windows keeps running in the background: Edge preloading, Widgets, Copilot, the telemetry service, background apps and game recording. Undo all, or Put it back, switches them on again. Click Run as admin first to include Widgets and the telemetry service."
+    $script:MemoryBar = [Windows.Controls.ProgressBar]::new()
+    $script:MemoryBar.Height = 8
+    $script:MemoryBar.Maximum = 100
+    $script:MemoryBar.Margin = '0,0,0,6'
+    $script:MemoryBar.Foreground = $Window.FindResource('AccentGlow')
+    $script:MemoryBar.Background = ConvertTo-Brush '#262636'
+    $script:MemoryBar.BorderThickness = 0
+    [void]$shell.Panel.Children.Add($script:MemoryBar)
+    $script:MemoryText = [Windows.Controls.TextBlock]::new()
+    $script:MemoryText.Foreground = ConvertTo-Brush '#C8C8DA'
+    $script:MemoryText.TextWrapping = 'Wrap'
+    $script:MemoryText.Margin = '0,0,0,10'
+    [void]$shell.Panel.Children.Add($script:MemoryText)
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $script:UseLessButton = New-SmallButton $Window 'Use less'
+    $script:UseLessButton.Add_Click({ Invoke-UseLess })
+    $script:UseLessBackButton = New-SmallButton $Window 'Put it back'
+    $script:UseLessBackButton.Add_Click({ Invoke-UseLessOff })
+    [void]$row.Children.Add($script:UseLessButton)
+    [void]$row.Children.Add($script:UseLessBackButton)
+    [void]$shell.Panel.Children.Add($row)
+    Update-MemoryMeter
+    # The meter follows along while Glow is open; reading it costs almost nothing.
+    $script:MemoryTimer = [Windows.Threading.DispatcherTimer]::new()
+    $script:MemoryTimer.Interval = [TimeSpan]::FromSeconds(3)
+    $script:MemoryTimer.Add_Tick({ if ($script:Window.IsVisible -and $script:Window.WindowState -ne 'Minimized') { Update-MemoryMeter } })
+    $script:MemoryTimer.Start()
+    $shell.Card
+}
+function Update-MemoryMeter {
+    $now = Get-MemoryUse
+    $state = Get-UseLessState
+    $script:MemoryText.Text = Format-MemoryText -Now $now -State $state
+    if ($now -and $now.TotalBytes) { $script:MemoryBar.Value = $now.UsedBytes / $now.TotalBytes * 100 }
+    $script:UseLessBackButton.Visibility = if ($state) { 'Visible' } else { 'Collapsed' }
+    $script:UseLessButton.Content = if ($state) { 'Use even less' } else { 'Use less' }
+}
+function Invoke-UseLess {
+    try {
+        $r = Enable-UseLess -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin
+        if ($r.Result.Changed -and $r.Result.NeedsRestart) { Restart-Explorer }
+        foreach ($row in $script:Rows) { $row.Tweak = Get-Tweak $row.Tweak.Id }
+        Update-RowsKeepingChoices
+        Update-MemoryMeter
+        $msg = if ($r.Changed) { "Use less switched off $(@($r.Changed).Count) things running in the background. The meter shows what it saves; some of it only after a restart." } else { 'Everything Use less does is already done.' }
+        if ($r.Result.Skipped) { $msg += ' Not available: ' + ($r.Result.Skipped -join ', ') }
+        Set-Status $msg
+    }
+    catch { Set-Status "Couldn't use less: $($_.Exception.Message)" }
+}
+function Invoke-UseLessOff {
+    try {
+        $r = Disable-UseLess -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin
+        if ($r.Changed -and $r.NeedsRestart) { Restart-Explorer }
+        foreach ($row in $script:Rows) { $row.Tweak = Get-Tweak $row.Tweak.Id }
+        Update-RowsKeepingChoices
+        Update-MemoryMeter
+        Set-Status 'Put back everything Use less switched off.'
+    }
+    catch { Set-Status "Couldn't put it back: $($_.Exception.Message)" }
+}
+
 function New-CleanCard {
     param($Window)
     $shell = New-CardShell 'Clean up junk files' 'Temporary files, old Windows Update downloads, crash dumps and the Recycle Bin. Only files older than a day go, and files in use stay. Your documents, downloads and games are never touched.'
@@ -5333,6 +5560,9 @@ function Initialize-GlowWindow {
             $checkup = New-CheckupCard -Window $script:Window
             [void]$list.Children.Add($checkup)
             Add-ExtraCard $checkup 'Gaming' 'FPS check-up check up driver battery memory wallpaper engine slow games'
+            $script:UseLessCard = New-UseLessCard -Window $script:Window
+            [void]$list.Children.Add($script:UseLessCard)
+            Add-ExtraCard $script:UseLessCard 'Gaming' 'Use less memory ram cpu background edge widgets copilot telemetry faster lighter meter'
             $session = New-SessionCard -Window $script:Window
             [void]$list.Children.Add($session)
             Add-ExtraCard $session 'Gaming' 'Game session max fps start stop gaming shortcut'
@@ -5515,11 +5745,11 @@ if ($env:OS -ne 'Windows_NT') {
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
     $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Play -or $Undo -or $Cleanup -or
-    $Clean -or $RemoveApps -or $RestorePoint) {
+    $Clean -or $RemoveApps -or $RestorePoint -or $UseLess) {
     $cliOut = @(Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
             -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Play $Play -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart `
-            -Clean:$Clean -RemoveApps $RemoveApps -RestorePoint:$RestorePoint)
+            -Clean:$Clean -RemoveApps $RemoveApps -RestorePoint:$RestorePoint -UseLess $UseLess)
     # Anything a command writes (like the -Share code) is printed; the last item is the exit code.
     if ($cliOut.Count -gt 1) { $cliOut[0..($cliOut.Count - 2)] | ForEach-Object { Write-Host $_ } }
     exit $(if ($cliOut.Count) { [int]$cliOut[-1] } else { 0 })
