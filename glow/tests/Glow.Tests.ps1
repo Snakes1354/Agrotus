@@ -1611,6 +1611,65 @@ Test 'skip the lock screen needs admin' {
     Assert (Get-TweakState (Tweak 'skip-lock-screen')) 'on with admin'
 }
 
+Test 'play: Max FPS while the game runs, back after it closes' {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $game = Join-Path $script:DataDir 'Game.exe'
+    Set-Content -LiteralPath $game -Value 'x'
+    $script:Started = @()
+    function Start-Process { param($FilePath, $WorkingDirectory) $script:Started += $FilePath }
+    function Wait-Seconds([int]$Seconds) { }
+    # Not running for two checks (a launcher), then running three, then closed.
+    $script:RunSeq = [Collections.Queue]::new([object[]]@($false, $false, $true, $true, $true, $false, $false))
+    function Test-GameRunning([string]$Name) {
+        if ($Name -ne 'Game') { throw "asked about $Name" }
+        $now = if ($script:RunSeq.Count) { $script:RunSeq.Dequeue() } else { $false }
+        if ($now) { Assert (Test-GameSession) 'the session should be on while the game runs' }
+        $now
+    }
+    $r = Invoke-PlayGame -Path $game
+    Assert ($script:Started -contains $game) 'the game should start'
+    Assert ($r.StartedSession) 'this run started the session'
+    Assert (-not (Test-GameSession)) 'the session should end when the game closes'
+    Assert ($script:RunSeq.Count -eq 0) "left in queue: $($script:RunSeq.Count)"
+}
+
+Test 'play: a session you started yourself stays on' {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $game = Join-Path $script:DataDir 'Game.exe'
+    Set-Content -LiteralPath $game -Value 'x'
+    function Start-Process { param($FilePath, $WorkingDirectory) }
+    function Wait-Seconds([int]$Seconds) { }
+    function Test-GameRunning([string]$Name) { $false }
+    [void](Start-GameSession -IsWin11 $true -IsAdmin $false)
+    $r = Invoke-PlayGame -Path $game -StartWait 3
+    Assert (-not $r.StartedSession) 'did not start it'
+    Assert (Test-GameSession) 'still on'
+    [void](Stop-GameSession)
+    $threw = $false
+    try { [void](Invoke-PlayGame -Path (Join-Path $script:DataDir 'Nope.exe')) } catch { $threw = $true }
+    Assert $threw 'a missing game should be refused'
+}
+
+Test 'startup: adding an app makes a shortcut and a new option' {
+    $folder = Join-Path $script:DataDir 'Startup'
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    function Get-StartupFolder { $folder }
+    function New-StartupShortcut([string]$Path, [string]$Target) { Set-Content -LiteralPath $Path -Value $Target; $script:FakeStartupFolder += [IO.Path]::GetFileName($Path) }
+    $app = Join-Path $script:DataDir 'Discord.exe'
+    Set-Content -LiteralPath $app -Value 'x'
+    $id = Add-StartupFolderApp $app
+    Assert ($id -eq 'startup-folder:Discord.lnk') "id: $id"
+    Assert (Test-Path (Join-Path $folder 'Discord.lnk')) 'shortcut made'
+    $t = Tweak $id
+    Assert ([bool]$t -and $t.Title -eq 'Discord') 'new option'
+    Assert (Get-TweakState $t) 'starts switched on'
+    $threw = $false
+    try { [void](Add-StartupFolderApp $app) } catch { $threw = $_.Exception.Message -like '*already*' }
+    Assert $threw 'adding twice should say it is already there'
+    Remove-Item -LiteralPath $folder -Recurse -Force
+    Reset-StartupApps
+}
+
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green

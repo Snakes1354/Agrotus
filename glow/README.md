@@ -133,6 +133,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 The Gaming tab also has:
 - **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), a nearly full Windows drive, apps using a lot of the processor right now, overlays and recorders that are running (MSI Afterburner, RivaTuner, Overwolf, the NVIDIA overlay, Medal, OBS), mouse acceleration, hardware-accelerated GPU scheduling being off, Windows updates waiting for a restart, Windows installed on a hard disk instead of an SSD, memory running below its rated speed (XMP or EXPO turned off in the BIOS; Windows can't always see the rated speed, so no tip doesn't prove it's on), (it watches for a second, adding up apps like browsers that run as many processes). **Copy results** puts what it found on the clipboard, to paste wherever you ask for help. Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
 - **Graphics card for a game:** on PCs with two graphics cards, like most gaming laptops, choose a game's .exe to always run it on the fast one (the same setting as Settings > System > Display > Graphics). The check-up mentions it when it sees two cards. Undo all takes these away again.
+- **Play with Max FPS:** pick a game and Glow adds "Glow - Play" and the game's name to your Start menu. Start the game from there: the Max FPS options switch on, and go back when you close the game (also through Steam or another launcher). From the command line: `-Play 'C:\Games\Game.exe'`.
 - **Game session:** switches on the Max FPS options while you play, then puts back exactly what was there before, power plan included. **Add Start menu shortcuts** adds "Glow - Start gaming" and "Glow - Stop gaming", so you can do it without opening Glow. **Add the Ctrl+Alt+G key** lets you start a game session with Ctrl+Alt+G anywhere, and end it with the same key.
 
 It also shows how to make **Wallpaper Engine pause while you play**, which usually gives back more FPS than any Windows setting.
@@ -142,6 +143,8 @@ None of the gaming options change any looks, and none of them restart the taskba
 **Startup**
 
 The Startup tab lists the apps that open by themselves when you sign in to your account (Steam, Discord, Spotify and the like), including anything in your Startup folder. Switch one off and it stops opening by itself; it isn't uninstalled, and you can still open it whenever you like. This is the same switch as Task Manager's Startup apps page, so the two always agree. Apps set up for everyone on the PC only show in Task Manager. Fewer apps running in the background helps games too, so the FPS check-up tells you when six or more start with Windows.
+
+**Add an app to startup** lets you pick any app to open when you sign in; it shows up in the list, where you can switch it off again.
 
 **Open startup apps sooner** skips the roughly ten-second wait Windows adds after you sign in before it opens them.
 

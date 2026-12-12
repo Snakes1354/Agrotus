@@ -81,6 +81,10 @@
     Print a setup code for your current setup, to paste to a friend. Load it
     with -Load followed by the code.
 
+.PARAMETER Play
+    Play a game with the Max FPS options on: starts a game session, starts
+    the game, and ends the session when the game is closed.
+
 .PARAMETER RestartTaskbar
     Restart the taskbar (Windows Explorer), to fix a stuck taskbar or Start.
 
@@ -121,6 +125,7 @@ param(
     [switch]$RestartTaskbar,
     [switch]$Share,
     [string]$SaveLook,
+    [string]$Play,
     [switch]$Undo,
     [switch]$Cleanup,
     [switch]$NoRestart,
@@ -140,6 +145,7 @@ $script:NativeError = ''
 $script:GlassUi = $false
 $script:RestartTaskbarCard = $null
 $script:KeysCard = $null
+$script:AddStartupCard = $null
 $script:AllTweaks = $null
 $script:StartupTweaks = @()
 $script:StartupLoaded = $false
@@ -317,9 +323,30 @@ function Get-StartupTweaks {
     $list
 }
 
+# Puts a shortcut to an app in your Startup folder, so it starts when you
+# sign in. Returns the new option's id.
+function Add-StartupFolderApp([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { throw "Can't find $Path" }
+    $folder = Get-StartupFolder
+    $file = [IO.Path]::GetFileNameWithoutExtension($Path) + '.lnk'
+    $lnkPath = Join-Path $folder $file
+    if (Test-Path -LiteralPath $lnkPath) { throw "$([IO.Path]::GetFileNameWithoutExtension($Path)) is already in your Startup folder." }
+    New-StartupShortcut -Path $lnkPath -Target $Path
+    Add-HistoryEntry -Source 'Startup' -Items @("Added $([IO.Path]::GetFileNameWithoutExtension($Path)) to startup")
+    Reset-StartupApps
+    "startup-folder:$file"
+}
+function Get-StartupFolder { [Environment]::GetFolderPath('Startup') }
+function New-StartupShortcut([string]$Path, [string]$Target) {
+    $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)
+    $lnk.TargetPath = $Target
+    $lnk.WorkingDirectory = Split-Path -Parent $Target
+    $lnk.Save()
+}
+
 # Shortcuts and files in your own Startup folder (shell:startup).
 function Get-StartupFolderItems {
-    $folder = [Environment]::GetFolderPath('Startup')
+    $folder = Get-StartupFolder
     if (-not $folder -or -not (Test-Path -LiteralPath $folder)) { return }
     Get-ChildItem -LiteralPath $folder -File | Where-Object { $_.Name -ne 'desktop.ini' } | ForEach-Object Name
 }
@@ -1205,8 +1232,13 @@ function Set-DarkSchedule {
 
 # What changed in each version, newest first. Shown on the History page,
 # and once after Glow updates itself.
-$script:GlowVersion = '2026.12.12.6'
+$script:GlowVersion = '2026.12.12.7'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.12.7'; Items = @(
+            'Play with Max FPS: a shortcut per game that turns on Max FPS while you play'
+            'Add any app to startup, on the Startup page'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.12.6'; Items = @(
             'Skip the lock screen, faster taskbar previews and classic Alt+Tab'
             'Keyboard shortcuts card on Handy (press F1)'
@@ -1298,7 +1330,9 @@ function New-GlowShortcut {
         [string]$Arguments = '',
         [string]$Description = 'Make Windows look better',
         # A key combination that runs the shortcut from anywhere, e.g. 'Ctrl+Alt+D'.
-        [string]$Hotkey = ''
+        [string]$Hotkey = '',
+        # Another icon, e.g. a game's .exe; Glow's own when empty.
+        [string]$Icon = ''
     )
     $path = Join-Path (Get-ShortcutFolder) "$Name.lnk"
     $launch = Get-GlowLaunch $Arguments
@@ -1308,7 +1342,8 @@ function New-GlowShortcut {
     $lnk.Arguments = $launch.Arguments
     $lnk.WorkingDirectory = Split-Path -Parent $script:GlowPath
     $icon = Join-Path (Split-Path -Parent $script:GlowPath) 'Glow.ico'
-    if (Test-Path -LiteralPath $icon) { $lnk.IconLocation = "$icon,0" }
+    if ($Icon) { $lnk.IconLocation = "$Icon,0" }
+    elseif (Test-Path -LiteralPath $icon) { $lnk.IconLocation = "$icon,0" }
     $lnk.WindowStyle = 7
     $lnk.Description = $Description
     if ($Hotkey) { $lnk.Hotkey = $Hotkey }
@@ -1825,6 +1860,37 @@ $script:GpuKey = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
 
 # Games you've chosen a graphics card for: path and preference
 # (1 power saving, 2 high performance).
+# Play a game with the Max FPS options on: start a game session, start the
+# game, wait until it's closed, and put everything back. Waits for the
+# game's own process, so it also works when a launcher like Steam starts
+# the game.
+function Test-GameRunning([string]$Name) { [bool](Get-Process -Name $Name -ErrorAction SilentlyContinue) }
+function Wait-Seconds([int]$Seconds) { Start-Sleep -Seconds $Seconds }
+function Invoke-PlayGame {
+    param([string]$Path, [bool]$IsWin11 = $true, [bool]$IsAdmin = $false, [int]$StartWait = 90)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { throw "Can't find the game: $Path" }
+    $name = [IO.Path]::GetFileNameWithoutExtension($Path)
+    $mine = $null
+    if (-not (Test-GameSession)) { $mine = Start-GameSession -IsWin11 $IsWin11 -IsAdmin $IsAdmin }
+    try {
+        Start-Process -FilePath $Path -WorkingDirectory (Split-Path -Parent $Path)
+        # Give a launcher time to start the game itself.
+        $waited = 0
+        while (-not (Test-GameRunning $name) -and $waited -lt $StartWait) { Wait-Seconds 3; $waited += 3 }
+        # Then wait until it has been closed for two checks in a row.
+        $gone = 0
+        while ($gone -lt 2) {
+            Wait-Seconds 5
+            if (Test-GameRunning $name) { $gone = 0 } else { $gone++ }
+        }
+    }
+    finally {
+        # Only end the session this started; one you started yourself stays.
+        if ($mine) { [void](Stop-GameSession) }
+    }
+    [pscustomobject]@{ Game = $name; StartedSession = [bool]$mine }
+}
+
 function Get-GpuChoices {
     foreach ($name in @(Get-RegValueNames $script:GpuKey | Where-Object { $_ -and $_ -ne 'DirectXUserGlobalSettings' } | Sort-Object)) {
         $map = ConvertFrom-ListValue ([string](Get-RegValue $script:GpuKey $name).Value)
@@ -2084,7 +2150,7 @@ function Invoke-GlowCommand {
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
         [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle, [string[]]$Reset,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
-        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Share, [string]$SaveLook, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart
+        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Share, [string]$SaveLook, [string]$Play, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -2110,6 +2176,13 @@ function Invoke-GlowCommand {
     if ($Save) {
         Export-GlowProfile -Path $Save -Switches (Get-CurrentSwitches) -Accent (Get-CurrentAccent)
         Write-Host "Saved your current setup to $Save"
+        return 0
+    }
+
+    if ($Play) {
+        try { $r = Invoke-PlayGame -Path $Play -IsWin11 $isWin11 -IsAdmin $isAdmin }
+        catch { Write-Warning $_.Exception.Message; return 1 }
+        Write-Host $(if ($r.StartedSession) { "$($r.Game) closed. The Max FPS options are back the way they were." } else { "$($r.Game) closed. Your game session is still on." })
         return 0
     }
 
@@ -3743,6 +3816,28 @@ function Invoke-SessionToggle {
     finally { $script:Window.Cursor = $null }
 }
 
+function New-PlayCard {
+    param($Window)
+    $shell = New-CardShell 'Play with Max FPS' "Pick a game, and Glow adds 'Glow - Play' and the game's name to your Start menu. Start the game from there: the Max FPS options switch on, and go back the way they were when you close the game. Works with games that start through Steam or another launcher too."
+    $pick = New-SmallButton $Window 'Pick a game...'
+    $pick.HorizontalAlignment = 'Left'
+    $pick.Add_Click({ Invoke-AddPlayShortcut })
+    [void]$shell.Panel.Children.Add($pick)
+    $shell.Card
+}
+function Invoke-AddPlayShortcut {
+    $dlg = [Microsoft.Win32.OpenFileDialog]::new()
+    $dlg.Filter = 'Games (*.exe)|*.exe'
+    $dlg.Title = 'Pick the game'
+    if (-not $dlg.ShowDialog($script:Window)) { return }
+    try {
+        $name = [IO.Path]::GetFileNameWithoutExtension($dlg.FileName)
+        [void](New-GlowShortcut -Name "Glow - Play $name" -Arguments "-Play `"$($dlg.FileName)`"" -Description "Play $name with the Max FPS options on" -Icon $dlg.FileName)
+        Set-Status "Added 'Glow - Play $name' to your Start menu. Start the game from there, or pin it."
+    }
+    catch { Set-Status "Couldn't add the shortcut: $($_.Exception.Message)" }
+}
+
 function New-GpuCard {
     param($Window)
     $shell = New-CardShell 'Graphics card for a game' "On PCs with two graphics cards, like most gaming laptops, Windows sometimes runs a game on the slower one to save power. Choose a game's .exe file to always run it on the fast one. Does nothing on PCs with one graphics card."
@@ -3986,6 +4081,39 @@ function Show-KeysCard {
     $script:SearchBox.Text = ''
     $script:NavButtons['Handy'].IsChecked = $true
     $script:KeysCard.BringIntoView()
+}
+
+function New-AddStartupCard {
+    param($Window)
+    $shell = New-CardShell 'Add an app to startup' 'Pick an app to start each time you sign in, like Discord or a game launcher. It shows up in this list, where you can switch it off again.'
+    $pick = New-SmallButton $Window 'Pick an app...'
+    $pick.HorizontalAlignment = 'Left'
+    $pick.Add_Click({ Invoke-AddStartupApp })
+    [void]$shell.Panel.Children.Add($pick)
+    $shell.Card
+}
+function Invoke-AddStartupApp {
+    $dlg = [Microsoft.Win32.OpenFileDialog]::new()
+    $dlg.Filter = 'Apps (*.exe)|*.exe'
+    $dlg.Title = 'Pick an app to start when you sign in'
+    if (-not $dlg.ShowDialog($script:Window)) { return }
+    Add-StartupRow $dlg.FileName
+}
+function Add-StartupRow([string]$Path) {
+    try { $id = Add-StartupFolderApp $Path }
+    catch { Set-Status $_.Exception.Message; return }
+    $tweak = Get-Tweak $id
+    $list = $script:Window.FindName('TweakList')
+    $row = New-TweakRow -Window $script:Window -Tweak $tweak -Unavailable ''
+    $row.Switch.Add_Checked({ Update-Buttons })
+    $row.Switch.Add_Unchecked({ Update-Buttons })
+    $last = @($script:Rows | Where-Object { $_.Tweak.Group -eq 'Startup' } | Select-Object -Last 1)
+    $at = if ($last) { $list.Children.IndexOf($last[0].Card) + 1 } else { $list.Children.IndexOf($script:AddStartupCard) }
+    $list.Children.Insert($at, $row.Card)
+    $script:Rows += $row
+    Update-RowsKeepingChoices
+    Update-Visibility
+    Set-Status "$($tweak.Title) now starts when you sign in."
 }
 
 function New-RestartTaskbarCard {
@@ -4560,6 +4688,9 @@ function Initialize-GlowWindow {
             $session = New-SessionCard -Window $script:Window
             [void]$list.Children.Add($session)
             Add-ExtraCard $session 'Gaming' 'Game session max fps start stop gaming shortcut'
+            $play = New-PlayCard -Window $script:Window
+            [void]$list.Children.Add($play)
+            Add-ExtraCard $play 'Gaming' 'Play with Max FPS game shortcut launcher steam start session'
             $gpu = New-GpuCard -Window $script:Window
             [void]$list.Children.Add($gpu)
             Add-ExtraCard $gpu 'Gaming' 'Graphics card GPU for a game laptop high performance nvidia amd intel exe'
@@ -4607,6 +4738,10 @@ function Initialize-GlowWindow {
     $script:RestartTaskbarCard = $restartCard
     [void]$list.Children.Add($restartCard)
     Add-ExtraCard $restartCard 'Handy' 'Restart the taskbar explorer stuck frozen start menu fix'
+
+    $script:AddStartupCard = New-AddStartupCard -Window $script:Window
+    [void]$list.Children.Add($script:AddStartupCard)
+    Add-ExtraCard $script:AddStartupCard 'Startup' 'Add an app to startup sign in launch discord steam'
 
     foreach ($info in Get-InfoCards | Where-Object Group -eq 'Startup') {
         $card = New-InfoCard -Title $info.Title -Lines $info.Lines
@@ -4714,10 +4849,10 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
-    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Undo -or $Cleanup) {
+    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Play -or $Undo -or $Cleanup) {
     exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
-            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart)
+            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Play $Play -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.

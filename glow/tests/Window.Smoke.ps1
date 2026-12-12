@@ -67,7 +67,7 @@ function Get-ActivePowerScheme { $script:PowerScheme }
 function Set-ActivePowerScheme([string]$Guid) { $script:PowerScheme = $Guid }
 $script:RealNewShortcut = ${function:New-GlowShortcut}
 $script:Shortcuts = @()
-function New-GlowShortcut { param([string]$Name, [string]$Arguments, [string]$Description, [string]$Hotkey) $script:Shortcuts += "$Name|$Arguments|$Hotkey" }
+function New-GlowShortcut { param([string]$Name, [string]$Arguments, [string]$Description, [string]$Hotkey, [string]$Icon) $script:Shortcuts += "$Name|$Arguments|$Hotkey" }
 function Confirm-Glow([string]$Text, [string]$Title) { $true }
 
 # Windows always has the taskbar's own settings; a blank stand-in doesn't.
@@ -341,6 +341,25 @@ Step 'F1 shows the keyboard shortcuts' {
     if ($script:CurrentGroup -ne 'Handy') { throw "section: $script:CurrentGroup" }
     if ($script:KeysCard.Visibility -ne 'Visible') { throw 'the shortcuts card should show' }
     Save-Picture '12d-keys'
+}
+
+Step 'add an app to startup' {
+    if (-not $env:GITHUB_ACTIONS) { Note 'Skipped: only runs on a throwaway GitHub machine.'; return }
+    $script:Window.FindName('NavStartup').IsChecked = $true
+    Wait-Ui
+    Add-StartupRow (Join-Path $env:WINDIR 'System32\notepad.exe')
+    Wait-Ui
+    $row = $script:Rows | Where-Object { $_.Tweak.Id -eq 'startup-folder:notepad.lnk' }
+    $lnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'notepad.lnk'
+    try {
+        if (-not (Test-Path -LiteralPath $lnk)) { throw 'no shortcut in the Startup folder' }
+        if (-not $row -or $row.Card.Visibility -ne 'Visible') { throw 'no visible row for notepad' }
+        if (-not $row.Switch.IsChecked) { throw 'the new startup app should be on' }
+        $row.Card.BringIntoView()
+        Wait-Ui
+        Save-Picture '12e-startup-added'
+    }
+    finally { Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue }
 }
 
 Step 'dark mode key shortcut' {
