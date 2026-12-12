@@ -1245,7 +1245,8 @@ function Set-DarkSchedule {
 $script:GlowVersion = '2026.12.12.9'
 $script:WhatsNew = @(
     [pscustomobject]@{ Version = '2026.12.12.9'; Items = @(
-            'Turning off Transparency effects now really turns them off'
+            'Turning off Transparency effects now really turns them off',
+            'Glow.exe -Share now prints your setup code'
         )
     }
     [pscustomobject]@{ Version = '2026.12.12.8'; Items = @(
@@ -5006,9 +5007,12 @@ if ($env:OS -ne 'Windows_NT') {
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
     $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Play -or $Undo -or $Cleanup) {
-    exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
+    $cliOut = @(Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
             -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Play $Play -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart)
+    # Anything a command writes (like the -Share code) is printed; the last item is the exit code.
+    if ($cliOut.Count -gt 1) { $cliOut[0..($cliOut.Count - 2)] | ForEach-Object { Write-Host $_ } }
+    exit $(if ($cliOut.Count) { [int]$cliOut[-1] } else { 0 })
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.
