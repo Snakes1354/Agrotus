@@ -290,6 +290,15 @@ Step 'glass strength buttons' {
     Save-Picture '12-glass'
 }
 
+Step 'Handy: Windows settings and restart the taskbar' {
+    $script:Window.FindName('NavHandy').IsChecked = $true
+    Wait-Ui
+    if ($script:RestartTaskbarCard.Visibility -ne 'Visible') { throw 'the restart card should show on Handy' }
+    $script:RestartTaskbarCard.BringIntoView()
+    Wait-Ui
+    Save-Picture '12b-handy-cards'
+}
+
 Step 'dark mode key shortcut' {
     Invoke-DarkKeyShortcut
     if ($script:Shortcuts[-1] -ne 'Glow - Dark mode on or off|-Toggle dark-mode|Ctrl+Alt+D') { throw "made: $($script:Shortcuts[-1])" }

@@ -73,6 +73,13 @@
     Put every setting Glow changed back the way it was, and turn off the
     dark mode schedule.
 
+.PARAMETER Glass
+    How see-through the clear glass taskbar is: clear, frosted or milky.
+    Switches the glass taskbar on.
+
+.PARAMETER RestartTaskbar
+    Restart the taskbar (Windows Explorer), to fix a stuck taskbar or Start.
+
 .PARAMETER Cleanup
     Remove the scheduled tasks and Start menu shortcuts Glow made, and leave
     your settings as they are. The uninstaller runs this.
@@ -107,6 +114,7 @@ param(
     [string]$FastGpu,
     [string]$NormalGpu,
     [string]$Glass,
+    [switch]$RestartTaskbar,
     [switch]$Undo,
     [switch]$Cleanup,
     [switch]$NoRestart,
@@ -124,6 +132,7 @@ $script:GlowPath = $PSCommandPath
 $script:TweakCache = $null
 $script:NativeError = ''
 $script:GlassUi = $false
+$script:RestartTaskbarCard = $null
 $script:AllTweaks = $null
 $script:StartupTweaks = @()
 $script:StartupLoaded = $false
@@ -560,6 +569,11 @@ function Get-StaticTweaks {
             -Description 'Pressing Shift five times (easy to do in games) no longer asks about Sticky Keys. Takes effect after you sign out and back in.' `
             -Settings @(New-Setting 'HKCU:\Control Panel\Accessibility\StickyKeys' 'Flags' '506' '510' -Type String)
 
+        New-Tweak -Id 'start-no-account-nags' -Group Declutter -Win11Only `
+            -Title 'No account reminders in Start' `
+            -Description 'Start stops showing "back up your PC" and Microsoft account reminders next to your name.' `
+            -Settings @(New-Setting $adv 'Start_AccountNotifications' 0 1)
+
         New-Tweak -Id 'explorer-no-gallery' -Group Declutter -Win11Only `
             -Title 'No Gallery in File Explorer' `
             -Description 'Removes Gallery from the left side of File Explorer. Your photos stay in the Pictures folder.' `
@@ -585,6 +599,11 @@ function Get-StaticTweaks {
             -Title 'Game Mode' `
             -Description 'Windows gives the game priority and holds back updates and notifications while you play. On by default; this makes sure it is.' `
             -Settings @(New-Setting 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 1 1)
+
+        New-Tweak -Id 'no-recall' -NoRestart -Win11Only -NeedsAdmin -Group Privacy `
+            -Title 'No Recall snapshots' `
+            -Description "Copilot+ PCs: Windows doesn't save pictures of your screen for Recall. Does nothing on other PCs." `
+            -Settings @(New-Setting 'HKCU:\Software\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis' 1 $null)
 
         New-Tweak -Id 'no-advertising-id' -NoRestart -Group Privacy -Recommended `
             -Title 'No advertising ID' `
@@ -618,6 +637,11 @@ function Get-StaticTweaks {
                 New-Setting 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' 'ActiveHoursEnd' 2 17
                 New-Setting 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' 'SmartActiveHoursState' 0 $null
             )
+
+        New-Tweak -Id 'drive-letters-first' -Group Handy `
+            -Title 'Drive letters first' `
+            -Description 'File Explorer shows drives as "C: Windows" instead of "Windows (C:)", so the letter you look for comes first.' `
+            -Settings @(New-Setting $explorer 'ShowDriveLettersFirst' 4 $null)
 
         New-Tweak -Id 'alt-tab-windows-only' -Group Handy `
             -Title 'Alt+Tab shows only windows' `
@@ -1848,7 +1872,7 @@ function Invoke-GlowCommand {
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
         [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle, [string[]]$Reset,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
-        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart
+        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -1874,6 +1898,12 @@ function Invoke-GlowCommand {
     if ($Save) {
         Export-GlowProfile -Path $Save -Switches (Get-CurrentSwitches) -Accent (Get-CurrentAccent)
         Write-Host "Saved your current setup to $Save"
+        return 0
+    }
+
+    if ($RestartTaskbar) {
+        Restart-Explorer
+        Write-Host 'The taskbar restarted.'
         return 0
     }
 
@@ -2247,8 +2277,15 @@ function ConvertTo-GlassXaml([string]$Xaml) {
 
 # Glass when Windows can draw it (Windows 11 2022 Update or newer) and
 # transparency effects are on.
+function Get-GlassWindowOffPath { Join-Path $script:DataDir 'glass-window-off' }
+function Set-GlassWindow([bool]$On) {
+    if ($On) { Remove-Item -LiteralPath (Get-GlassWindowOffPath) -Force -ErrorAction SilentlyContinue; return }
+    if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+    Set-Content -LiteralPath (Get-GlassWindowOffPath) -Value 'Glow uses a solid window.'
+}
 function Test-GlassWindow {
     if ($env:GLOW_GLASS -eq '0') { return $false }
+    if (Test-Path -LiteralPath (Get-GlassWindowOffPath)) { return $false }
     if ((Get-WindowsBuild) -lt 22621) { return $false }
     $t = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency'
     -not ($t.Exists -and "$($t.Value)" -eq '0')
@@ -3571,7 +3608,56 @@ function New-GlassCard {
         [void]$row.Children.Add($b)
     }
     [void]$shell.Panel.Children.Add($row)
+    $own = [Windows.Controls.CheckBox]::new()
+    $own.Content = "Make Glow's own window frosted glass too (Windows 11, when transparency is on)"
+    $own.Foreground = ConvertTo-Brush '#C8C8DA'
+    $own.Margin = '0,12,0,0'
+    $own.IsChecked = -not (Test-Path -LiteralPath (Get-GlassWindowOffPath))
+    $own.Add_Click({
+            param($src, $e)
+            try {
+                Set-GlassWindow ([bool]$src.IsChecked)
+                Set-Status $(if ($src.IsChecked) { "Glow's window will be glass the next time you open it." } else { "Glow's window will be solid the next time you open it." })
+            }
+            catch { Set-Status "Couldn't save that: $($_.Exception.Message)" }
+        })
+    $script:GlassWindowBox = $own
+    [void]$shell.Panel.Children.Add($own)
     Update-GlassCard
+    $shell.Card
+}
+
+# Buttons that open the Windows Settings pages people look for most.
+$script:SettingsLinks = @(
+    @('Display', 'ms-settings:display'), @('Colors', 'ms-settings:colors'), @('Taskbar', 'ms-settings:taskbar'),
+    @('Sound', 'ms-settings:sound'), @('Startup apps', 'ms-settings:startupapps'), @('Graphics', 'ms-settings:display-advancedgraphics'),
+    @('Game Mode', 'ms-settings:gaming-gamemode'), @('Storage', 'ms-settings:storagesense'), @('Windows Update', 'ms-settings:windowsupdate')
+)
+function New-SettingsLinksCard {
+    param($Window)
+    $shell = New-CardShell 'Windows settings' 'Jump straight to the Settings page you need.'
+    $wrap = [Windows.Controls.WrapPanel]::new()
+    foreach ($l in $script:SettingsLinks) {
+        $b = New-SmallButton $Window $l[0]
+        $b.Margin = '0,0,8,8'
+        $b.Tag = $l[1]
+        $b.Add_Click({ param($src, $e) try { Start-Process $src.Tag } catch { Set-Status "Couldn't open Settings: $($_.Exception.Message)" } })
+        [void]$wrap.Children.Add($b)
+    }
+    [void]$shell.Panel.Children.Add($wrap)
+    $shell.Card
+}
+
+function New-RestartTaskbarCard {
+    param($Window)
+    $shell = New-CardShell 'Restart the taskbar' "Fixes a taskbar or Start menu that's stuck, frozen or showing the wrong thing. Open File Explorer windows close."
+    $b = New-SmallButton $Window 'Restart the taskbar'
+    $b.HorizontalAlignment = 'Left'
+    $b.Add_Click({
+            if (-not (Confirm-Glow 'Restart the taskbar now? Open File Explorer windows will close.' 'Restart the taskbar')) { return }
+            try { Restart-Explorer; Set-Status 'The taskbar restarted.' } catch { Set-Status "Couldn't restart the taskbar: $($_.Exception.Message)" }
+        })
+    [void]$shell.Panel.Children.Add($b)
     $shell.Card
 }
 function Update-GlassCard {
@@ -4029,6 +4115,7 @@ function Get-JumpActions {
         ,@('Glass look', '-Look glass', 'Clear frosted glass, like a phone')
         ,@('Start gaming', '-GameSession start', 'Switch on the Max FPS options')
         ,@('Stop gaming', '-GameSession stop', 'Put the Max FPS options back')
+        ,@('Restart the taskbar', '-RestartTaskbar', 'Fixes a stuck taskbar or Start menu')
     )
 }
 function Set-GlowJumpList {
@@ -4153,6 +4240,14 @@ function Initialize-GlowWindow {
         }
     }
 
+    $links = New-SettingsLinksCard -Window $script:Window
+    [void]$list.Children.Add($links)
+    Add-ExtraCard $links 'Handy' 'Windows settings display colors taskbar sound startup graphics game mode storage update open'
+    $restartCard = New-RestartTaskbarCard -Window $script:Window
+    $script:RestartTaskbarCard = $restartCard
+    [void]$list.Children.Add($restartCard)
+    Add-ExtraCard $restartCard 'Handy' 'Restart the taskbar explorer stuck frozen start menu fix'
+
     foreach ($info in Get-InfoCards | Where-Object Group -eq 'Startup') {
         $card = New-InfoCard -Title $info.Title -Lines $info.Lines
         $card.Tag = $info
@@ -4247,10 +4342,10 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
-    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $Undo -or $Cleanup) {
+    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Undo -or $Cleanup) {
     exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
-            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart)
+            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.

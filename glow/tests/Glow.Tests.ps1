@@ -1448,7 +1448,7 @@ Test 'command line: -Glass picks the glass strength' {
 }
 
 Test 'new options turn on and off cleanly' {
-    foreach ($id in 'taskbar-no-show-desktop', 'explorer-no-gallery', 'explorer-no-home', 'alt-tab-windows-only') {
+    foreach ($id in 'taskbar-no-show-desktop', 'explorer-no-gallery', 'explorer-no-home', 'alt-tab-windows-only', 'start-no-account-nags', 'drive-letters-first') {
         $t = Tweak $id
         Assert ([bool]$t) "missing $id"
         Assert (-not (Get-TweakState $t)) "$id should start off"
@@ -1465,6 +1465,32 @@ Test 'taskbar right-click actions are real Glow commands' {
     }
     Assert ([bool](Find-Look 'glass')) 'the glass look must exist'
     Assert ([bool](Tweak 'dark-mode')) 'dark-mode must exist'
+}
+
+Test 'admin option: No Recall snapshots needs admin' {
+    $t = Tweak 'no-recall'
+    $r = Invoke-Changes -Desired @{ 'no-recall' = $true } -IsWin11 $true -IsAdmin $false
+    Assert ($r.Skipped.Count -eq 1 -and -not (Get-TweakState $t)) 'should be skipped without admin'
+    $r = Invoke-Changes -Desired @{ 'no-recall' = $true } -IsWin11 $true -IsAdmin $true
+    Assert (Get-TweakState $t) 'should be on with admin'
+}
+
+Test 'glass window: can be switched off and back on' {
+    Assert (Test-GlassWindow) 'glass by default'
+    Set-GlassWindow $false
+    Assert (-not (Test-GlassWindow)) 'should be solid when switched off'
+    Set-GlassWindow $true
+    Assert (Test-GlassWindow) 'glass again'
+}
+
+Test 'command line: -RestartTaskbar restarts it' {
+    Assert ((Invoke-GlowCommand -RestartTaskbar 6>$null) -eq 0) 'failed'
+    Assert ($script:Restarts -eq 1) "restarts: $script:Restarts"
+}
+
+Test 'Windows settings buttons open settings pages' {
+    Assert ($script:SettingsLinks.Count -ge 6) 'too few links'
+    foreach ($l in $script:SettingsLinks) { Assert ($l[0] -and $l[1] -match '^ms-settings:[a-z-]+$') "bad link $($l -join ' ')" }
 }
 
 Write-Host ""

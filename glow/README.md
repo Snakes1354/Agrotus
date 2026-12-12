@@ -11,7 +11,7 @@ Glow never touches your wallpaper, so it works alongside Wallpaper Engine.
 3. Click through the setup. It installs just for you, so it doesn't ask for administrator rights.
 4. Open **Glow** from the Start menu (or the desktop, if you ticked that box). Pick a look on the **Looks** tab, or flip the switches you want (or click **Recommended**), then click **Apply**.
 
-Glow is a normal app: it has its own icon on the taskbar (right-click it → **Pin to taskbar**), and it's in **Settings → Apps → Installed apps**, where you can uninstall it. Right-click Glow on the taskbar or in Start for quick actions: **Dark mode on or off**, **Glass look**, **Start gaming** and **Stop gaming**, without opening the window. When you uninstall, Glow asks whether to put Windows back the way it was first; either way it removes its scheduled tasks and shortcuts. Your backup and history stay in `%LOCALAPPDATA%\Glow`, so you can still undo later if you reinstall.
+Glow is a normal app: it has its own icon on the taskbar (right-click it → **Pin to taskbar**), and it's in **Settings → Apps → Installed apps**, where you can uninstall it. Right-click Glow on the taskbar or in Start for quick actions: **Dark mode on or off**, **Glass look**, **Start gaming**, **Stop gaming** and **Restart the taskbar**, without opening the window. When you uninstall, Glow asks whether to put Windows back the way it was first; either way it removes its scheduled tasks and shortcuts. Your backup and history stay in `%LOCALAPPDATA%\Glow`, so you can still undo later if you reinstall.
 
 Glow needs no administrator rights except for the few options marked **Needs admin**; for those, click **Run as admin** in Glow.
 
@@ -65,7 +65,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Always show scrollbars full size *(11)*
 - Sharp sign-in screen: no blur behind the password box (needs administrator)
 - **Dark mode schedule:** dark mode from an evening time, light mode from a morning time, switched automatically. Windows Task Scheduler runs Glow at those times (and catches up if your PC was off), so keep the Glow folder where it is. A PowerShell window may flash for a moment when it switches.
-- **Glass strength:** pick **Crystal clear**, **Frosted** or **Milky** for the clear glass taskbar. It applies straight away.
+- **Glass strength:** pick **Crystal clear**, **Frosted** or **Milky** for the clear glass taskbar. It applies straight away. A tick box there turns Glow's own glass window on or off.
 - **Dark mode key:** adds "Glow - Dark mode on or off" to the Start menu with the shortcut **Ctrl+Alt+D**, so you can switch between dark and light from anywhere.
 - **Accent color picker:** 12 preset colors, or type any hex code like `#7C6CF2`. Picking a color stops Windows choosing one from your wallpaper, and switches on "Accent color on title bars and borders" so you can see it.
 
@@ -86,6 +86,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No Recycle Bin on the desktop
 - Open File Explorer to This PC
 - No Gallery and no Home on the left side of File Explorer *(11)*
+- No account reminders ("back up your PC") next to your name in Start *(11)*
 - Show file extensions
 - No Sticky Keys pop-up when you press Shift five times (after you sign out and back in)
 - Full right-click menu, without "Show more options" *(11)*
@@ -95,11 +96,15 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No tips and ads based on your diagnostic data
 - Websites can't read your language list
 - Keep your typing and handwriting to yourself (suggestions still work)
+- No Recall snapshots of your screen on Copilot+ PCs *(11, needs administrator)*
 
 **Handy**
 - No update restarts from 8:00 to 2:00, so Windows doesn't restart mid-game (needs administrator)
 - Clipboard history: Windows+V pastes anything you copied recently
 - Alt+Tab shows only windows, without Edge browser tabs mixed in
+- Drive letters first in File Explorer: "C: Windows" instead of "Windows (C:)"
+- **Windows settings:** buttons that open Display, Colors, Taskbar, Sound, Startup apps, Graphics, Game Mode, Storage and Windows Update
+- **Restart the taskbar:** fixes a stuck taskbar or Start menu (also in the taskbar right-click menu, and `-RestartTaskbar`)
 - Num Lock on when you sign in
 - Print Screen opens the snipping tool, so you can pick part of the screen
 - Faster key repeat when you hold a key (after you sign out and back in)
@@ -193,6 +198,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-GameSession start` / `-GameSession stop` start and end a game session.
 - `-Keep on` / `-Keep off` turn Keep my settings on and off; `-Keep now` puts your setup back straight away.
 - `-Glass clear`, `-Glass frosted` or `-Glass milky` sets the glass taskbar's strength and switches it on.
+- `-RestartTaskbar` restarts the taskbar.
 - `-FastGpu 'C:\Games\Game.exe'` runs a game on the fast graphics card; `-NormalGpu` with the same path lets Windows choose again.
 - `-Update` checks for a new version and installs it.
 - `-Cleanup` removes Glow's scheduled tasks and the Start menu shortcuts it made, and leaves your settings alone. The uninstaller runs it.
