@@ -235,3 +235,4 @@ Start-Sleep 8
 Write-Host ''
 if ($script:Failed) { Write-Host "$script:Failed of $script:Count real checks failed"; exit 1 }
 Write-Host "All $script:Count real checks passed"
+exit 0
