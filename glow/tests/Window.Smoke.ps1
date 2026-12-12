@@ -334,6 +334,15 @@ Step 'save and delete your own look' {
     if (Find-Look 'my-smoke-test-look') { throw 'the look should be deleted' }
 }
 
+Step 'F1 shows the keyboard shortcuts' {
+    $script:SearchBox.Text = 'zzz'
+    Show-KeysCard
+    Wait-Ui
+    if ($script:CurrentGroup -ne 'Handy') { throw "section: $script:CurrentGroup" }
+    if ($script:KeysCard.Visibility -ne 'Visible') { throw 'the shortcuts card should show' }
+    Save-Picture '12d-keys'
+}
+
 Step 'dark mode key shortcut' {
     Invoke-DarkKeyShortcut
     if ($script:Shortcuts[-1] -ne 'Glow - Dark mode on or off|-Toggle dark-mode|Ctrl+Alt+D') { throw "made: $($script:Shortcuts[-1])" }

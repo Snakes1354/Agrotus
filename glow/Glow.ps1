@@ -139,6 +139,7 @@ $script:TweakCache = $null
 $script:NativeError = ''
 $script:GlassUi = $false
 $script:RestartTaskbarCard = $null
+$script:KeysCard = $null
 $script:AllTweaks = $null
 $script:StartupTweaks = @()
 $script:StartupLoaded = $false
@@ -470,6 +471,21 @@ function Get-StaticTweaks {
             -Title 'Always show scrollbars' `
             -Description "Scrollbars stay full size instead of shrinking to a thin line when you're not using them, so they're easier to see and grab. Takes effect in apps you open afterwards." `
             -Settings @(New-Setting 'HKCU:\Control Panel\Accessibility' 'DynamicScrollbars' 0 1)
+
+        New-Tweak -Id 'skip-lock-screen' -NoRestart -NeedsAdmin -Group Effects `
+            -Title 'Skip the lock screen' `
+            -Description 'Go straight to the sign-in box, without first swiping away the lock screen picture. Takes effect the next time you lock or sign in.' `
+            -Settings @(New-Setting 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' 'NoLockScreen' 1 $null)
+
+        New-Tweak -Id 'faster-previews' -Group Effects `
+            -Title 'Faster taskbar previews' `
+            -Description 'Window previews pop up as soon as you point at a taskbar button, instead of after a short wait.' `
+            -Settings @(New-Setting $adv 'ExtendedUIHoverTime' 50 $null)
+
+        New-Tweak -Id 'classic-alt-tab' -Group Effects `
+            -Title 'Classic Alt+Tab' `
+            -Description 'Alt+Tab shows a small row of app icons, like older Windows, instead of big window previews. Quicker to read at a glance.' `
+            -Settings @(New-Setting $explorer 'AltTabSettings' 1 $null)
 
         New-Tweak -Id 'sharp-sign-in' -NoRestart -NeedsAdmin -Group Effects `
             -Title 'Sharp sign-in screen' `
@@ -1185,6 +1201,60 @@ function Set-DarkSchedule {
         Set-Content -LiteralPath (Get-SchedulePath) -Encoding UTF8
     Add-HistoryEntry -Source 'Dark mode schedule' -Items @("Dark mode from $Dark, light mode from $Light")
     [void](Invoke-ScheduledMode)
+}
+
+# What changed in each version, newest first. Shown on the History page,
+# and once after Glow updates itself.
+$script:GlowVersion = '2026.12.12.6'
+$script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.12.6'; Items = @(
+            'Skip the lock screen, faster taskbar previews and classic Alt+Tab'
+            'Keyboard shortcuts card on Handy (press F1)'
+            "What's new, on the History page"
+        )
+    }
+    [pscustomobject]@{ Version = '2026.12.12.5'; Items = @(
+            'Make your own look, on the Looks page'
+            'No OneDrive in File Explorer, no snap bar at the top of the screen'
+            'Check-up tips for mouse acceleration and GPU scheduling'
+        )
+    }
+    [pscustomobject]@{ Version = '2026.12.12.4'; Items = @(
+            'Share your setup as a code, and paste a friend''s'
+            'Ctrl+Alt+G starts and ends a game session'
+            'The check-up names overlays and recorders that are running'
+        )
+    }
+    [pscustomobject]@{ Version = '2026.12.12.3'; Items = @(
+            'Glass mode: the Glass look, a clear glass taskbar and a glass Glow window'
+            'Glass strength: crystal clear, frosted or milky'
+            'Glow installs as a real app, with quick actions on its taskbar icon'
+        )
+    }
+)
+function Get-SeenVersionPath { Join-Path $script:DataDir 'seen-version.txt' }
+
+# The news to show once after an update: the items of every version newer
+# than the one you last opened. Empty the first time, and after that until
+# Glow updates again. Remembers the current version.
+function Get-UpdateNews {
+    $path = Get-SeenVersionPath
+    $seen = if (Test-Path -LiteralPath $path) { ([string](Get-Content -LiteralPath $path -Raw)).Trim() } else { '' }
+    if ($seen -eq $script:GlowVersion) { return @() }
+    try {
+        if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+        Set-Content -LiteralPath $path -Value $script:GlowVersion
+    }
+    catch { }
+    # First time Glow opens on this PC: nothing is new to you yet.
+    if (-not $seen -and -not (Test-Backup)) { return @() }
+    $items = @()
+    foreach ($v in $script:WhatsNew) {
+        if ($seen -and [version]$v.Version -le [version]$seen) { break }
+        $items += $v.Items
+    }
+    if (-not $seen) { $items = @($script:WhatsNew[0].Items) }
+    $items
 }
 
 # Glow.exe sits next to this file when Glow was installed with Glow-Setup.exe.
@@ -3912,6 +3982,12 @@ function Invoke-PasteSetupCode {
     Set-Status $msg
 }
 
+function Show-KeysCard {
+    $script:SearchBox.Text = ''
+    $script:NavButtons['Handy'].IsChecked = $true
+    $script:KeysCard.BringIntoView()
+}
+
 function New-RestartTaskbarCard {
     param($Window)
     $shell = New-CardShell 'Restart the taskbar' "Fixes a taskbar or Start menu that's stuck, frozen or showing the wrong thing. Open File Explorer windows close."
@@ -4517,6 +4593,16 @@ function Initialize-GlowWindow {
     $links = New-SettingsLinksCard -Window $script:Window
     [void]$list.Children.Add($links)
     Add-ExtraCard $links 'Handy' 'Windows settings display colors taskbar sound startup graphics game mode storage update open'
+    $script:KeysCard = New-InfoCard -Title 'Keyboard shortcuts' -Lines @(
+        'Ctrl+1 to Ctrl+9: open a section, top to bottom'
+        'Ctrl+F: search every option'
+        'Ctrl+Enter: Apply'
+        'Ctrl+S / Ctrl+O: save or load a setup file'
+        'F1: show this card'
+        'Anywhere in Windows, once added: Ctrl+Alt+D dark mode on or off, Ctrl+Alt+G game session'
+    )
+    [void]$list.Children.Add($script:KeysCard)
+    Add-ExtraCard $script:KeysCard 'Handy' 'Keyboard shortcuts keys hotkeys help F1 ctrl'
     $restartCard = New-RestartTaskbarCard -Window $script:Window
     $script:RestartTaskbarCard = $restartCard
     [void]$list.Children.Add($restartCard)
@@ -4530,6 +4616,9 @@ function Initialize-GlowWindow {
         $script:InfoCards += $card
     }
 
+    $news = New-InfoCard -Title "What's new in Glow" -Lines @($script:WhatsNew | Select-Object -First 2 | ForEach-Object { $_.Items })
+    [void]$list.Children.Add($news)
+    Add-ExtraCard $news 'History' "What's new changes version update features"
     $share = New-ShareCard -Window $script:Window
     [void]$list.Children.Add($share)
     Add-ExtraCard $share 'History' 'Share setup code copy paste friend send'
@@ -4577,6 +4666,7 @@ function Initialize-GlowWindow {
     $script:SearchBox.Add_KeyDown({ param($src, $e) if ($e.Key -eq 'Escape') { $src.Text = '' } })
     $script:Window.Add_PreviewKeyDown({
             param($src, $e)
+            if ($e.Key.ToString() -eq 'F1') { $e.Handled = $true; Show-KeysCard; return }
             if ([Windows.Input.Keyboard]::Modifiers -ne 'Control') { return }
             switch ($e.Key.ToString()) {
                 'Return' { $e.Handled = $true; Invoke-Apply }
@@ -4604,6 +4694,11 @@ function Initialize-GlowWindow {
     $script:UpdateRestart = $script:Window.FindName('UpdateButton')
     $script:UpdateRestart.Add_Click({ Restart-Glow })
     Update-UpdateCard
+    try {
+        $news = @(Get-UpdateNews)
+        if ($news) { Set-Status ('Glow was updated. New: ' + ($news -join '; ') + '.') }
+    }
+    catch { }
     try { Start-UpdateCheck } catch { }
 }
 

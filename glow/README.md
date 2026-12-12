@@ -59,6 +59,9 @@ A look only changes the options it's about and leaves the rest as they are. Each
 **Window effects**
 - Dark mode
 - Transparency effects
+- Faster taskbar previews: window previews pop up as soon as you point at a taskbar button
+- Classic Alt+Tab: a small row of app icons instead of big previews
+- Skip the lock screen: straight to the sign-in box *(needs administrator)*
 - Clear glass taskbar: a clearer, frosted taskbar that shows more of your wallpaper (needs transparency effects; some of the newest Windows 11 updates ignore it)
 - Accent color on title bars and window borders
 - Accent color on Start and taskbar (needs dark mode)
@@ -105,6 +108,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No update restarts from 8:00 to 2:00, so Windows doesn't restart mid-game (needs administrator)
 - Clipboard history: Windows+V pastes anything you copied recently
 - Alt+Tab shows only windows, without Edge browser tabs mixed in
+- **Keyboard shortcuts:** a card listing Glow's keys; press **F1** anywhere in Glow to see it
 - No snap bar dropping down when you drag a window to the top of the screen *(11)*
 - Drive letters first in File Explorer: "C: Windows" instead of "Windows (C:)"
 - **Windows settings:** buttons that open Display, Colors, Taskbar, Sound, Startup apps, Graphics, Game Mode, Storage and Windows Update
@@ -168,6 +172,8 @@ The **Updates** card on the History page shows when Glow last checked, has **Che
 The installed app updates the same way, so you don't need to download Glow-Setup.exe again. Updates come from `glow/Glow.ps1` on the `main` branch of this repository, so anything pushed there reaches your PC. If you edit Glow.ps1 yourself, turn automatic updates off, or your changes will be replaced.
 
 ## History
+
+**What's new in Glow** lists the newest features. After Glow updates itself, the next time you open it the bottom line tells you what's new.
 
 The **History** tab lists what Glow changed and when, newest first: from the window, the command line, the dark mode schedule or a game session. It keeps the last 200 entries.
 

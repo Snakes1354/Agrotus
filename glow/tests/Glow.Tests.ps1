@@ -1448,7 +1448,7 @@ Test 'command line: -Glass picks the glass strength' {
 }
 
 Test 'new options turn on and off cleanly' {
-    foreach ($id in 'taskbar-no-show-desktop', 'explorer-no-gallery', 'explorer-no-home', 'alt-tab-windows-only', 'start-no-account-nags', 'drive-letters-first', 'explorer-no-onedrive', 'no-snap-bar') {
+    foreach ($id in 'taskbar-no-show-desktop', 'explorer-no-gallery', 'explorer-no-home', 'alt-tab-windows-only', 'start-no-account-nags', 'drive-letters-first', 'explorer-no-onedrive', 'no-snap-bar', 'faster-previews', 'classic-alt-tab') {
         $t = Tweak $id
         Assert ([bool]$t) "missing $id"
         Assert (-not (Get-TweakState $t)) "$id should start off"
@@ -1577,6 +1577,38 @@ Test 'check-up: mouse acceleration and GPU scheduling tips' {
     $f = @(Get-CheckupFindings (Facts @{ MouseAcceleration = $true; GpuScheduling = $false }) $script:Today)
     Assert ([bool]($f | Where-Object Fix -eq 'no-mouse-acceleration')) 'mouse tip with fix'
     Assert ([bool]($f | Where-Object Fix -eq 'gpu-scheduling')) 'gpu scheduling tip with fix'
+}
+
+Test "what's new: the newest entry is this version, and versions go down" {
+    Assert ($script:WhatsNew[0].Version -eq $script:GlowVersion) "newest is $($script:WhatsNew[0].Version), Glow is $script:GlowVersion"
+    for ($i = 1; $i -lt $script:WhatsNew.Count; $i++) {
+        Assert ([version]$script:WhatsNew[$i].Version -lt [version]$script:WhatsNew[$i - 1].Version) "out of order at $i"
+    }
+}
+
+Test "what's new: nothing the first time, news once after an update" {
+    Remove-Item -LiteralPath (Get-SeenVersionPath) -Force -ErrorAction SilentlyContinue
+    Assert (@(Get-UpdateNews).Count -eq 0) 'first open on a new PC shows nothing'
+    Assert (@(Get-UpdateNews).Count -eq 0) 'second open shows nothing'
+    Set-Content -LiteralPath (Get-SeenVersionPath) -Value $script:WhatsNew[2].Version
+    $news = @(Get-UpdateNews)
+    $expected = @($script:WhatsNew[0].Items) + @($script:WhatsNew[1].Items)
+    Assert (($news -join '|') -eq ($expected -join '|')) "news: $($news -join ' | ')"
+    Assert (@(Get-UpdateNews).Count -eq 0) 'only once'
+}
+
+Test "what's new: someone who used Glow before this feature sees the latest news" {
+    Remove-Item -LiteralPath (Get-SeenVersionPath) -Force -ErrorAction SilentlyContinue
+    [void](Invoke-Changes -Desired @{ 'clock-seconds' = $true } -IsWin11 $true -IsAdmin $false)
+    $news = @(Get-UpdateNews)
+    Assert (($news -join '|') -eq (@($script:WhatsNew[0].Items) -join '|')) "news: $($news -join ' | ')"
+}
+
+Test 'skip the lock screen needs admin' {
+    $r = Invoke-Changes -Desired @{ 'skip-lock-screen' = $true } -IsWin11 $true -IsAdmin $false
+    Assert ($r.Skipped.Count -eq 1) 'skipped without admin'
+    [void](Invoke-Changes -Desired @{ 'skip-lock-screen' = $true } -IsWin11 $true -IsAdmin $true)
+    Assert (Get-TweakState (Tweak 'skip-lock-screen')) 'on with admin'
 }
 
 Write-Host ""
