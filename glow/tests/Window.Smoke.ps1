@@ -343,7 +343,7 @@ Step 'Handy: clean up junk, preinstalled apps, restore point' {
     function script:Remove-AppxPackage { param([string]$Package) $script:SmokeRemoved += ($Package -split '_')[0] }
     Invoke-FindApps
     if ($script:AppsPanel.Children.Count -ne 2) { throw "apps listed: $($script:AppsPanel.Children.Count)" }
-    $script:AppsPanel.Children[0].IsChecked = $false
+    @($script:AppsPanel.Children | Where-Object { $_.Tag -eq 'Clipchamp.Clipchamp' })[0].IsChecked = $false
     $script:AppsCard.BringIntoView()
     Wait-Ui
     Save-Picture '12c-tidy-up'
