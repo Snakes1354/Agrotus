@@ -95,6 +95,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No account reminders ("back up your PC") next to your name in Start *(11)*
 - Show file extensions
 - No Sticky Keys pop-up when you press Shift five times (after you sign out and back in)
+- No Filter Keys pop-up when you hold the right Shift key, and no Toggle Keys pop-up when you hold Num Lock (after you sign out and back in)
 - Full right-click menu, without "Show more options" *(11)*
 
 **Privacy**
