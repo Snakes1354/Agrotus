@@ -277,13 +277,33 @@ Step 'run the check-up in the window' {
     Save-Picture '11-checkup'
 }
 
-Step 'glass strength buttons' {
+Step 'see-through taskbar card' {
     $script:Window.FindName('NavEffects').IsChecked = $true
     Wait-Ui
+    if ($script:IsWin11) {
+        # Before TranslucentTB: the install button shows and styles wait.
+        function script:Get-TranslucentTB { $null }
+        Update-GlassCard
+        if ($script:TtbInstall.Visibility -ne 'Visible') { throw 'the install button should show without TranslucentTB' }
+        if ($script:GlassButtons['frosted'].IsEnabled) { throw 'styles should wait for TranslucentTB' }
+        $script:TtbInstall.BringIntoView()
+        Wait-Ui
+        Save-Picture '12-glass-before'
+        # With a stand-in TranslucentTB.
+        $script:FakeTtbSettings = Join-Path $env:TEMP 'glow-smoke-ttb\settings.json'
+        function script:Get-TranslucentTB { [pscustomobject]@{ Family = 'Fake'; AppId = 'App'; Settings = $script:FakeTtbSettings } }
+        function script:Start-TranslucentTB($Ttb) { }
+        Update-GlassCard
+        if ($script:TtbInstall.Visibility -ne 'Collapsed') { throw 'the install button should hide once installed' }
+    }
     Invoke-GlassStrength 'frosted'
     Wait-Ui
-    if ((Get-Status) -notlike 'Glass taskbar: Frosted*') { throw "status: $(Get-Status)" }
-    if (-not ($script:Rows | Where-Object { $_.Tweak.Id -eq 'glass-taskbar' }).Switch.IsChecked) { throw 'the glass taskbar switch should be on' }
+    if ((Get-Status) -notlike 'See-through taskbar: Frosted*') { throw "status: $(Get-Status)" }
+    if ($script:IsWin11) {
+        $json = Get-Content -LiteralPath $script:FakeTtbSettings -Raw | ConvertFrom-Json
+        if ($json.desktop_appearance.accent -ne 'blur') { throw "TranslucentTB style: $($json.desktop_appearance.accent)" }
+    }
+    elseif (-not ($script:Rows | Where-Object { $_.Tweak.Id -eq 'glass-taskbar' }).Switch.IsChecked) { throw 'the glass taskbar switch should be on' }
     if ($script:GlassButtons['frosted'].FontWeight -ne [Windows.FontWeights]::SemiBold) { throw 'Frosted should be marked as picked' }
     $script:GlassButtons['frosted'].BringIntoView()
     Wait-Ui

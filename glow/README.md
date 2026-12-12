@@ -62,7 +62,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Faster taskbar previews: window previews pop up as soon as you point at a taskbar button
 - Classic Alt+Tab: a small row of app icons instead of big previews
 - Skip the lock screen: straight to the sign-in box *(needs administrator)*
-- Clear glass taskbar: a clearer, frosted taskbar that shows more of your wallpaper (needs transparency effects; some of the newest Windows 11 updates ignore it)
+- Clear glass taskbar *(Windows 10)*: a clearer, frosted taskbar that shows more of your wallpaper (needs transparency effects)
 - Accent color on title bars and window borders
 - Accent color on Start and taskbar (needs dark mode)
 - Snappier menus (after you sign out and back in)
@@ -70,7 +70,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Always show scrollbars full size *(11)*
 - Sharp sign-in screen: no blur behind the password box (needs administrator)
 - **Dark mode schedule:** dark mode from an evening time, light mode from a morning time, switched automatically. Windows Task Scheduler runs Glow at those times (and catches up if your PC was off), so keep the Glow folder where it is. A PowerShell window may flash for a moment when it switches.
-- **Glass strength:** pick **Crystal clear**, **Frosted** or **Milky** for the clear glass taskbar. It applies straight away. A tick box there turns Glow's own glass window on or off.
+- **See-through taskbar:** pick **Crystal clear**, **Frosted** or **Milky**. It applies straight away. On Windows 11 the taskbar can't be made see-through with a Windows setting, so Glow uses [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB), a small free app from the Microsoft Store: click **Install TranslucentTB (free)** and Glow installs it (with winget) and sets the style for you. If TranslucentTB shows a welcome window the first time, click **Continue**. To remove it, uninstall TranslucentTB in Settings → Apps. A tick box there turns Glow's own glass window on or off.
 - **Dark mode key:** adds "Glow - Dark mode on or off" to the Start menu with the shortcut **Ctrl+Alt+D**, so you can switch between dark and light from anywhere.
 - **Accent color picker:** 12 preset colors, or type any hex code like `#7C6CF2`. Picking a color stops Windows choosing one from your wallpaper, and switches on "Accent color on title bars and borders" so you can see it.
 

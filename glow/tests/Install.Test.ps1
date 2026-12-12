@@ -75,6 +75,16 @@ if ($opened) {
     Check 'the window closes' ($script:win.WaitForExit(20000))
 }
 
+Write-Host 'TranslucentTB from the Microsoft Store (information only)'
+$winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+if ($winget) {
+    $w = Start-Process -FilePath $winget.Source -PassThru -NoNewWindow -ArgumentList 'install', '--id', '9PF4KZ2VN4W9', '--source', 'msstore', '--exact', '--accept-package-agreements', '--accept-source-agreements', '--silent'
+    if ($w.WaitForExit(240000)) { Write-Host "        winget exit code $($w.ExitCode)" } else { Write-Host '        winget still running after 4 minutes'; $w.Kill() }
+    $pkg = Get-AppxPackage -Name '*TranslucentTB*' -ErrorAction SilentlyContinue
+    if ($pkg) { Write-Host "        installed: $($pkg.PackageFamilyName) $($pkg.Version)" } else { Write-Host '        not installed here (GitHub''s server may have no Store access)' }
+}
+else { Write-Host '        no winget on this machine' }
+
 Write-Host 'Uninstall'
 $extra = Join-Path $programs 'Glow - Test.lnk'
 Copy-Item $startLnk $extra

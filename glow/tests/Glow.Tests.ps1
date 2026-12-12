@@ -1408,8 +1408,9 @@ Test 'glass: Glow is glass only on Windows 11 2022 Update or newer with transpar
     Assert (-not (Test-GlassWindow)) 'Windows 10: no glass'
 }
 
-Test 'glass: the Glass look makes the taskbar clear glass, and undo puts it back' {
-    Assert ((Invoke-GlowCommand -Look glass -NoRestart 6>$null) -eq 0) 'look failed'
+Test 'glass: on Windows 10 the Glass look makes the taskbar clear glass, and undo puts it back' {
+    $script:FakeWin11 = $false
+    Assert ((Invoke-GlowCommand -Look glass -NoRestart 6>$null 3>$null) -eq 0) 'look failed'
     $adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
     Assert ((Get-RegValue $adv 'TaskbarAcrylicOpacity').Value -eq 0) 'taskbar glass should be clear'
     Assert (Get-TweakState (Tweak 'transparency')) 'transparency on'
@@ -1422,14 +1423,15 @@ Test 'glass: the Glass look makes the taskbar clear glass, and undo puts it back
 Test 'glass strength: picking one sets the taskbar glass and remembers it' {
     $adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
     Assert ((Get-GlassStrength).Id -eq 'clear') 'crystal clear by default'
-    $r = Set-GlassStrength 'frosted'
+    $script:FakeWin11 = $false
+    $r = Set-GlassStrength 'frosted' -IsWin11 $false
     Assert ($r.Changed -ge 1) 'should change something'
     Assert ((Get-RegValue $adv 'TaskbarAcrylicOpacity').Value -eq 4) "frosted value: $((Get-RegValue $adv 'TaskbarAcrylicOpacity').Value)"
     Assert (Get-TweakState (Tweak 'glass-taskbar')) 'glass taskbar reads as on at the new strength'
     Assert (Get-TweakState (Tweak 'transparency')) 'transparency switched on too'
-    Assert ((Set-GlassStrength 'Milky').Changed -eq 1) 'by name, one change'
+    Assert ((Set-GlassStrength 'Milky' -IsWin11 $false).Changed -eq 1) 'by name, one change'
     Assert ((Get-RegValue $adv 'TaskbarAcrylicOpacity').Value -eq 7) 'milky value'
-    Assert ((Set-GlassStrength 'milky').Changed -eq 0) 'same again changes nothing'
+    Assert ((Set-GlassStrength 'milky' -IsWin11 $false).Changed -eq 0) 'same again changes nothing'
     $threw = $false
     try { [void](Set-GlassStrength 'shiny') } catch { $threw = $true }
     Assert $threw 'unknown strength should be refused'
@@ -1439,7 +1441,8 @@ Test 'glass strength: picking one sets the taskbar glass and remembers it' {
     $script:TweakCache = $null; $script:AllTweaks = $null
 }
 
-Test 'command line: -Glass picks the glass strength' {
+Test 'command line: -Glass picks the glass strength on Windows 10' {
+    $script:FakeWin11 = $false
     Assert ((Invoke-GlowCommand -Glass clear -NoRestart 6>$null) -eq 0) 'clear failed'
     Assert ((Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarAcrylicOpacity').Value -eq 0) 'clear value'
     Assert ((Invoke-GlowCommand -Glass nope -NoRestart 6>$null 3>$null) -eq 1) 'unknown should exit 1'
@@ -1668,6 +1671,66 @@ Test 'startup: adding an app makes a shortcut and a new option' {
     Assert $threw 'adding twice should say it is already there'
     Remove-Item -LiteralPath $folder -Recurse -Force
     Reset-StartupApps
+}
+
+Test 'see-through taskbar: on Windows 11 the old setting is marked as not working' {
+    $t = Tweak 'glass-taskbar'
+    Assert ((Get-Availability $t $true $false) -like "*Windows 11's taskbar ignores this*") 'should say Windows 11 ignores it'
+    Assert ((Get-Availability $t $false $false) -eq '') 'fine on Windows 10'
+    $r = Invoke-Changes -Desired @{ 'glass-taskbar' = $true } -IsWin11 $true -IsAdmin $false
+    Assert ($r.Skipped.Count -eq 1 -and $r.Changed -eq 0) 'Windows 11 must not write the ignored value'
+}
+
+Test 'see-through taskbar: Windows 11 without TranslucentTB explains what to do' {
+    function Get-TranslucentTB { $null }
+    $threw = ''
+    try { [void](Set-GlassStrength 'clear' -IsWin11 $true) } catch { $threw = $_.Exception.Message }
+    Assert ($threw -like '*TranslucentTB*') "message: $threw"
+    Assert ((Invoke-GlowCommand -Glass clear -NoRestart 6>$null 3>$null) -eq 1) 'command line should fail'
+}
+
+Test 'see-through taskbar: Windows 11 sets TranslucentTB styles and keeps its other settings' {
+    $settings = Join-Path $script:DataDir 'ttb\RoamingState\settings.json'
+    $script:TtbStarted = 0
+    function Get-TranslucentTB { [pscustomobject]@{ Family = 'Fake.TranslucentTB_x'; AppId = 'App'; Settings = $settings } }
+    function Start-TranslucentTB($Ttb) { $script:TtbStarted++ }
+    # No settings file yet: Glow writes a small one.
+    [void](Set-GlassStrength 'clear' -IsWin11 $true)
+    $json = Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
+    Assert ($json.desktop_appearance.accent -eq 'clear' -and $json.desktop_appearance.color -eq '#00000000') "first file: $(Get-Content -LiteralPath $settings -Raw)"
+    Assert ($script:TtbStarted -eq 1) 'TranslucentTB should be started'
+    Assert (Get-TweakState (Tweak 'transparency')) 'transparency on'
+    # TranslucentTB's own file: only the desktop look changes.
+    $full = @"
+{
+    "`$schema": "https://TranslucentTB.github.io/settings.schema.json",
+    "desktop_appearance": {
+        "accent": "clear",
+        "color": "#00000000",
+        "show_peek": true,
+        "show_line": false
+    },
+    "maximized_window_appearance": {
+        "enabled": true,
+        "accent": "acrylic",
+        "color": "#00000000"
+    },
+    "ignored_windows": { "window_class": [], "window_title": [], "process_name": [] },
+    "hide_tray": false
+}
+"@
+    [IO.File]::WriteAllText($settings, $full)
+    [void](Set-GlassStrength 'frosted' -IsWin11 $true)
+    $json = Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
+    Assert ($json.desktop_appearance.accent -eq 'blur') "accent: $($json.desktop_appearance.accent)"
+    Assert ($json.desktop_appearance.show_peek -eq $true) 'other desktop settings kept'
+    Assert ($json.maximized_window_appearance.accent -eq 'acrylic') 'other appearances untouched'
+    Assert ($json.PSObject.Properties.Name -contains 'ignored_windows') 'the rest kept'
+    [void](Set-GlassStrength 'milky' -IsWin11 $true)
+    $json = Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
+    Assert ($json.desktop_appearance.accent -eq 'acrylic' -and $json.desktop_appearance.color -eq '#FFFFFF26') 'milky'
+    Assert ((Get-GlassStrength).Id -eq 'milky') 'remembered'
+    Remove-Item -LiteralPath (Get-GlassPath) -Force
 }
 
 Write-Host ""
