@@ -59,12 +59,14 @@ foreach ($t in Get-StaticTweaks) {
     $why = Get-Availability $t $isWin11 $true
     if ($why) { Write-Host "  skip  $($t.Id): $why"; continue }
     try {
-        $on = @(Invoke-Changes -Desired @{ $t.Id = $true } -IsWin11 $isWin11 -IsAdmin $true)
+        $resOn = @(Invoke-Changes -Desired @{ $t.Id = $true } -IsWin11 $isWin11 -IsAdmin $true)
         $isOn = Get-TweakState $t
-        $off = @(Invoke-Changes -Desired @{ $t.Id = $false } -IsWin11 $isWin11 -IsAdmin $true)
-        $isOff = -not (Get-TweakState $t)
-        $extra = @(@($on) + @($off) | Where-Object { -not ($_ -is [pscustomobject] -and $_.PSObject.Properties['Errors']) })
-        $errs = @(@($on) + @($off) | Where-Object { $_.PSObject.Properties['Errors'] } | ForEach-Object { $_.Errors })
+        $resOff = @(Invoke-Changes -Desired @{ $t.Id = $false } -IsWin11 $isWin11 -IsAdmin $true)
+        # Some options (Game Mode) only make sure a Windows default is on: off is 'leave it as Windows has it'.
+        $offIsDefault = -not @($t.Settings | Where-Object { $_.Type -eq 'PowerPlan' -or $null -ne $_.OffValue -or "$($_.On)" -ne "$($_.Default)" })
+        $isOff = $offIsDefault -or -not (Get-TweakState $t)
+        $extra = @(@($resOn) + @($resOff) | Where-Object { -not ($_ -is [pscustomobject] -and $_.PSObject.Properties['Errors']) })
+        $errs = @(@($resOn) + @($resOff) | Where-Object { $_.PSObject.Properties['Errors'] } | ForEach-Object { $_.Errors })
         Check "$($t.Id) on and off" ($isOn -and $isOff -and -not $errs -and -not $extra) "on=$isOn off=$isOff errors=$($errs -join '; ') extra output=$(($extra | ForEach-Object { "[$($_.GetType().Name)] $_" }) -join ' | ')"
     }
     catch { Check "$($t.Id) on and off" $false "threw: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)" }
@@ -76,13 +78,13 @@ $diff = @($before.Keys | Where-Object { $before[$_] -ne $after[$_] } | ForEach-O
 Check 'undo all restores every value' (-not $errors -and -not $diff) (($errors + $diff) -join ' || ')
 
 Write-Host 'Looks'
-foreach ($look in Get-Looks) {
-    $r = Invoke-Changes -Desired $look.Switches -IsWin11 $isWin11 -IsAdmin $true -Accent $look.Accent
-    $wrong = @($look.Switches.Keys | Where-Object {
+foreach ($lk in Get-Looks) {
+    $r = Invoke-Changes -Desired $lk.Switches -IsWin11 $isWin11 -IsAdmin $true -Accent $lk.Accent
+    $wrong = @($lk.Switches.Keys | Where-Object {
             $t = Get-Tweak $_
-            -not (Get-Availability $t $isWin11 $true) -and (Get-TweakState $t) -ne [bool]$look.Switches[$_]
+            -not (Get-Availability $t $isWin11 $true) -and (Get-TweakState $t) -ne [bool]$lk.Switches[$_]
         })
-    Check "look $($look.Id) applies" (-not $r.Errors -and -not $wrong) "errors=$($r.Errors -join '; ') wrong=$($wrong -join ', ')"
+    Check "look $($lk.Id) applies" (-not $r.Errors -and -not $wrong) "errors=$($r.Errors -join '; ') wrong=$($wrong -join ', ')"
 }
 $errors = @(Restore-Backup)
 $after = Get-Snapshot
@@ -116,13 +118,13 @@ Check '-Undo' ($r.Code -eq 0) $r.Text
 Write-Host 'Play with Max FPS, with Notepad as the game'
 $notepad = Join-Path $env:WINDIR 'System32\notepad.exe'
 Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 25; Stop-Process -Name notepad -Force'
-$play = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$glowFile`"", '-Play', "`"$notepad`""
+$playProc = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$glowFile`"", '-Play', "`"$notepad`""
 $sessionPath = Join-Path (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Glow') 'game-session.json'
 $sawSession = $false
 for ($i = 0; $i -lt 20 -and -not $sawSession; $i++) { Start-Sleep 1; $sawSession = Test-Path $sessionPath }
 Check 'game session is on while the game runs' $sawSession
-$ended = $play.WaitForExit(90000)
-Check 'Play waits for the game, then ends' ($ended -and $play.ExitCode -eq 0) "exit $($play.ExitCode)"
+$ended = $playProc.WaitForExit(90000)
+Check 'Play waits for the game, then ends' ($ended -and $playProc.ExitCode -eq 0) "exit $($playProc.ExitCode)"
 Check 'game session is off after the game closed' (-not (Test-Path $sessionPath))
 [void](Invoke-Glow @('-Undo', '-NoRestart'))
 

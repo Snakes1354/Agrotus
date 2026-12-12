@@ -190,6 +190,16 @@ Test 'state follows Windows defaults when values are missing' {
     Assert (-not (Get-TweakState (Tweak 'classic-menu'))) 'classic menu should be off by default'
 }
 
+Test 'turning off transparency really turns it off' {
+    $t = Tweak 'transparency'
+    Assert (Get-TweakState $t) 'on by default'
+    Assert (@(Set-Tweak $t $false).Count -eq 0) 'disable reported errors'
+    Assert (-not (Get-TweakState $t)) 'still on after turning it off'
+    Assert ((Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency').Value -eq 0) 'should write 0'
+    Assert (@(Set-Tweak $t $true).Count -eq 0) 'enable reported errors'
+    Assert (Get-TweakState $t) 'back on'
+}
+
 Test 'turning a tweak on and off' {
     $t = Tweak 'hide-search'
     Assert (@(Set-Tweak $t $true).Count -eq 0) 'enable reported errors'

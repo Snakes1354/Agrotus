@@ -257,12 +257,15 @@ function New-Setting {
         # BinaryBit: the bytes to start from when Windows hasn't made the value.
         [byte[]]$Template = $null,
         # For Type ListItem: the entry inside a 'name=value;name=value;' string.
-        [string]$Key = ''
+        [string]$Key = '',
+        # What turning the tweak off writes, when Windows' default is the same
+        # as 'on' (so writing the default would leave it on).
+        $OffValue = $null
     )
     [pscustomobject]@{
         Path = $Path; Name = $Name; On = $On; Default = $Default
         Type = $Type; CleanupKey = $CleanupKey; Index = $Index; Mask = $Mask; Key = $Key
-        Invert = [bool]$Invert; Template = $Template
+        Invert = [bool]$Invert; Template = $Template; OffValue = $OffValue
     }
 }
 
@@ -473,7 +476,7 @@ function Get-StaticTweaks {
         New-Tweak -Id 'transparency' -NoRestart -Group Effects -Recommended `
             -Title 'Transparency effects' `
             -Description 'See-through, blurred taskbar, Start menu and window backgrounds.' `
-            -Settings @(New-Setting $theme 'EnableTransparency' 1 1)
+            -Settings @(New-Setting $theme 'EnableTransparency' 1 1 -OffValue 0)
 
         New-Tweak -Id 'glass-taskbar' -Group Effects -Win10Only `
             -Title 'Clear glass taskbar' `
@@ -893,6 +896,9 @@ function Set-Tweak {
             elseif ($Enable) {
                 Set-RegValue $s.Path $s.Name $s.On $s.Type
             }
+            elseif ($null -ne $s.OffValue) {
+                Set-RegValue $s.Path $s.Name $s.OffValue $s.Type
+            }
             elseif ($null -eq $s.Default) {
                 Remove-RegValue $s.Path $s.Name $s.CleanupKey
             }
@@ -1236,8 +1242,12 @@ function Set-DarkSchedule {
 
 # What changed in each version, newest first. Shown on the History page,
 # and once after Glow updates itself.
-$script:GlowVersion = '2026.12.12.8'
+$script:GlowVersion = '2026.12.12.9'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.12.9'; Items = @(
+            'Turning off Transparency effects now really turns them off'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.12.8'; Items = @(
             'See-through taskbar on Windows 11: Glow installs TranslucentTB for you and sets it to clear, frosted or milky'
         )
