@@ -35,6 +35,8 @@ One click sets several options at once. You still review them and click **Apply*
 
 On Windows 11 (2022 Update or newer) with transparency effects on, Glow's own window is frosted glass too: you see your wallpaper blurred behind it, and its cards have bright glassy edges.
 
+**Make your own look:** set things up the way you like, type a name at the bottom of the Looks page and click **Save as my look**. It appears with the other looks, with a **Delete** button. From the command line: `-SaveLook 'My look'`, then `-Look 'My look'`.
+
 A look only changes the options it's about and leaves the rest as they are. Each look says how many things it would change on your PC.
 
 ## What it can change
@@ -86,6 +88,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No Recycle Bin on the desktop
 - Open File Explorer to This PC
 - No Gallery and no Home on the left side of File Explorer *(11)*
+- No OneDrive on the left side of File Explorer (it keeps syncing)
 - No account reminders ("back up your PC") next to your name in Start *(11)*
 - Show file extensions
 - No Sticky Keys pop-up when you press Shift five times (after you sign out and back in)
@@ -102,6 +105,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No update restarts from 8:00 to 2:00, so Windows doesn't restart mid-game (needs administrator)
 - Clipboard history: Windows+V pastes anything you copied recently
 - Alt+Tab shows only windows, without Edge browser tabs mixed in
+- No snap bar dropping down when you drag a window to the top of the screen *(11)*
 - Drive letters first in File Explorer: "C: Windows" instead of "Windows (C:)"
 - **Windows settings:** buttons that open Display, Colors, Taskbar, Sound, Startup apps, Graphics, Game Mode, Storage and Windows Update
 - **Restart the taskbar:** fixes a stuck taskbar or Start menu (also in the taskbar right-click menu, and `-RestartTaskbar`)
@@ -123,7 +127,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - No mouse acceleration (steadier aim, not more FPS; after you sign out and back in)
 
 The Gaming tab also has:
-- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), a nearly full Windows drive, apps using a lot of the processor right now, overlays and recorders that are running (MSI Afterburner, RivaTuner, Overwolf, the NVIDIA overlay, Medal, OBS), Windows updates waiting for a restart, Windows installed on a hard disk instead of an SSD, memory running below its rated speed (XMP or EXPO turned off in the BIOS; Windows can't always see the rated speed, so no tip doesn't prove it's on), (it watches for a second, adding up apps like browsers that run as many processes). **Copy results** puts what it found on the clipboard, to paste wherever you ask for help. Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
+- **FPS check-up:** looks for what slows games down on your PC: running on battery, Wallpaper Engine running, background recording, Game Mode, the power plan, old or basic graphics drivers, low free memory, a screen running below its best refresh rate (a 144 Hz screen left at 60 Hz shows at most 60 FPS, whatever the game does), a nearly full Windows drive, apps using a lot of the processor right now, overlays and recorders that are running (MSI Afterburner, RivaTuner, Overwolf, the NVIDIA overlay, Medal, OBS), mouse acceleration, hardware-accelerated GPU scheduling being off, Windows updates waiting for a restart, Windows installed on a hard disk instead of an SSD, memory running below its rated speed (XMP or EXPO turned off in the BIOS; Windows can't always see the rated speed, so no tip doesn't prove it's on), (it watches for a second, adding up apps like browsers that run as many processes). **Copy results** puts what it found on the clipboard, to paste wherever you ask for help. Where Glow can fix something, there's a **Fix** button; where it's a Windows setting Glow doesn't change, **Open** takes you to the right page in Settings.
 - **Graphics card for a game:** on PCs with two graphics cards, like most gaming laptops, choose a game's .exe to always run it on the fast one (the same setting as Settings > System > Display > Graphics). The check-up mentions it when it sees two cards. Undo all takes these away again.
 - **Game session:** switches on the Max FPS options while you play, then puts back exactly what was there before, power plan included. **Add Start menu shortcuts** adds "Glow - Start gaming" and "Glow - Stop gaming", so you can do it without opening Glow. **Add the Ctrl+Alt+G key** lets you start a game session with Ctrl+Alt+G anywhere, and end it with the same key.
 

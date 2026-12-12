@@ -120,6 +120,7 @@ param(
     [string]$Glass,
     [switch]$RestartTaskbar,
     [switch]$Share,
+    [string]$SaveLook,
     [switch]$Undo,
     [switch]$Cleanup,
     [switch]$NoRestart,
@@ -142,6 +143,7 @@ $script:AllTweaks = $null
 $script:StartupTweaks = @()
 $script:StartupLoaded = $false
 $script:LooksCache = $null
+$script:MyLooksCache = $null
 $script:BrushCache = @{}
 $script:LookCountText = @{}
 $script:InfoCards = @()
@@ -589,6 +591,11 @@ function Get-StaticTweaks {
             -Description 'Removes Home from the left side of File Explorer, leaving your folders and drives. Goes well with "Open File Explorer to This PC".' `
             -Settings @(New-Setting "HKCU:\Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}" 'System.IsPinnedToNameSpaceTree' 0 $null -CleanupKey "HKCU:\Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}")
 
+        New-Tweak -Id 'explorer-no-onedrive' -Group Declutter `
+            -Title 'No OneDrive in File Explorer' `
+            -Description "Removes OneDrive from the left side of File Explorer. OneDrive keeps syncing, and your files stay where they are." `
+            -Settings @(New-Setting "HKCU:\Software\Classes\CLSID\{018D5C66-4533-4307-9B53-224DE2ED1FE6}" 'System.IsPinnedToNameSpaceTree' 0 $null -CleanupKey "HKCU:\Software\Classes\CLSID\{018D5C66-4533-4307-9B53-224DE2ED1FE6}")
+
         New-Tweak -Id 'explorer-this-pc' -Group Declutter `
             -Title 'Open File Explorer to This PC' `
             -Description 'Start on your drives instead of the Home page.' `
@@ -647,6 +654,11 @@ function Get-StaticTweaks {
             -Title 'Drive letters first' `
             -Description 'File Explorer shows drives as "C: Windows" instead of "Windows (C:)", so the letter you look for comes first.' `
             -Settings @(New-Setting $explorer 'ShowDriveLettersFirst' 4 $null)
+
+        New-Tweak -Id 'no-snap-bar' -Group Handy -Win11Only `
+            -Title 'No snap bar at the top of the screen' `
+            -Description "Dragging a window to the top of the screen no longer drops down the snap layouts bar, so you can move windows around freely. Win+Z still shows the layouts." `
+            -Settings @(New-Setting $adv 'EnableSnapBar' 0 1)
 
         New-Tweak -Id 'alt-tab-windows-only' -Group Handy `
             -Title 'Alt+Tab shows only windows' `
@@ -1358,9 +1370,75 @@ function Get-Looks {
     $script:LooksCache
 }
 
+# Looks you saved yourself, kept in looks.json.
+function Get-MyLooksPath { Join-Path $script:DataDir 'looks.json' }
+function Get-MyLooks {
+    if ($null -ne $script:MyLooksCache) { return $script:MyLooksCache }
+    $list = @()
+    foreach ($entry in @(Read-JsonArray (Get-MyLooksPath))) {
+        try {
+            $switches = @{}
+            foreach ($p in $entry.switches.PSObject.Properties) { if ($p.Value -is [bool]) { $switches[$p.Name] = $p.Value } }
+            $accent = $null
+            if ($entry.PSObject.Properties.Name -contains 'accent' -and $entry.accent) { $accent = ConvertTo-AccentHex $entry.accent }
+            $on = @($switches.Values | Where-Object { $_ }).Count
+            $list += [pscustomobject]@{
+                Id = [string]$entry.id; Name = [string]$entry.name; Accent = $accent; Switches = $switches; Mine = $true
+                Description = "Your own look, saved $([string]$entry.saved): $on options on$(if ($accent) { ", accent $accent" })."
+            }
+        }
+        catch { }
+    }
+    $script:MyLooksCache = $list
+    $list
+}
+function Save-MyLooks([object[]]$Looks) {
+    if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+    $plain = @($Looks | ForEach-Object {
+            $sw = [ordered]@{}
+            foreach ($k in @($_.Switches.Keys | Sort-Object)) { $sw[$k] = [bool]$_.Switches[$k] }
+            $saved = if ($_.Description -match 'saved (\d{4}-\d\d-\d\d)') { $Matches[1] } else { (Get-Date).ToString('yyyy-MM-dd') }
+            [ordered]@{ id = $_.Id; name = $_.Name; accent = $_.Accent; switches = $sw; saved = $saved }
+        })
+    ConvertTo-Json -InputObject $plain -Depth 4 | Set-Content -LiteralPath (Get-MyLooksPath) -Encoding UTF8
+    $script:MyLooksCache = $null
+}
+
+# Saves a setup as a look with your own name. The same name replaces it.
+# Returns the look.
+function Add-MyLook {
+    param([string]$Name, [System.Collections.IDictionary]$Switches, [string]$Accent)
+    $Name = $Name.Trim()
+    if (-not $Name) { throw 'Give your look a name first.' }
+    if ($Name.Length -gt 40) { throw 'Keep the name to 40 letters or fewer.' }
+    $slug = ($Name.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
+    if (-not $slug) { $slug = 'look' }
+    $id = "my-$slug"
+    if ($script:LooksCache -and @($script:LooksCache | Where-Object { $_.Name -eq $Name -or $_.Id -eq $slug })) {
+        throw "'$Name' is one of Glow's own looks. Pick another name."
+    }
+    $sw = @{}
+    foreach ($k in $Switches.Keys) { $sw[$k] = [bool]$Switches[$k] }
+    if ($Accent) { $Accent = ConvertTo-AccentHex $Accent } else { $Accent = $null }
+    $look = [pscustomobject]@{
+        Id = $id; Name = $Name; Accent = $Accent; Switches = $sw; Mine = $true
+        Description = "Your own look, saved $((Get-Date).ToString('yyyy-MM-dd'))."
+    }
+    $others = @(Get-MyLooks | Where-Object { $_.Id -ne $id })
+    Save-MyLooks (@($others) + $look)
+    Find-Look $id
+}
+function Remove-MyLook([string]$Id) {
+    $mine = @(Get-MyLooks)
+    if (-not ($mine | Where-Object Id -eq $Id)) { return $false }
+    Save-MyLooks @($mine | Where-Object { $_.Id -ne $Id })
+    $true
+}
+function Test-MyLook($Look) { [bool]($Look.PSObject.Properties['Mine'] -and $Look.Mine) }
+
 function Find-Look {
     param([string]$Name)
-    Get-Looks | Where-Object { $_.Id -eq $Name -or $_.Name -eq $Name } | Select-Object -First 1
+    @(Get-Looks) + @(Get-MyLooks) | Where-Object { $_.Id -eq $Name -or $_.Name -eq $Name } | Select-Object -First 1
 }
 
 function Get-Tweak([string]$Id) {
@@ -1461,7 +1539,7 @@ function Get-CheckupFacts {
         FreeMemoryGB = $null; TotalMemoryGB = $null
         GameMode = $true; Recording = $false; HighPerformance = $false; StartupApps = 0
         RefreshNow = 0; RefreshBest = 0; DiskFreeGB = $null; DiskSizeGB = $null
-        BusyApps = @(); RestartPending = $false; Overlays = @()
+        BusyApps = @(); RestartPending = $false; Overlays = @(); MouseAcceleration = $false; GpuScheduling = $true
         MemoryRated = 0; MemoryRunning = 0; SystemDiskType = ''
     }
     try {
@@ -1471,6 +1549,8 @@ function Get-CheckupFacts {
     catch { }
     $facts.WallpaperEngine = [bool](Get-Process -Name wallpaper32, wallpaper64 -ErrorAction SilentlyContinue)
     $facts.Overlays = @(Get-RunningOverlays)
+    try { $facts.MouseAcceleration = -not (Get-TweakState (Get-Tweak 'no-mouse-acceleration')) } catch { }
+    try { $facts.GpuScheduling = [bool](Get-TweakState (Get-Tweak 'gpu-scheduling')) } catch { }
     try {
         $facts.Gpus = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop | ForEach-Object {
                 [pscustomobject]@{ Name = $_.Name; DriverDate = $_.DriverDate }
@@ -1550,6 +1630,12 @@ function Get-CheckupFindings {
     }
     if ($Facts.WallpaperEngine) {
         $found += New-Finding 'tip' 'Wallpaper Engine is running. Set it to pause while you play (see the tip below), or it keeps using your graphics card.'
+    }
+    if ($Facts.MouseAcceleration) {
+        $found += New-Finding 'tip' 'Mouse acceleration (Enhance pointer precision) is on, so how far your aim moves depends on how fast you move the mouse. Most shooter players turn it off.' 'no-mouse-acceleration'
+    }
+    if (-not $Facts.GpuScheduling) {
+        $found += New-Finding 'tip' 'Hardware-accelerated GPU scheduling is off. It can lower input lag and is needed for DLSS Frame Generation. Click Run as admin to switch it on.' 'gpu-scheduling'
     }
     if (@($Facts.Overlays).Count) {
         $found += New-Finding 'tip' "Running now: $(@($Facts.Overlays) -join ', '). Overlays and recorders draw over your game and can cost FPS or add stutter. Close the ones you aren't using while you play."
@@ -1928,7 +2014,7 @@ function Invoke-GlowCommand {
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
         [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle, [string[]]$Reset,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
-        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Share, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart
+        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Share, [string]$SaveLook, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -1954,6 +2040,13 @@ function Invoke-GlowCommand {
     if ($Save) {
         Export-GlowProfile -Path $Save -Switches (Get-CurrentSwitches) -Accent (Get-CurrentAccent)
         Write-Host "Saved your current setup to $Save"
+        return 0
+    }
+
+    if ($SaveLook) {
+        try { $saved = Add-MyLook -Name $SaveLook -Switches (Get-CurrentSwitches) -Accent (Get-CurrentAccent) }
+        catch { Write-Warning $_.Exception.Message; return 1 }
+        Write-Host "Saved your look '$($saved.Name)'. Use it any time with -Look '$($saved.Name)'."
         return 0
     }
 
@@ -3081,7 +3174,7 @@ function Update-Rows {
 function Update-LookCounts {
     $byId = @{}
     foreach ($r in $script:Rows) { $byId[$r.Tweak.Id] = $r }
-    foreach ($look in Get-Looks) {
+    foreach ($look in @(Get-Looks) + @(Get-MyLooks)) {
         $label = $script:LookCountText[$look.Id]
         if (-not $label) { continue }
         $n = 0
@@ -3237,8 +3330,20 @@ function New-LookCard {
         [void]$grid.ColumnDefinitions.Add($cd)
     }
     [Windows.Controls.Grid]::SetColumn($text, 1)
-    [Windows.Controls.Grid]::SetColumn($use, 2)
-    foreach ($c in $bar, $text, $use) { [void]$grid.Children.Add($c) }
+    $buttons = [Windows.Controls.StackPanel]::new()
+    $buttons.VerticalAlignment = 'Center'
+    [void]$buttons.Children.Add($use)
+    if (Test-MyLook $Look) {
+        $remove = [Windows.Controls.Button]::new()
+        $remove.Style = $Window.FindResource('BaseButton')
+        $remove.Content = 'Delete'
+        $remove.Margin = '0,6,0,0'
+        $remove.Tag = $Look
+        $remove.Add_Click({ param($src, $e) Invoke-DeleteMyLook $src.Tag })
+        [void]$buttons.Children.Add($remove)
+    }
+    [Windows.Controls.Grid]::SetColumn($buttons, 2)
+    foreach ($c in $bar, $text, $buttons) { [void]$grid.Children.Add($c) }
 
     $card = [Windows.Controls.Border]::new()
     $card.Style = $script:Window.FindResource('Card')
@@ -3269,6 +3374,56 @@ function Set-Choices {
     $skipped
 }
 
+function New-MyLookCard {
+    param($Window)
+    $shell = New-CardShell 'Make your own look' "Set the switches and accent color the way you like, then save them as a look with your own name. It shows up here, and you can use it any time with one click."
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $script:MyLookName = [Windows.Controls.TextBox]::new()
+    $script:MyLookName.Style = $Window.FindResource('Search')
+    $script:MyLookName.Width = 220
+    $script:MyLookName.MaxLength = 40
+    $script:MyLookName.Margin = '0,0,8,0'
+    $script:MyLookName.ToolTip = 'A name for your look'
+    $script:MyLookName.Add_KeyDown({ param($src, $e) if ($e.Key -eq 'Return') { Invoke-SaveMyLook } })
+    $save = New-SmallButton $Window 'Save as my look'
+    $save.Add_Click({ Invoke-SaveMyLook })
+    [void]$row.Children.Add($script:MyLookName)
+    [void]$row.Children.Add($save)
+    [void]$shell.Panel.Children.Add($row)
+    $shell.Card
+}
+function Invoke-SaveMyLook {
+    try {
+        $switches = Get-CurrentSwitches
+        foreach ($r in @(Get-PendingRows)) { if ($switches.Contains($r.Tweak.Id)) { $switches[$r.Tweak.Id] = [bool]$r.Switch.IsChecked } }
+        $accent = if ($script:AccentPending) { $script:AccentPending } else { Get-CurrentAccent }
+        $look = Add-MyLook -Name $script:MyLookName.Text -Switches $switches -Accent $accent
+    }
+    catch { Set-Status $_.Exception.Message; return }
+    $list = $script:Window.FindName('TweakList')
+    foreach ($old in @($script:LookCards | Where-Object { $_.Tag.Id -eq $look.Id })) {
+        $list.Children.Remove($old)
+        $script:LookCards = @($script:LookCards | Where-Object { $_ -ne $old })
+    }
+    $card = New-LookCard -Window $script:Window -Look $look
+    $card.Tag = $look
+    $list.Children.Insert($list.Children.IndexOf($script:MyLookCard), $card)
+    $script:LookCards += $card
+    $script:MyLookName.Text = ''
+    Update-LookCounts
+    Update-Visibility
+    Set-Status "Saved your look '$($look.Name)'."
+}
+function Invoke-DeleteMyLook($Look) {
+    if (-not (Confirm-Glow "Delete your look '$($Look.Name)'? Your settings stay as they are." 'Delete look')) { return }
+    [void](Remove-MyLook $Look.Id)
+    $list = $script:Window.FindName('TweakList')
+    foreach ($old in @($script:LookCards | Where-Object { $_.Tag.Id -eq $Look.Id })) { $list.Children.Remove($old) }
+    $script:LookCards = @($script:LookCards | Where-Object { $_.Tag.Id -ne $Look.Id })
+    Set-Status "Deleted the look '$($Look.Name)'."
+}
+
 function Use-Look($Look) {
     $skipped = @(Set-Choices -Switches $Look.Switches -Accent $Look.Accent)
     $msg = "Picked the $($Look.Name) look. Click Apply to use it."
@@ -3280,13 +3435,17 @@ function Use-Look($Look) {
 function Update-Highlights {
     param([bool]$SchedulePending)
     $pendingBrush = ConvertTo-Brush '#7C6CF2'
-    $normalBrush = ConvertTo-Brush '#262633'
-    foreach ($r in $script:Rows) {
-        $isPending = $r.Switch.IsEnabled -and ([bool]$r.Switch.IsChecked -ne $r.IsOn)
-        $r.Card.BorderBrush = if ($isPending) { $pendingBrush } else { $normalBrush }
+    $border = 'Windows.Controls.Border' -as [type]
+    $cards = @()
+    foreach ($r in $script:Rows) { $cards += , @($r.Card, ($r.Switch.IsEnabled -and ([bool]$r.Switch.IsChecked -ne $r.IsOn))) }
+    $cards += , @($script:AccentCard, [bool]$script:AccentPending)
+    $cards += , @($script:ScheduleCard, $SchedulePending)
+    foreach ($c in $cards) {
+        # Not pending: back to the card style's own edge (the glass rim in glass mode).
+        if ($c[1]) { $c[0].BorderBrush = $pendingBrush }
+        elseif ($border) { $c[0].ClearValue($border::BorderBrushProperty) }
+        else { $c[0].BorderBrush = $null }
     }
-    $script:AccentCard.BorderBrush = if ($script:AccentPending) { $pendingBrush } else { $normalBrush }
-    $script:ScheduleCard.BorderBrush = if ($SchedulePending) { $pendingBrush } else { $normalBrush }
 }
 
 function Test-Match([string]$Text, [string]$Query) {
@@ -4298,12 +4457,15 @@ function Initialize-GlowWindow {
     $script:SearchHint = $script:Window.FindName('SearchHint')
 
     $script:LookCards = @()
-    foreach ($look in Get-Looks) {
+    foreach ($look in @(Get-Looks) + @(Get-MyLooks)) {
         $card = New-LookCard -Window $script:Window -Look $look
         $card.Tag = $look
         [void]$list.Children.Add($card)
         $script:LookCards += $card
     }
+    $script:MyLookCard = New-MyLookCard -Window $script:Window
+    [void]$list.Children.Add($script:MyLookCard)
+    Add-ExtraCard $script:MyLookCard 'Looks' 'Make your own look save custom name my look'
 
     $script:Rows = @()
     $script:AccentCard = New-AccentCard -Window $script:Window
@@ -4457,10 +4619,10 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
-    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $Undo -or $Cleanup) {
+    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Undo -or $Cleanup) {
     exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
-            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart)
+            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.

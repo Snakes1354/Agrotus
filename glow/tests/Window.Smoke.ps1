@@ -317,6 +317,23 @@ Step 'gaming key shortcut' {
     if ($script:Shortcuts[-1] -ne 'Glow - Gaming on or off|-GameSession toggle|Ctrl+Alt+G') { throw "made: $($script:Shortcuts[-1])" }
 }
 
+Step 'save and delete your own look' {
+    $script:Window.FindName('NavLooks').IsChecked = $true
+    Wait-Ui
+    $script:MyLookName.Text = 'Smoke test look'
+    Invoke-SaveMyLook
+    Wait-Ui
+    if ((Get-Status) -ne "Saved your look 'Smoke test look'.") { throw "status: $(Get-Status)" }
+    $card = $script:LookCards | Where-Object { $_.Tag.Id -eq 'my-smoke-test-look' }
+    if (-not $card -or $card.Visibility -ne 'Visible') { throw 'the new look card should show on Looks' }
+    $card.BringIntoView()
+    Wait-Ui
+    Save-Picture '12c-my-look'
+    Invoke-DeleteMyLook $card.Tag
+    if (@($script:LookCards | Where-Object { $_.Tag.Id -eq 'my-smoke-test-look' }).Count) { throw 'the card should be gone' }
+    if (Find-Look 'my-smoke-test-look') { throw 'the look should be deleted' }
+}
+
 Step 'dark mode key shortcut' {
     Invoke-DarkKeyShortcut
     if ($script:Shortcuts[-1] -ne 'Glow - Dark mode on or off|-Toggle dark-mode|Ctrl+Alt+D') { throw "made: $($script:Shortcuts[-1])" }

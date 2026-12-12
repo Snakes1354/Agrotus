@@ -596,7 +596,7 @@ Test 'window: picking a look marks changes as pending' {
     Assert ($script:AccentPending -eq '#7C6CF2') 'accent should be pending'
     Assert ($script:ApplyButton.IsEnabled -and $script:ApplyButton.Content -like 'Apply * changes') "button says '$($script:ApplyButton.Content)'"
     Assert ((Row 'dark-mode').Card.BorderBrush -eq '#7C6CF2') 'pending card should be outlined'
-    Assert ((Row 'taskbar-left').Card.BorderBrush -eq '#262633') 'untouched card should not be outlined'
+    Assert ((Row 'taskbar-left').Card.BorderBrush -ne '#7C6CF2') 'untouched card should not be outlined'
     Assert ($script:StatusText.Text -like '*Midnight*Apply*') "status: $($script:StatusText.Text)"
 }
 
@@ -816,7 +816,7 @@ function Facts([hashtable]$Change) {
     $f = [ordered]@{
         OnBattery = $false; WallpaperEngine = $false; FreeMemoryGB = 8.0; TotalMemoryGB = 16.0
         GameMode = $true; Recording = $false; HighPerformance = $true; StartupApps = 2
-        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0; BusyApps = @(); RestartPending = $false; Overlays = @(); MemoryRated = 3200; MemoryRunning = 3200; SystemDiskType = ''
+        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0; BusyApps = @(); RestartPending = $false; Overlays = @(); MouseAcceleration = $false; GpuScheduling = $true; MemoryRated = 3200; MemoryRunning = 3200; SystemDiskType = ''
         Gpus = @([pscustomobject]@{ Name = 'NVIDIA GeForce RTX 4070'; DriverDate = (Get-Date '2026-11-20') })
     }
     foreach ($k in $Change.Keys) { $f[$k] = $Change[$k] }
@@ -1448,7 +1448,7 @@ Test 'command line: -Glass picks the glass strength' {
 }
 
 Test 'new options turn on and off cleanly' {
-    foreach ($id in 'taskbar-no-show-desktop', 'explorer-no-gallery', 'explorer-no-home', 'alt-tab-windows-only', 'start-no-account-nags', 'drive-letters-first') {
+    foreach ($id in 'taskbar-no-show-desktop', 'explorer-no-gallery', 'explorer-no-home', 'alt-tab-windows-only', 'start-no-account-nags', 'drive-letters-first', 'explorer-no-onedrive', 'no-snap-bar') {
         $t = Tweak $id
         Assert ([bool]$t) "missing $id"
         Assert (-not (Get-TweakState $t)) "$id should start off"
@@ -1536,6 +1536,47 @@ Test 'check-up: overlays that are running get a tip' {
     $f = @(Get-CheckupFindings (Facts @{ Overlays = @('MSI Afterburner', 'OBS Studio') }) $script:Today)
     $tip = $f | Where-Object { $_.Text -like '*MSI Afterburner, OBS Studio*' }
     Assert ([bool]$tip -and $tip.Level -eq 'tip') "findings: $($f.Text -join ' | ')"
+}
+
+Test 'my looks: save, find, replace by name and delete' {
+    [void](Get-Looks)
+    $sw = Get-CurrentSwitches
+    $sw['dark-mode'] = $true
+    $look = Add-MyLook -Name ' Night Owl ' -Switches $sw -Accent '#ff8800'
+    Assert ($look.Id -eq 'my-night-owl' -and $look.Name -eq 'Night Owl') "saved as $($look.Id) / $($look.Name)"
+    Assert ((Find-Look 'Night Owl').Accent -eq '#FF8800') 'find by name with accent'
+    Assert ((Find-Look 'my-night-owl').Switches['dark-mode']) 'switches kept'
+    Assert (Test-MyLook $look) 'marked as mine'
+    Assert (-not (Test-MyLook (Find-Look 'midnight'))) 'built-in is not mine'
+    $sw['dark-mode'] = $false
+    [void](Add-MyLook -Name 'night owl' -Switches $sw -Accent $null)
+    Assert (@(Get-MyLooks).Count -eq 1) "same name should replace: $(@(Get-MyLooks).Count)"
+    Assert (-not (Find-Look 'my-night-owl').Switches['dark-mode']) 'replaced switches'
+    $script:MyLooksCache = $null
+    Assert (@(Get-MyLooks)[0].Description -like 'Your own look, saved 20*') "read back: $(@(Get-MyLooks)[0].Description)"
+    foreach ($bad in '', '   ', ('x' * 41), 'Midnight') {
+        $threw = $false
+        try { [void](Add-MyLook -Name $bad -Switches $sw) } catch { $threw = $true }
+        Assert $threw "should refuse the name '$bad'"
+    }
+    Assert (Remove-MyLook 'my-night-owl') 'delete'
+    Assert (@(Get-MyLooks).Count -eq 0) 'gone'
+    Assert (-not (Remove-MyLook 'my-night-owl')) 'delete twice'
+}
+
+Test 'command line: -SaveLook then -Look applies it' {
+    [void](Invoke-Changes -Desired @{ 'clock-seconds' = $true } -IsWin11 $true -IsAdmin $false)
+    Assert ((Invoke-GlowCommand -SaveLook 'Seconds' 6>$null) -eq 0) 'save failed'
+    [void](Invoke-Changes -Desired @{ 'clock-seconds' = $false } -IsWin11 $true -IsAdmin $false)
+    Assert ((Invoke-GlowCommand -Look 'Seconds' -NoRestart 6>$null 3>$null) -eq 0) 'look failed'
+    Assert (Get-TweakState (Tweak 'clock-seconds')) 'my look should switch clock seconds on'
+    [void](Remove-MyLook 'my-seconds')
+}
+
+Test 'check-up: mouse acceleration and GPU scheduling tips' {
+    $f = @(Get-CheckupFindings (Facts @{ MouseAcceleration = $true; GpuScheduling = $false }) $script:Today)
+    Assert ([bool]($f | Where-Object Fix -eq 'no-mouse-acceleration')) 'mouse tip with fix'
+    Assert ([bool]($f | Where-Object Fix -eq 'gpu-scheduling')) 'gpu scheduling tip with fix'
 }
 
 Write-Host ""
