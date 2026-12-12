@@ -73,6 +73,10 @@
     Put every setting Glow changed back the way it was, and turn off the
     dark mode schedule.
 
+.PARAMETER Cleanup
+    Remove the scheduled tasks and Start menu shortcuts Glow made, and leave
+    your settings as they are. The uninstaller runs this.
+
 .PARAMETER NoRestart
     With -Recommended, -Load or -Undo: don't restart the taskbar afterwards.
 
@@ -103,6 +107,7 @@ param(
     [string]$FastGpu,
     [string]$NormalGpu,
     [switch]$Undo,
+    [switch]$Cleanup,
     [switch]$NoRestart,
     [switch]$NoGui
 )
@@ -1063,8 +1068,8 @@ function Get-Schedule {
 # PC was off.
 function Register-GlowTask {
     param([string]$Dark, [string]$Light)
-    $arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script:GlowPath`" -ApplySchedule"
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
+    $launch = Get-GlowLaunch '-ApplySchedule'
+    $action = New-ScheduledTaskAction -Execute $launch.File -Argument $launch.Arguments
     $triggers = @(
         New-ScheduledTaskTrigger -Daily -At ([datetime]::ParseExact($Dark, 'HH:mm', $null))
         New-ScheduledTaskTrigger -Daily -At ([datetime]::ParseExact($Light, 'HH:mm', $null))
@@ -1114,6 +1119,40 @@ function Set-DarkSchedule {
     [void](Invoke-ScheduledMode)
 }
 
+# Glow.exe sits next to this file when Glow was installed with Glow-Setup.exe.
+# It starts Glow without a console window, so shortcuts, tasks and restarts
+# use it when it's there.
+$script:AppId = 'Glow.App'
+function Get-GlowLauncher {
+    $exe = Join-Path (Split-Path -Parent $script:GlowPath) 'Glow.exe'
+    if (Test-Path -LiteralPath $exe) { $exe } else { '' }
+}
+
+# The program and arguments that run Glow with the given arguments:
+# @{ File; Arguments }.
+function Get-GlowLaunch {
+    param([string]$Arguments = '')
+    $exe = Get-GlowLauncher
+    if ($exe) { return @{ File = $exe; Arguments = $Arguments.Trim() } }
+    @{
+        File      = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        Arguments = ("-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$script:GlowPath`" $Arguments").Trim()
+    }
+}
+
+# Starts another copy of Glow with the given arguments.
+function Start-Glow {
+    param([string]$Arguments = '', [switch]$AsAdmin)
+    $launch = Get-GlowLaunch $Arguments
+    $start = @{ FilePath = $launch.File }
+    if ($launch.Arguments) { $start.ArgumentList = $launch.Arguments }
+    if ($AsAdmin) { $start.Verb = 'RunAs' }
+    Start-Process @start
+}
+
+# Where Start menu shortcuts go.
+function Get-ShortcutFolder { [Environment]::GetFolderPath('Programs') }
+
 # Adds Glow to the Start menu's app list.
 function New-GlowShortcut {
     param(
@@ -1123,12 +1162,15 @@ function New-GlowShortcut {
         # A key combination that runs the shortcut from anywhere, e.g. 'Ctrl+Alt+D'.
         [string]$Hotkey = ''
     )
-    $path = Join-Path ([Environment]::GetFolderPath('Programs')) "$Name.lnk"
+    $path = Join-Path (Get-ShortcutFolder) "$Name.lnk"
+    $launch = Get-GlowLaunch $Arguments
     $shell = New-Object -ComObject WScript.Shell
     $lnk = $shell.CreateShortcut($path)
-    $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $lnk.Arguments = ("-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$script:GlowPath`" $Arguments").Trim()
+    $lnk.TargetPath = $launch.File
+    $lnk.Arguments = $launch.Arguments
     $lnk.WorkingDirectory = Split-Path -Parent $script:GlowPath
+    $icon = Join-Path (Split-Path -Parent $script:GlowPath) 'Glow.ico'
+    if (Test-Path -LiteralPath $icon) { $lnk.IconLocation = "$icon,0" }
     $lnk.WindowStyle = 7
     $lnk.Description = $Description
     if ($Hotkey) { $lnk.Hotkey = $Hotkey }
@@ -1663,8 +1705,8 @@ function Get-KeepPath { Join-Path $script:DataDir 'keep.glow.json' }
 function Test-KeepSettings { Test-Path -LiteralPath (Get-KeepPath) }
 
 function Register-KeepTask {
-    $arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script:GlowPath`" -Keep now"
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
+    $launch = Get-GlowLaunch '-Keep now'
+    $action = New-ScheduledTaskAction -Execute $launch.File -Argument $launch.Arguments
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
     $trigger.Delay = 'PT1M'
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
@@ -1751,12 +1793,28 @@ function Import-GlowProfile {
 }
 
 # Runs Glow without the window. Returns the exit code.
+# Takes away what Glow added outside its own folder: the scheduled tasks and
+# the Start menu shortcuts it made. Your settings stay as they are. Used when
+# Glow is uninstalled. Returns what it did.
+function Remove-GlowExtras {
+    if (Get-Schedule) { Set-DarkSchedule; 'Turned off the dark mode schedule.' } else { Unregister-GlowTask }
+    if (Test-KeepSettings) { Set-KeepSettings $false; 'Turned off Keep my settings.' } else { Unregister-KeepTask }
+    $folder = Get-ShortcutFolder
+    if ($folder -and (Test-Path -LiteralPath $folder)) {
+        foreach ($lnk in @(Get-ChildItem -LiteralPath $folder -Filter 'Glow - *.lnk' -ErrorAction SilentlyContinue)) {
+            Remove-Item -LiteralPath $lnk.FullName -Force
+            "Removed the shortcut $($lnk.BaseName)."
+        }
+    }
+    'Glow has tidied up. Your settings are as you left them.'
+}
+
 function Invoke-GlowCommand {
     param(
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
         [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle, [string[]]$Reset,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
-        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [switch]$Undo, [switch]$NoRestart
+        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -1898,6 +1956,11 @@ function Invoke-GlowCommand {
         return 0
     }
 
+    if ($Cleanup) {
+        foreach ($line in @(Remove-GlowExtras)) { Write-Host $line }
+        return 0
+    }
+
     if ($Undo) {
         if (Get-Schedule) { Set-DarkSchedule; Write-Host 'Turned off the dark mode schedule.' }
         if (Test-KeepSettings) { Set-KeepSettings $false; Write-Host 'Turned off Keep my settings.' }
@@ -1997,6 +2060,8 @@ namespace GlowNative {
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        public static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         public struct DEVMODE {
@@ -3330,7 +3395,7 @@ function Complete-UpdateCheck {
 }
 function Restart-Glow {
     try {
-        Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$script:GlowPath`"")
+        Start-Glow
         $script:Window.Close()
     }
     catch { Set-Status "Couldn't restart Glow: $($_.Exception.Message)" }
@@ -3727,6 +3792,10 @@ function Invoke-LoadSetup {
 }
 
 function Invoke-AddToStart {
+    if ((Get-GlowLauncher) -and (Test-Path -LiteralPath (Join-Path (Get-ShortcutFolder) 'Glow.lnk'))) {
+        Set-Status 'Glow is already in your Start menu. Search for Glow, or find it under All apps.'
+        return
+    }
     try {
         [void](New-GlowShortcut -Name 'Glow')
         Set-Status 'Glow is in your Start menu now. Search for Glow, or find it under All apps.'
@@ -3735,9 +3804,8 @@ function Invoke-AddToStart {
 }
 
 function Restart-AsAdmin {
-    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$script:GlowPath`"")
     try {
-        Start-Process powershell.exe -Verb RunAs -ArgumentList $argList
+        Start-Glow -AsAdmin
         $script:Window.Close()
     }
     catch {
@@ -3764,7 +3832,16 @@ function Show-GlowWindow {
 function Initialize-GlowWindow {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 
+    # Installed Glow: show as its own app on the taskbar, so it has the Glow
+    # icon and pins as Glow rather than as Windows PowerShell.
+    if (Get-GlowLauncher) {
+        try { if (Initialize-Native) { [void][GlowNative.Win32]::SetCurrentProcessExplicitAppUserModelID($script:AppId) } } catch { }
+    }
     $script:Window = [Windows.Markup.XamlReader]::Parse((Get-WindowXaml))
+    $icon = Join-Path (Split-Path -Parent $script:GlowPath) 'Glow.ico'
+    if (Test-Path -LiteralPath $icon) {
+        try { $script:Window.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]$icon) } catch { }
+    }
     $script:ApplyButton = $script:Window.FindName('ApplyButton')
     $script:UndoButton = $script:Window.FindName('UndoButton')
     $script:StatusText = $script:Window.FindName('StatusText')
@@ -3931,15 +4008,15 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
-    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Undo) {
+    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Undo -or $Cleanup) {
     exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
-            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Undo:$Undo -NoRestart:$NoRestart)
+            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
-    Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$script:GlowPath`"")
+    Start-Glow
     return
 }
 

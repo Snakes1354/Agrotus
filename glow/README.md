@@ -4,15 +4,20 @@ A small app that tidies and restyles Windows 10 and 11: a cleaner taskbar and St
 
 Glow never touches your wallpaper, so it works alongside Wallpaper Engine.
 
-## Run it
+## Install
 
-1. Download this repository (on GitHub: **Code → Download ZIP**) and unzip it.
-2. Open the `glow` folder and double-click **`Glow.cmd`**.
-3. Pick a look on the **Looks** tab, or flip the switches you want (or click **Recommended**), then click **Apply**.
+1. Download **[Glow-Setup.exe](https://github.com/Snakes1354/Agrotus/releases/download/glow-latest/Glow-Setup.exe)** and open it.
+2. If Windows shows "Windows protected your PC", click **More info → Run anyway**. Glow isn't signed with a paid certificate, so Windows doesn't know it yet.
+3. Click through the setup. It installs just for you, so it doesn't ask for administrator rights.
+4. Open **Glow** from the Start menu (or the desktop, if you ticked that box). Pick a look on the **Looks** tab, or flip the switches you want (or click **Recommended**), then click **Apply**.
 
-Nothing to install, and it doesn't need administrator rights except for one option (see below).
+Glow is a normal app: it has its own icon on the taskbar (right-click it → **Pin to taskbar**), and it's in **Settings → Apps → Installed apps**, where you can uninstall it. When you uninstall, Glow asks whether to put Windows back the way it was first; either way it removes its scheduled tasks and shortcuts. Your backup and history stay in `%LOCALAPPDATA%\Glow`, so you can still undo later if you reinstall.
 
-If Windows shows "Windows protected your PC", click **More info → Run anyway**. That appears for any downloaded script.
+Glow needs no administrator rights except for the few options marked **Needs admin**; for those, click **Run as admin** in Glow.
+
+### Without installing
+
+You can also run it straight from this repository: download it (**Code → Download ZIP**), unzip it, open the `glow` folder and double-click **`Glow.cmd`**.
 
 Some changes need the taskbar to restart for a moment, which closes any open File Explorer windows. Glow warns you above the buttons when that's going to happen. Changes like dark mode, transparency and title bar colors apply straight away without a restart.
 
@@ -143,7 +148,7 @@ Glow updates itself. When you open it, it checks GitHub in the background for a 
 
 The **Updates** card on the History page shows when Glow last checked, has **Check now**, and can turn automatic updates off. From the command line: `-Update`.
 
-Updates come from `glow/Glow.ps1` on the `main` branch of this repository, so anything pushed there reaches your PC. If you edit Glow.ps1 yourself, turn automatic updates off, or your changes will be replaced.
+The installed app updates the same way, so you don't need to download Glow-Setup.exe again. Updates come from `glow/Glow.ps1` on the `main` branch of this repository, so anything pushed there reaches your PC. If you edit Glow.ps1 yourself, turn automatic updates off, or your changes will be replaced.
 
 ## History
 
@@ -157,7 +162,7 @@ Click **Save setup** to save your switches and accent color to a `.glow.json` fi
 
 ## Command line
 
-Everything also works without the window, from PowerShell in the `glow` folder:
+Everything also works without the window, from PowerShell in the `glow` folder (or in `%LOCALAPPDATA%\Programs\Glow` for the installed app, where `.\Glow.exe -List` works too):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -List
@@ -181,6 +186,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Keep on` / `-Keep off` turn Keep my settings on and off; `-Keep now` puts your setup back straight away.
 - `-FastGpu 'C:\Games\Game.exe'` runs a game on the fast graphics card; `-NormalGpu` with the same path lets Windows choose again.
 - `-Update` checks for a new version and installs it.
+- `-Cleanup` removes Glow's scheduled tasks and the Start menu shortcuts it made, and leaves your settings alone. The uninstaller runs it.
 - `-Reset taskbar-left` puts one option back the way it was before Glow.
 - `-Toggle dark-mode` switches an option to the opposite of how it is now.
 - `-On` and `-Off` switch single options by the ids `-List` shows. Startup apps have ids like `startup:Steam`.
@@ -213,5 +219,9 @@ The tests run Glow's logic against a fake registry and stand-in window controls,
 ```bash
 pwsh -NoProfile -File glow/tests/Glow.Tests.ps1
 ```
+
+## Building the app
+
+`glow/app` holds the app's parts: `GlowLauncher.cs` is `Glow.exe`, which starts Glow.ps1 without a console window, and `Glow.iss` is the Inno Setup script for `Glow-Setup.exe`. On Windows with [Inno Setup 6](https://jrsoftware.org/isdl.php), run `glow\app\Build.ps1`; the files land in `glow\app\out`. GitHub Actions builds them on every push, installs and uninstalls the app on a Windows machine to check it works, and publishes Glow-Setup.exe at the download link above.
 
 Every push that changes Glow also runs on a real Windows machine on GitHub (**Actions > Glow on Windows**): the same tests on Windows PowerShell 5.1, then `tests/Window.Smoke.ps1`, which builds the actual window, clicks through every tab, picks each look, searches, applies and undoes, all with a stand-in registry so nothing on that machine changes. Pictures of each tab are saved with the run as **glow-screenshots**.

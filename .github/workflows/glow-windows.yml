@@ -2,6 +2,7 @@ name: Glow on Windows
 
 on:
   push:
+    branches: ['**']
     paths:
       - 'glow/**'
       - '.github/workflows/glow-windows.yml'
@@ -35,3 +36,47 @@ jobs:
           name: glow-screenshots
           path: ${{ runner.temp }}/glow-screenshots
           if-no-files-found: warn
+
+  app:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get Inno Setup
+        shell: powershell
+        run: |
+          $known = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Get-Command iscc.exe -ErrorAction SilentlyContinue) -and -not (Test-Path $known)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build Glow.exe and Glow-Setup.exe
+        shell: powershell
+        run: '& .\glow\app\Build.ps1 -Version "1.0.${{ github.run_number }}"'
+
+      - name: Install, use and uninstall the app
+        shell: powershell
+        run: |
+          & .\glow\tests\Install.Test.ps1 -Setup "$PWD\glow\app\out\Glow-Setup.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Save the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Glow-Setup
+          path: glow/app/out/Glow-Setup.exe
+
+      - name: Publish the download
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete glow-latest --yes --cleanup-tag || true
+          gh release create glow-latest glow/app/out/Glow-Setup.exe --target "$GITHUB_SHA" \
+            --title "Glow (latest)" \
+            --notes "Download Glow-Setup.exe and open it. Windows may say it protected your PC: click More info, then Run anyway. Glow keeps itself up to date after that."

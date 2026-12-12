@@ -1345,6 +1345,45 @@ Test 'update: automatic updates can be switched off' {
     Assert (-not (Get-UpdatePrefs).auto) 'should be off'
 }
 
+Test 'app: without Glow.exe, shortcuts and tasks run Windows PowerShell' {
+    $launch = Get-GlowLaunch '-Keep now'
+    Assert ($launch.File -like '*powershell.exe') "file: $($launch.File)"
+    Assert ($launch.Arguments -like "*-STA*-File `"$script:GlowPath`" -Keep now") "args: $($launch.Arguments)"
+    Assert ((Get-GlowLaunch).Arguments -notmatch ' $') 'no trailing space'
+}
+
+Test 'app: with Glow.exe next to Glow.ps1, it is used instead' {
+    $script:GlowPath = New-GlowCopy
+    $exe = Join-Path $script:DataDir 'Glow.exe'
+    Set-Content -LiteralPath $exe -Value 'fake'
+    try {
+        $launch = Get-GlowLaunch '-ApplySchedule'
+        Assert ($launch.File -eq $exe) "file: $($launch.File)"
+        Assert ($launch.Arguments -eq '-ApplySchedule') "args: $($launch.Arguments)"
+        Assert ((Get-GlowLaunch).Arguments -eq '') 'no arguments to open the window'
+    }
+    finally { Remove-Item -LiteralPath $exe -Force; $script:GlowPath = Join-Path $PSScriptRoot '..\Glow.ps1' }
+}
+
+Test 'command line: -Cleanup removes tasks and Glow shortcuts but keeps settings' {
+    $folder = Join-Path $script:DataDir 'StartMenu'
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    foreach ($n in 'Glow - Dark mode on or off.lnk', 'Glow - Start gaming.lnk', 'Other app.lnk') { Set-Content -LiteralPath (Join-Path $folder $n) -Value 'x' }
+    function Get-ShortcutFolder { $folder }
+    Set-DarkSchedule -Dark '19:00' -Light '07:00'
+    Set-KeepSettings $true
+    [void](Invoke-Changes -Desired @{ 'dark-mode' = $true } -IsWin11 $true -IsAdmin $false)
+    $script:Tasks = @()
+    Assert ((Invoke-GlowCommand -Cleanup 6>$null) -eq 0) 'cleanup failed'
+    Assert ($script:Tasks -contains 'unregister' -and $script:Tasks -contains 'keep off') "tasks: $($script:Tasks -join ', ')"
+    Assert (-not (Get-Schedule)) 'schedule should be off'
+    Assert (-not (Test-KeepSettings)) 'keep should be off'
+    Assert (@(Get-ChildItem -LiteralPath $folder).Name -join ',' -eq 'Other app.lnk') "left: $(@(Get-ChildItem -LiteralPath $folder).Name -join ',')"
+    Assert (Get-TweakState (Tweak 'dark-mode')) 'settings must stay'
+    Assert (Test-Backup) 'backup must stay so Undo still works'
+    Remove-Item -LiteralPath $folder -Recurse -Force
+}
+
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green
