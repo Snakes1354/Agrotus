@@ -122,6 +122,7 @@ $script:GlowPath = $PSCommandPath
 # Caches and window state. Set here so strict mode never sees them unset.
 $script:TweakCache = $null
 $script:NativeError = ''
+$script:GlassUi = $false
 $script:AllTweaks = $null
 $script:StartupTweaks = @()
 $script:StartupLoaded = $false
@@ -419,6 +420,11 @@ function Get-StaticTweaks {
             -Title 'Transparency effects' `
             -Description 'See-through, blurred taskbar, Start menu and window backgrounds.' `
             -Settings @(New-Setting $theme 'EnableTransparency' 1 1)
+
+        New-Tweak -Id 'glass-taskbar' -Group Effects `
+            -Title 'Clear glass taskbar' `
+            -Description 'A clearer, frosted-glass taskbar that lets your wallpaper shine through, like the glass on a phone. Needs Transparency effects. Some of the newest Windows 11 updates ignore it.' `
+            -Settings @(New-Setting $adv 'TaskbarAcrylicOpacity' 0 $null)
 
         New-Tweak -Id 'accent-titlebars' -NoRestart -Group Effects -Recommended `
             -Title 'Accent color on title bars and borders' `
@@ -1254,6 +1260,9 @@ function Get-Looks {
     foreach ($k in 'dark-mode', 'transparency', 'accent-titlebars', 'accent-taskbar', 'no-suggestions') { $midnight[$k] = $true }
     $wallpaper = $tidyTaskbar.Clone()
     foreach ($k in 'hide-desktop-icons', 'taskbar-autohide', 'hide-spotlight-icon', 'dark-mode', 'transparency') { $wallpaper[$k] = $true }
+    $glass = $tidyTaskbar.Clone()
+    foreach ($k in 'dark-mode', 'transparency', 'glass-taskbar', 'no-suggestions') { $glass[$k] = $true }
+    foreach ($k in 'accent-titlebars', 'accent-taskbar') { $glass[$k] = $false }
     $sunrise = $tidyTaskbar.Clone()
     foreach ($k in 'transparency', 'accent-titlebars', 'no-suggestions') { $sunrise[$k] = $true }
     foreach ($k in 'dark-mode', 'accent-taskbar') { $sunrise[$k] = $false }
@@ -1265,6 +1274,10 @@ function Get-Looks {
         [pscustomobject]@{
             Id = 'midnight'; Name = 'Midnight'; Accent = '#7C6CF2'; Switches = $midnight
             Description = 'Dark mode with see-through glass, and a purple accent on title bars, Start and the taskbar.'
+        }
+        [pscustomobject]@{
+            Id = 'glass'; Name = 'Glass'; Accent = $null; Switches = $glass
+            Description = 'Clear frosted glass, like a phone: a see-through taskbar and Start that let your wallpaper shine through, dark mode and no colored tints. Glow''s own window turns to glass too.'
         }
         [pscustomobject]@{
             Id = 'wallpaper'; Name = 'Wallpaper first'; Accent = $null; Switches = $wallpaper
@@ -2063,6 +2076,17 @@ namespace GlowNative {
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         public static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct MARGINS { public int Left, Right, Top, Bottom; }
+        [DllImport("dwmapi.dll")]
+        static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS margins);
+        // Lets the blur Windows draws behind a window show through all of it.
+        public static int ExtendFrame(IntPtr hwnd) {
+            MARGINS m = new MARGINS();
+            m.Left = -1; m.Right = -1; m.Top = -1; m.Bottom = -1;
+            return DwmExtendFrameIntoClientArea(hwnd, ref m);
+        }
+
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         public struct DEVMODE {
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
@@ -2134,8 +2158,58 @@ function Send-ColorChange {
 # The window
 # ---------------------------------------------------------------------------
 
+# Glow's window as frosted glass: see-through panels and cards with a bright
+# rim, over the blurred desktop that Windows draws behind the window.
+function ConvertTo-GlassXaml([string]$Xaml) {
+    $rim = '<LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#66FFFFFF" Offset="0"/><GradientStop Color="#1AFFFFFF" Offset="0.45"/><GradientStop Color="#0DFFFFFF" Offset="1"/></LinearGradientBrush>'
+    $swaps = [ordered]@{
+        '<Setter Property="Background" Value="#17171F"/>
+      <Setter Property="BorderBrush" Value="#262633"/>' = "<Setter Property=`"Background`" Value=`"#14FFFFFF`"/>
+      <Setter Property=`"BorderBrush`"><Setter.Value>$rim</Setter.Value></Setter>"
+        '<Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="#1C1C26"/>' = '<Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="#21FFFFFF"/>'
+        '<Setter Property="Background" Value="#1C1930"/>
+      <Setter Property="BorderBrush" Value="#3A3466"/>' = "<Setter Property=`"Background`" Value=`"#2E8B7BFF`"/>
+      <Setter Property=`"BorderBrush`" Value=`"#808B7BFF`"/>"
+        'Value="#1C1930"/>
+        </Trigger>' = 'Value="#2E8B7BFF"/>
+        </Trigger>'
+        'Background="#15151D" BorderBrush="#262633"' = 'Background="#14FFFFFF" BorderBrush="#33FFFFFF"'
+        '<Border Grid.Column="0" Background="#0A0A10" BorderBrush="#1C1C27"' = '<Border Grid.Column="0" Background="#59000000" BorderBrush="#1FFFFFFF"'
+        '<Border Grid.Row="2" Background="#0B0B11" BorderBrush="#1C1C27"' = '<Border Grid.Row="2" Background="#4D000000" BorderBrush="#1FFFFFFF"'
+    }
+    foreach ($k in $swaps.Keys) { $Xaml = $Xaml.Replace($k, $swaps[$k]) }
+    $Xaml
+}
+
+# Glass when Windows can draw it (Windows 11 2022 Update or newer) and
+# transparency effects are on.
+function Test-GlassWindow {
+    if ($env:GLOW_GLASS -eq '0') { return $false }
+    if ((Get-WindowsBuild) -lt 22621) { return $false }
+    $t = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency'
+    -not ($t.Exists -and "$($t.Value)" -eq '0')
+}
+
+# Asks Windows to blur the desktop behind the window. Returns $true when on.
+function Enable-GlassBackdrop($Window) {
+    try {
+        if (-not (Initialize-Native)) { return $false }
+        $handle = [Windows.Interop.WindowInteropHelper]::new($Window).Handle
+        $acrylic = 3
+        if ([GlowNative.Win32]::DwmSetWindowAttribute($handle, 38, [ref]$acrylic, 4) -ne 0) { return $false }
+        [void][GlowNative.Win32]::ExtendFrame($handle)
+        [Windows.Interop.HwndSource]::FromHwnd($handle).CompositionTarget.BackgroundColor = [Windows.Media.Colors]::Transparent
+        $Window.Background = ConvertTo-Brush '#730E0E15'
+        return $true
+    }
+    catch { return $false }
+}
+
 function Get-WindowXaml {
-    @'
+    param([switch]$Glass)
+    $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Glow" Width="1020" Height="720" MinWidth="840" MinHeight="560"
@@ -2506,6 +2580,8 @@ function Get-WindowXaml {
   </Grid>
 </Window>
 '@
+    if ($Glass) { $xaml = ConvertTo-GlassXaml $xaml }
+    $xaml
 }
 
 function ConvertTo-Brush([string]$Color) {
@@ -2896,7 +2972,14 @@ function New-LookPreview($Look) {
         $frame.Child = $icon
         return $frame
     }
+    $glassy = [bool]$sw['glass-taskbar']
     $frame.Background = ConvertTo-Brush $(if ($dark) { '#23213A' } else { '#C9D3E6' })
+    if ($glassy) {
+        # Glass shows what's behind it, so the preview gets a colorful wallpaper.
+        $frame.Background = [Windows.Media.LinearGradientBrush]::new(
+            [Windows.Media.ColorConverter]::ConvertFromString('#3B6FD8'),
+            [Windows.Media.ColorConverter]::ConvertFromString('#C04FA8'), 35)
+    }
     $grid = [Windows.Controls.Grid]::new()
     $window = [Windows.Controls.Border]::new()
     $window.Width = 50
@@ -2912,11 +2995,23 @@ function New-LookPreview($Look) {
     $titleBar.VerticalAlignment = 'Top'
     $titleBar.Background = ConvertTo-Brush $(if ($sw['accent-titlebars']) { $accent } elseif ($dark) { '#2A2A36' } else { '#E2E2EA' })
     $window.Child = $titleBar
+    if ($glassy) {
+        $window.Background = ConvertTo-Brush '#40FFFFFF'
+        $window.BorderBrush = ConvertTo-Brush '#99FFFFFF'
+        $window.BorderThickness = '0.8'
+        $window.CornerRadius = '5'
+        $titleBar.Background = ConvertTo-Brush '#26FFFFFF'
+    }
     $taskbar = [Windows.Controls.Border]::new()
     $taskbar.Height = 9
     $taskbar.VerticalAlignment = 'Bottom'
     $taskbar.Background = ConvertTo-Brush $(if ($sw['accent-taskbar']) { $accent } elseif ($dark) { '#0D0D14' } else { '#EEF0F5' })
     $taskbar.Visibility = if ($sw['taskbar-autohide']) { 'Collapsed' } else { 'Visible' }
+    if ($glassy) {
+        $taskbar.Background = ConvertTo-Brush '#33FFFFFF'
+        $taskbar.BorderBrush = ConvertTo-Brush '#80FFFFFF'
+        $taskbar.BorderThickness = '0,0.8,0,0'
+    }
     $dots = [Windows.Controls.StackPanel]::new()
     $dots.Orientation = 'Horizontal'
     $dots.HorizontalAlignment = if ($sw['taskbar-left']) { 'Left' } else { 'Center' }
@@ -2928,7 +3023,7 @@ function New-LookPreview($Look) {
         $d.RadiusX = 1
         $d.RadiusY = 1
         $d.Margin = '1.5,2,1.5,2'
-        $d.Fill = ConvertTo-Brush $(if ($dark -or $sw['accent-taskbar']) { '#9A9AB8' } else { '#7A8094' })
+        $d.Fill = ConvertTo-Brush $(if ($glassy) { '#E6FFFFFF' } elseif ($dark -or $sw['accent-taskbar']) { '#9A9AB8' } else { '#7A8094' })
         [void]$dots.Children.Add($d)
     }
     $taskbar.Child = $dots
@@ -3837,7 +3932,8 @@ function Initialize-GlowWindow {
     if (Get-GlowLauncher) {
         try { if (Initialize-Native) { [void][GlowNative.Win32]::SetCurrentProcessExplicitAppUserModelID($script:AppId) } } catch { }
     }
-    $script:Window = [Windows.Markup.XamlReader]::Parse((Get-WindowXaml))
+    $script:GlassUi = Test-GlassWindow
+    $script:Window = [Windows.Markup.XamlReader]::Parse((Get-WindowXaml -Glass:$script:GlassUi))
     $icon = Join-Path (Split-Path -Parent $script:GlowPath) 'Glow.ico'
     if (Test-Path -LiteralPath $icon) {
         try { $script:Window.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]$icon) } catch { }
@@ -3961,7 +4057,11 @@ function Initialize-GlowWindow {
     $script:Window.FindName('SaveButton').Add_Click({ Invoke-SaveSetup })
     $script:Window.FindName('LoadButton').Add_Click({ Invoke-LoadSetup })
     $script:Window.FindName('ShortcutButton').Add_Click({ Invoke-AddToStart })
-    $script:Window.Add_SourceInitialized({ param($src, $e) Enable-DarkTitleBar $src })
+    $script:Window.Add_SourceInitialized({
+            param($src, $e)
+            Enable-DarkTitleBar $src
+            if ($script:GlassUi) { [void](Enable-GlassBackdrop $src) }
+        })
     $script:SearchBox.Add_TextChanged({ Update-Visibility })
     $script:SearchBox.Add_KeyDown({ param($src, $e) if ($e.Key -eq 'Escape') { $src.Text = '' } })
     $script:Window.Add_PreviewKeyDown({

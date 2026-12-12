@@ -27,10 +27,13 @@ One click sets several options at once. You still review them and click **Apply*
 
 - **Clean & light:** everything from Recommended, in light mode.
 - **Midnight:** dark mode, see-through glass and a purple accent on title bars, Start and the taskbar.
+- **Glass:** clear frosted glass, like a phone: a see-through taskbar and Start that let your wallpaper shine through, dark mode and no colored tints. Glow's own window turns to glass too.
 - **Wallpaper first:** made for Wallpaper Engine: no desktop icons, an auto-hiding taskbar, dark see-through menus.
 - **Sunrise:** light mode, see-through glass and warm orange title bars, on a tidy taskbar.
 - **Max FPS:** the gaming options below that help frame rate, without changing how Windows looks.
 - **Classic:** icons on the left, labelled taskbar buttons, the full right-click menu and blue title bars.
+
+On Windows 11 (2022 Update or newer) with transparency effects on, Glow's own window is frosted glass too: you see your wallpaper blurred behind it, and its cards have bright glassy edges.
 
 A look only changes the options it's about and leaves the rest as they are. Each look says how many things it would change on your PC.
 
@@ -53,6 +56,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 **Window effects**
 - Dark mode
 - Transparency effects
+- Clear glass taskbar: a clearer, frosted taskbar that shows more of your wallpaper (needs transparency effects; some of the newest Windows 11 updates ignore it)
 - Accent color on title bars and window borders
 - Accent color on Start and taskbar (needs dark mode)
 - Snappier menus (after you sign out and back in)

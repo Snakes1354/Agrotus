@@ -1384,6 +1384,41 @@ Test 'command line: -Cleanup removes tasks and Glow shortcuts but keeps settings
     Remove-Item -LiteralPath $folder -Recurse -Force
 }
 
+Test 'glass: the glass window is valid XAML and every glass swap applies' {
+    $plain = Get-WindowXaml
+    $glassXaml = Get-WindowXaml -Glass
+    [xml]$x = $glassXaml
+    $names = $x.SelectNodes('//*[@*[local-name()="Name"]]') | ForEach-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') }
+    foreach ($n in 'TweakList', 'ApplyButton', 'NavLooks', 'SearchBox') { Assert ($names -contains $n) "missing control $n" }
+    foreach ($old in '#17171F', '#1C1C26"/>', '#1C1930', '#3A3466', '#15151D', '#0A0A10', '#0B0B11') {
+        $before = ([regex]::Matches($plain, [regex]::Escape($old))).Count
+        $after = ([regex]::Matches($glassXaml, [regex]::Escape($old))).Count
+        Assert ($after -lt $before) "glass should replace $old"
+    }
+    Assert ($glassXaml.Contains('LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#66FFFFFF"')) 'cards need the bright rim'
+}
+
+Test 'glass: Glow is glass only on Windows 11 2022 Update or newer with transparency on' {
+    Assert (Test-GlassWindow) 'Windows 11 with transparency should be glass'
+    Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 0
+    Assert (-not (Test-GlassWindow)) 'transparency off: no glass'
+    Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 1
+    Assert (Test-GlassWindow) 'transparency back on'
+    $script:FakeWin11 = $false
+    Assert (-not (Test-GlassWindow)) 'Windows 10: no glass'
+}
+
+Test 'glass: the Glass look makes the taskbar clear glass, and undo puts it back' {
+    Assert ((Invoke-GlowCommand -Look glass -NoRestart 6>$null) -eq 0) 'look failed'
+    $adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+    Assert ((Get-RegValue $adv 'TaskbarAcrylicOpacity').Value -eq 0) 'taskbar glass should be clear'
+    Assert (Get-TweakState (Tweak 'transparency')) 'transparency on'
+    Assert (Get-TweakState (Tweak 'dark-mode')) 'dark mode on'
+    Assert (-not (Get-TweakState (Tweak 'accent-taskbar'))) 'no tint on the taskbar'
+    Assert ((Invoke-GlowCommand -Undo -NoRestart 6>$null) -eq 0) 'undo failed'
+    Assert (-not (Get-RegValue $adv 'TaskbarAcrylicOpacity').Exists) 'undo should remove the taskbar glass value'
+}
+
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green

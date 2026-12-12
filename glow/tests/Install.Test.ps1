@@ -52,6 +52,11 @@ Check 'Glow.exe -Save wrote the file' (Test-Path $saved)
 $p = Start-Process -FilePath (Join-Path $dir 'Glow.exe') -ArgumentList '-On', 'no-such-option' -Wait -PassThru
 Check 'Glow.exe passes back errors' ($p.ExitCode -eq 1)
 
+Write-Host 'The Glass look'
+$p = Start-Process -FilePath (Join-Path $dir 'Glow.exe') -ArgumentList '-Look', 'glass' -Wait -PassThru
+Check 'Glow.exe -Look glass returns 0' ($p.ExitCode -eq 0)
+Start-Sleep -Seconds 6
+
 Write-Host 'Glow.exe opens the window'
 $before = @(Get-Process powershell -ErrorAction SilentlyContinue | ForEach-Object Id)
 $launch = Start-Process -FilePath (Join-Path $dir 'Glow.exe') -PassThru
