@@ -192,8 +192,15 @@ Check 'Widgets is not running' (-not (Get-Process -Name Widgets -ErrorAction Sil
 $r = Invoke-Glow @('-UseLess', 'status')
 Check '-UseLess status shows the meter and the before' ($r.Code -eq 0 -and $r.Text -match 'Windows is using' -and $r.Text -match 'Before Use less') $r.Text
 Write-Host $r.Text
+$useLessState = Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'Glow\use-less.json') -Raw | ConvertFrom-Json
 $r = Invoke-Glow @('-UseLess', 'off', '-NoRestart')
-Check '-UseLess off' ($r.Code -eq 0 -and -not (Get-TweakState (Get-Tweak 'edge-no-startup-boost')) -and -not (Get-TweakState (Get-Tweak 'no-telemetry-service'))) "exit $($r.Code): $($r.Text)"
+Check '-UseLess off' ($r.Code -eq 0) "exit $($r.Code): $($r.Text)"
+foreach ($id in @($useLessState.Changed)) {
+    Check "-UseLess off put back $id" (-not (Get-TweakState (Get-Tweak $id)))
+}
+foreach ($id in $script:UseLessIds | Where-Object { @($useLessState.Changed) -notcontains $_ }) {
+    Write-Host "        $id was already on before Use less, so it stays on"
+}
 Start-Service DiagTrack -ErrorAction SilentlyContinue
 
 Write-Host 'Tidy up, for real'
