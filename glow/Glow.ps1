@@ -42,7 +42,7 @@
 
 .PARAMETER GameSession
     'start' switches on the Max FPS options and remembers how they were;
-    'stop' puts them back.
+    'stop' puts them back; 'toggle' does whichever fits.
 
 .PARAMETER Checkup
     Look for things that slow games down on this PC.
@@ -76,6 +76,10 @@
 .PARAMETER Glass
     How see-through the clear glass taskbar is: clear, frosted or milky.
     Switches the glass taskbar on.
+
+.PARAMETER Share
+    Print a setup code for your current setup, to paste to a friend. Load it
+    with -Load followed by the code.
 
 .PARAMETER RestartTaskbar
     Restart the taskbar (Windows Explorer), to fix a stuck taskbar or Start.
@@ -115,6 +119,7 @@ param(
     [string]$NormalGpu,
     [string]$Glass,
     [switch]$RestartTaskbar,
+    [switch]$Share,
     [switch]$Undo,
     [switch]$Cleanup,
     [switch]$NoRestart,
@@ -1439,13 +1444,24 @@ function Get-BusyApps {
     }
 }
 
+# Apps that draw over games or record them, by process name.
+$script:OverlayApps = [ordered]@{
+    'RTSS' = 'RivaTuner Statistics Server'; 'MSIAfterburner' = 'MSI Afterburner'; 'Overwolf' = 'Overwolf'
+    'NVIDIA Share' = 'NVIDIA overlay (GeForce Experience or the NVIDIA app)'; 'Medal' = 'Medal'
+    'MedalEncoder' = 'Medal'; 'Outplayed' = 'Outplayed'; 'obs64' = 'OBS Studio'; 'Streamlabs OBS' = 'Streamlabs'
+}
+function Get-RunningOverlays {
+    $names = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object ProcessName)
+    @($script:OverlayApps.Keys | Where-Object { $names -contains $_ } | ForEach-Object { $script:OverlayApps[$_] } | Select-Object -Unique)
+}
+
 function Get-CheckupFacts {
     $facts = [ordered]@{
         OnBattery = $false; WallpaperEngine = $false; Gpus = @()
         FreeMemoryGB = $null; TotalMemoryGB = $null
         GameMode = $true; Recording = $false; HighPerformance = $false; StartupApps = 0
         RefreshNow = 0; RefreshBest = 0; DiskFreeGB = $null; DiskSizeGB = $null
-        BusyApps = @(); RestartPending = $false
+        BusyApps = @(); RestartPending = $false; Overlays = @()
         MemoryRated = 0; MemoryRunning = 0; SystemDiskType = ''
     }
     try {
@@ -1454,6 +1470,7 @@ function Get-CheckupFacts {
     }
     catch { }
     $facts.WallpaperEngine = [bool](Get-Process -Name wallpaper32, wallpaper64 -ErrorAction SilentlyContinue)
+    $facts.Overlays = @(Get-RunningOverlays)
     try {
         $facts.Gpus = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop | ForEach-Object {
                 [pscustomobject]@{ Name = $_.Name; DriverDate = $_.DriverDate }
@@ -1533,6 +1550,9 @@ function Get-CheckupFindings {
     }
     if ($Facts.WallpaperEngine) {
         $found += New-Finding 'tip' 'Wallpaper Engine is running. Set it to pause while you play (see the tip below), or it keeps using your graphics card.'
+    }
+    if (@($Facts.Overlays).Count) {
+        $found += New-Finding 'tip' "Running now: $(@($Facts.Overlays) -join ', '). Overlays and recorders draw over your game and can cost FPS or add stutter. Close the ones you aren't using while you play."
     }
     if ($Facts.Recording) {
         $found += New-Finding 'warn' 'Xbox Game Bar can record in the background, which costs FPS.' 'no-game-recording'
@@ -1817,18 +1837,54 @@ function Invoke-KeepSettings {
     $result
 }
 
-function Export-GlowProfile {
-    param([string]$Path, [System.Collections.IDictionary]$Switches, [string]$Accent)
+function ConvertTo-GlowProfileJson {
+    param([System.Collections.IDictionary]$Switches, [string]$Accent, [switch]$Compress)
     $data = [ordered]@{ app = 'Glow'; version = 1; switches = $Switches }
     if ($Accent) { $data.accent = ConvertTo-AccentHex $Accent }
-    ConvertTo-Json -InputObject $data -Depth 3 | Set-Content -LiteralPath $Path -Encoding UTF8
+    ConvertTo-Json -InputObject $data -Depth 3 -Compress:$Compress
+}
+function Export-GlowProfile {
+    param([string]$Path, [System.Collections.IDictionary]$Switches, [string]$Accent)
+    ConvertTo-GlowProfileJson -Switches $Switches -Accent $Accent | Set-Content -LiteralPath $Path -Encoding UTF8
+}
+
+# A setup as one line of text, to paste in a chat: GLOW1- and the setup
+# file, squeezed and written in letters and digits.
+function ConvertTo-SetupCode {
+    param([System.Collections.IDictionary]$Switches, [string]$Accent)
+    # Sorted, so the same setup always gives the same code.
+    $sorted = [ordered]@{}
+    foreach ($k in @($Switches.Keys | Sort-Object)) { $sorted[$k] = [bool]$Switches[$k] }
+    $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-GlowProfileJson -Switches $sorted -Accent $Accent -Compress))
+    $mem = New-Object IO.MemoryStream
+    $zip = New-Object IO.Compression.GZipStream($mem, [IO.Compression.CompressionMode]::Compress)
+    $zip.Write($bytes, 0, $bytes.Length)
+    $zip.Close()
+    'GLOW1-' + [Convert]::ToBase64String($mem.ToArray())
+}
+function ConvertFrom-SetupCode([string]$Code) {
+    $text = ($Code -replace '\s', '')
+    if ($text -notmatch '^GLOW1-(.+)$') { throw "That isn't a Glow setup code. Codes start with GLOW1-." }
+    try {
+        $mem = New-Object IO.MemoryStream(, [Convert]::FromBase64String($Matches[1]))
+        $zip = New-Object IO.Compression.GZipStream($mem, [IO.Compression.CompressionMode]::Decompress)
+        $reader = New-Object IO.StreamReader($zip, [Text.Encoding]::UTF8)
+        $json = $reader.ReadToEnd()
+        $reader.Close()
+    }
+    catch { throw "That Glow setup code is incomplete. Copy the whole code and try again." }
+    ConvertFrom-GlowProfileText $json
 }
 
 # Reads a setup file. Returns the switches it sets, plus any names Glow
 # doesn't know (from a newer or edited file), which are ignored.
 function Import-GlowProfile {
     param([string]$Path)
-    $data = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    if ($Path -match '^\s*GLOW1-') { return ConvertFrom-SetupCode $Path }
+    ConvertFrom-GlowProfileText (Get-Content -LiteralPath $Path -Raw)
+}
+function ConvertFrom-GlowProfileText([string]$Text) {
+    try { $data = $Text | ConvertFrom-Json } catch { $data = $null }
     if (-not $data -or
         $data.PSObject.Properties.Name -notcontains 'app' -or
         $data.PSObject.Properties.Name -notcontains 'switches' -or
@@ -1872,7 +1928,7 @@ function Invoke-GlowCommand {
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
         [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle, [string[]]$Reset,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
-        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart
+        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Share, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -1898,6 +1954,11 @@ function Invoke-GlowCommand {
     if ($Save) {
         Export-GlowProfile -Path $Save -Switches (Get-CurrentSwitches) -Accent (Get-CurrentAccent)
         Write-Host "Saved your current setup to $Save"
+        return 0
+    }
+
+    if ($Share) {
+        Write-Output (ConvertTo-SetupCode -Switches (Get-CurrentSwitches) -Accent (Get-CurrentAccent))
         return 0
     }
 
@@ -1928,7 +1989,8 @@ function Invoke-GlowCommand {
     }
 
     if ($GameSession) {
-        if ($GameSession -notin 'start', 'stop') { Write-Warning "Use -GameSession start or -GameSession stop."; return 1 }
+        if ($GameSession -notin 'start', 'stop', 'toggle') { Write-Warning "Use -GameSession start, stop or toggle."; return 1 }
+        if ($GameSession -eq 'toggle') { $GameSession = if (Test-GameSession) { 'stop' } else { 'start' } }
         $result = if ($GameSession -eq 'start') { Start-GameSession -IsWin11 $isWin11 -IsAdmin $isAdmin }
         else { Stop-GameSession }
         if ($null -eq $result) {
@@ -3389,8 +3451,12 @@ function New-SessionCard {
     $script:SessionButton.Add_Click({ Invoke-SessionToggle })
     $shortcuts = New-SmallButton $Window 'Add Start menu shortcuts'
     $shortcuts.Add_Click({ Invoke-SessionShortcuts })
+    $key = New-SmallButton $Window 'Add the Ctrl+Alt+G key'
+    $key.ToolTip = 'Press Ctrl+Alt+G anywhere to start or end a game session'
+    $key.Add_Click({ Invoke-GamingKey })
     [void]$buttons.Children.Add($script:SessionButton)
     [void]$buttons.Children.Add($shortcuts)
+    [void]$buttons.Children.Add($key)
     [void]$shell.Panel.Children.Add($buttons)
     $shell.Card
 }
@@ -3648,6 +3714,45 @@ function New-SettingsLinksCard {
     $shell.Card
 }
 
+function New-ShareCard {
+    param($Window)
+    $shell = New-CardShell 'Share your setup' "Copy a code of your Glow setup and paste it to a friend in a chat. They click Paste a setup code, check the switches and click Apply."
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $copy = New-SmallButton $Window 'Copy my setup code'
+    $copy.Add_Click({ Invoke-CopySetupCode })
+    $paste = New-SmallButton $Window 'Paste a setup code'
+    $paste.Add_Click({ Invoke-PasteSetupCode })
+    [void]$row.Children.Add($copy)
+    [void]$row.Children.Add($paste)
+    [void]$shell.Panel.Children.Add($row)
+    $shell.Card
+}
+function Invoke-CopySetupCode {
+    try {
+        $switches = Get-CurrentSwitches
+        foreach ($r in @(Get-PendingRows)) { if ($switches.Contains($r.Tweak.Id)) { $switches[$r.Tweak.Id] = [bool]$r.Switch.IsChecked } }
+        $accent = if ($script:AccentPending) { $script:AccentPending } else { Get-CurrentAccent }
+        $code = ConvertTo-SetupCode -Switches $switches -Accent $accent
+        [Windows.Clipboard]::SetText($code)
+        Set-Status 'Copied your setup code. Paste it to a friend; they click Paste a setup code in Glow.'
+    }
+    catch { Set-Status "Couldn't copy the code: $($_.Exception.Message)" }
+}
+function Invoke-PasteSetupCode {
+    try {
+        $text = [Windows.Clipboard]::GetText()
+        if (-not $text) { Set-Status 'Copy a Glow setup code first (it starts with GLOW1-), then click Paste a setup code.'; return }
+        $file = ConvertFrom-SetupCode $text
+    }
+    catch { Set-Status $_.Exception.Message; return }
+    $skipped = @(Set-Choices -Switches $file.Switches -Accent $file.Accent)
+    $msg = 'Loaded the setup code. Check the switches, then click Apply to use it.'
+    if ($skipped) { $msg += "`nNot available on this PC: " + ($skipped -join ', ') }
+    if ($file.Unknown) { $msg += "`nIgnored options this version of Glow doesn't know: " + ($file.Unknown -join ', ') }
+    Set-Status $msg
+}
+
 function New-RestartTaskbarCard {
     param($Window)
     $shell = New-CardShell 'Restart the taskbar' "Fixes a taskbar or Start menu that's stuck, frozen or showing the wrong thing. Open File Explorer windows close."
@@ -3698,6 +3803,13 @@ function Invoke-DarkKeyShortcut {
     try {
         [void](New-GlowShortcut -Name 'Glow - Dark mode on or off' -Arguments '-Toggle dark-mode' -Description 'Switch between dark and light mode' -Hotkey 'Ctrl+Alt+D')
         Set-Status 'Added. Press Ctrl+Alt+D to switch between dark and light mode (it can take a few seconds to start working).'
+    }
+    catch { Set-Status "Couldn't add the shortcut: $($_.Exception.Message)" }
+}
+function Invoke-GamingKey {
+    try {
+        [void](New-GlowShortcut -Name 'Glow - Gaming on or off' -Arguments '-GameSession toggle' -Description 'Start or end a game session' -Hotkey 'Ctrl+Alt+G')
+        Set-Status 'Added. Press Ctrl+Alt+G to start a game session, and again to end it (it can take a few seconds to start working).'
     }
     catch { Set-Status "Couldn't add the shortcut: $($_.Exception.Message)" }
 }
@@ -4256,6 +4368,9 @@ function Initialize-GlowWindow {
         $script:InfoCards += $card
     }
 
+    $share = New-ShareCard -Window $script:Window
+    [void]$list.Children.Add($share)
+    Add-ExtraCard $share 'History' 'Share setup code copy paste friend send'
     $update = New-UpdateCard -Window $script:Window
     [void]$list.Children.Add($update)
     Add-ExtraCard $update 'History' 'Updates update new version github check automatic'
@@ -4342,10 +4457,10 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
-    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Undo -or $Cleanup) {
+    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $Undo -or $Cleanup) {
     exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
-            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart)
+            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.

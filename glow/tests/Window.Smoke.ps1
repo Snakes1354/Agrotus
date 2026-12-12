@@ -299,6 +299,24 @@ Step 'Handy: Windows settings and restart the taskbar' {
     Save-Picture '12b-handy-cards'
 }
 
+Step 'share a setup code and paste it back' {
+    $script:Window.FindName('NavHistory').IsChecked = $true
+    Wait-Ui
+    Invoke-CopySetupCode
+    $code = [Windows.Clipboard]::GetText()
+    if ($code -notlike 'GLOW1-*') { throw "clipboard has: $code" }
+    Invoke-PasteSetupCode
+    if ((Get-Status) -notlike 'Loaded the setup code*') { throw "status: $(Get-Status)" }
+    [Windows.Clipboard]::SetText('not a code')
+    Invoke-PasteSetupCode
+    if ((Get-Status) -notlike "*isn't a Glow setup code*") { throw "status for a bad code: $(Get-Status)" }
+}
+
+Step 'gaming key shortcut' {
+    Invoke-GamingKey
+    if ($script:Shortcuts[-1] -ne 'Glow - Gaming on or off|-GameSession toggle|Ctrl+Alt+G') { throw "made: $($script:Shortcuts[-1])" }
+}
+
 Step 'dark mode key shortcut' {
     Invoke-DarkKeyShortcut
     if ($script:Shortcuts[-1] -ne 'Glow - Dark mode on or off|-Toggle dark-mode|Ctrl+Alt+D') { throw "made: $($script:Shortcuts[-1])" }

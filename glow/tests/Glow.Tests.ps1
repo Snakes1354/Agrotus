@@ -816,7 +816,7 @@ function Facts([hashtable]$Change) {
     $f = [ordered]@{
         OnBattery = $false; WallpaperEngine = $false; FreeMemoryGB = 8.0; TotalMemoryGB = 16.0
         GameMode = $true; Recording = $false; HighPerformance = $true; StartupApps = 2
-        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0; BusyApps = @(); RestartPending = $false; MemoryRated = 3200; MemoryRunning = 3200; SystemDiskType = ''
+        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0; BusyApps = @(); RestartPending = $false; Overlays = @(); MemoryRated = 3200; MemoryRunning = 3200; SystemDiskType = ''
         Gpus = @([pscustomobject]@{ Name = 'NVIDIA GeForce RTX 4070'; DriverDate = (Get-Date '2026-11-20') })
     }
     foreach ($k in $Change.Keys) { $f[$k] = $Change[$k] }
@@ -1491,6 +1491,51 @@ Test 'command line: -RestartTaskbar restarts it' {
 Test 'Windows settings buttons open settings pages' {
     Assert ($script:SettingsLinks.Count -ge 6) 'too few links'
     foreach ($l in $script:SettingsLinks) { Assert ($l[0] -and $l[1] -match '^ms-settings:[a-z-]+$') "bad link $($l -join ' ')" }
+}
+
+Test 'setup code: round trip, with the accent' {
+    $switches = Get-CurrentSwitches
+    $switches['dark-mode'] = $true
+    $switches['clock-seconds'] = $true
+    $code = ConvertTo-SetupCode -Switches $switches -Accent '#7c6cf2'
+    Assert ($code -match '^GLOW1-[A-Za-z0-9+/=]+$') "odd code: $code"
+    Assert ($code.Length -lt 1500) "code is long: $($code.Length)"
+    $back = ConvertFrom-SetupCode ("  " + $code.Insert(20, "`r`n") + "  ")
+    Assert ($back.Switches['dark-mode'] -and $back.Switches['clock-seconds']) 'switches lost'
+    Assert ($back.Switches.Count -eq $switches.Count) "count $($back.Switches.Count) vs $($switches.Count)"
+    Assert ($back.Accent -eq '#7C6CF2') "accent: $($back.Accent)"
+    Assert ((ConvertTo-SetupCode -Switches $switches -Accent '#7c6cf2') -eq $code) 'same setup, same code'
+}
+
+Test 'setup code: rejects text that is not a code' {
+    foreach ($bad in 'hello', 'GLOW1-', 'GLOW1-abc', ('GLOW1-' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('not zipped')))) {
+        $threw = $false
+        try { [void](ConvertFrom-SetupCode $bad) } catch { $threw = $true }
+        Assert $threw "should refuse '$bad'"
+    }
+}
+
+Test 'command line: -Share prints a code that -Load applies' {
+    [void](Invoke-Changes -Desired @{ 'clock-seconds' = $true } -IsWin11 $true -IsAdmin $false)
+    $code = @(Invoke-GlowCommand -Share 6>$null)[0]
+    Assert ($code -like 'GLOW1-*') "printed: $code"
+    [void](Invoke-Changes -Desired @{ 'clock-seconds' = $false } -IsWin11 $true -IsAdmin $false)
+    Assert ((Invoke-GlowCommand -Load $code -NoRestart 6>$null 3>$null) -eq 0) 'load of code failed'
+    Assert (Get-TweakState (Tweak 'clock-seconds')) 'the code should switch clock seconds back on'
+}
+
+Test 'command line: -GameSession toggle starts and ends a session' {
+    Assert ((Invoke-GlowCommand -GameSession toggle 6>$null 3>$null) -eq 0) 'toggle 1 failed'
+    Assert (Test-GameSession) 'should be running'
+    Assert ((Invoke-GlowCommand -GameSession toggle 6>$null 3>$null) -eq 0) 'toggle 2 failed'
+    Assert (-not (Test-GameSession)) 'should have ended'
+    Assert ((Invoke-GlowCommand -GameSession maybe 6>$null 3>$null) -eq 1) 'unknown should exit 1'
+}
+
+Test 'check-up: overlays that are running get a tip' {
+    $f = @(Get-CheckupFindings (Facts @{ Overlays = @('MSI Afterburner', 'OBS Studio') }) $script:Today)
+    $tip = $f | Where-Object { $_.Text -like '*MSI Afterburner, OBS Studio*' }
+    Assert ([bool]$tip -and $tip.Level -eq 'tip') "findings: $($f.Text -join ' | ')"
 }
 
 Write-Host ""
