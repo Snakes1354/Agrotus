@@ -178,6 +178,33 @@ else {
     }
 }
 
+Write-Host 'Tidy up, for real'
+$junkDir = Join-Path ([IO.Path]::GetTempPath()) 'glow-real-junk'
+New-Item -ItemType Directory -Path $junkDir -Force | Out-Null
+$junkFile = Join-Path $junkDir 'old.tmp'
+[IO.File]::WriteAllBytes($junkFile, (New-Object byte[] 3MB))
+(Get-Item -LiteralPath $junkFile).LastWriteTime = (Get-Date).AddDays(-5)
+$r = Invoke-Glow @('-Clean')
+Check '-Clean frees space and deletes old temp files' ($r.Code -eq 0 -and $r.Text -match 'Freed' -and -not (Test-Path -LiteralPath $junkFile)) "exit $($r.Code): $($r.Text)"
+Write-Host $r.Text
+$r = Invoke-Glow @('-RemoveApps', 'list')
+Check '-RemoveApps list' ($r.Code -eq 0) "exit $($r.Code): $($r.Text)"
+Write-Host $r.Text
+$apps = @(Get-InstalledRemovableApps)
+if ($apps) {
+    $r = Invoke-Glow @('-RemoveApps', $apps[0].Name)
+    Check "-RemoveApps removes $($apps[0].Title)" ($r.Code -eq 0 -and -not (Get-AppxPackage -Name $apps[0].Name)) "exit $($r.Code): $($r.Text)"
+}
+else { Write-Host '        (none of the apps are on this machine)' }
+$r = Invoke-Glow @('-RestorePoint')
+$serverOs = (Get-CimInstance Win32_OperatingSystem).ProductType -ne 1
+if ($serverOs) {
+    # Windows Server has no System Restore: Glow must say so cleanly.
+    Check '-RestorePoint explains itself where Windows has none' ($r.Code -eq 1 -and $r.Text.Trim()) "exit $($r.Code): $($r.Text)"
+}
+else { Check '-RestorePoint' ($r.Code -eq 0) "exit $($r.Code): $($r.Text)" }
+Write-Host $r.Text
+
 Write-Host "Glow's glass window"
 Add-Type -AssemblyName PresentationFramework
 $personalize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'

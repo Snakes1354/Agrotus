@@ -92,6 +92,14 @@
     Remove the scheduled tasks and Start menu shortcuts Glow made, and leave
     your settings as they are. The uninstaller runs this.
 
+.PARAMETER Clean
+    Deletes temporary files, old Windows Update downloads, crash dumps and
+    the Recycle Bin (files older than a day; files in use stay).
+.PARAMETER RemoveApps
+    'list' shows the preinstalled apps Glow can remove that are on this PC;
+    names (comma-separated) or 'all' removes them.
+.PARAMETER RestorePoint
+    Makes a Windows restore point (needs administrator).
 .PARAMETER NoRestart
     With -Recommended, -Load or -Undo: don't restart the taskbar afterwards.
 
@@ -128,6 +136,9 @@ param(
     [string]$Play,
     [switch]$Undo,
     [switch]$Cleanup,
+    [switch]$Clean,
+    [string]$RemoveApps,
+    [switch]$RestorePoint,
     [switch]$NoRestart,
     [switch]$NoGui
 )
@@ -1242,8 +1253,15 @@ function Set-DarkSchedule {
 
 # What changed in each version, newest first. Shown on the History page,
 # and once after Glow updates itself.
-$script:GlowVersion = '2026.12.12.10'
+$script:GlowVersion = '2026.12.12.11'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.12.11'; Items = @(
+            'Clean up junk files: temporary files, old Windows Update downloads, crash dumps and the Recycle Bin (Handy)',
+            'Remove preinstalled apps like Candy Crush, Clipchamp and News: you pick which (Handy)',
+            'Make a restore point: a safety net for the whole PC (Handy)',
+            'Command line: -Clean, -RemoveApps list, -RestorePoint'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.12.10'; Items = @(
             'See-through taskbar stays see-through with windows open or maximized, and with Start, Search or battery saver',
             'TranslucentTB restarts with your new style straight away, and starts each time you sign in',
@@ -1380,6 +1398,180 @@ function New-GlowShortcut {
 # ---------------------------------------------------------------------------
 # Applying a set of choices, setup files and the command line
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Tidy up: junk files, preinstalled apps and restore points
+# ---------------------------------------------------------------------------
+
+function Format-Size([double]$Bytes) {
+    if ($Bytes -ge 1GB) { return '{0:N1} GB' -f ($Bytes / 1GB) }
+    if ($Bytes -ge 1MB) { return '{0:N0} MB' -f ($Bytes / 1MB) }
+    '{0:N0} KB' -f ($Bytes / 1KB)
+}
+
+# Folders where Windows and apps leave files nobody needs.
+function Get-JunkPlaces {
+    $local = [string]$env:LOCALAPPDATA
+    $win = [string]$env:SystemRoot
+    @(
+        [pscustomobject]@{ Id = 'temp'; Name = 'Temporary files'; NeedsAdmin = $false; Paths = @([IO.Path]::GetTempPath()) }
+        [pscustomobject]@{ Id = 'crash'; Name = 'Crash dumps and error reports'; NeedsAdmin = $false
+            Paths = @(if ($local) { [IO.Path]::Combine($local, 'CrashDumps'); [IO.Path]::Combine($local, 'Microsoft\Windows\WER') }) }
+        [pscustomobject]@{ Id = 'windows-temp'; Name = 'Windows temporary files'; NeedsAdmin = $true
+            Paths = @(if ($win) { [IO.Path]::Combine($win, 'Temp') }) }
+        [pscustomobject]@{ Id = 'update'; Name = 'Old Windows Update downloads'; NeedsAdmin = $true
+            Paths = @(if ($win) { [IO.Path]::Combine($win, 'SoftwareDistribution\Download') }) }
+    )
+}
+
+# The files in those folders older than $Before (a day by default), so
+# nothing an app is using right now is touched. Linked folders are skipped,
+# so nothing outside the folder is ever reached.
+function Get-JunkFiles {
+    param([string[]]$Paths, [datetime]$Before = (Get-Date).AddDays(-1))
+    $stack = [Collections.Generic.Stack[string]]::new()
+    foreach ($p in $Paths) { if ($p -and (Test-Path -LiteralPath $p -PathType Container)) { $stack.Push($p) } }
+    while ($stack.Count) {
+        $dir = $stack.Pop()
+        foreach ($item in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            if ($item.PSIsContainer) { $stack.Push($item.FullName) }
+            elseif ($item.LastWriteTime -lt $Before) { $item }
+        }
+    }
+}
+
+function Get-RecycleBinItems {
+    try { @((New-Object -ComObject Shell.Application).Namespace(10).Items()) } catch { @() }
+}
+function Get-RecycleBinSize {
+    $sum = 0.0
+    foreach ($i in Get-RecycleBinItems) { try { $sum += [double]$i.ExtendedProperty('Size') } catch { } }
+    $sum
+}
+function Clear-GlowRecycleBin { Clear-RecycleBin -Force -ErrorAction SilentlyContinue }
+
+# What could be cleaned: one entry per place, with its size.
+function Get-JunkReport {
+    param([bool]$IsAdmin)
+    foreach ($place in Get-JunkPlaces) {
+        if ($place.NeedsAdmin -and -not $IsAdmin) {
+            [pscustomobject]@{ Id = $place.Id; Name = $place.Name; Bytes = 0.0; Files = 0; Note = 'needs administrator' }
+            continue
+        }
+        $files = @(Get-JunkFiles -Paths $place.Paths)
+        $bytes = 0.0
+        foreach ($f in $files) { $bytes += $f.Length }
+        [pscustomobject]@{ Id = $place.Id; Name = $place.Name; Bytes = $bytes; Files = $files.Count; Note = '' }
+    }
+    $bin = Get-RecycleBinSize
+    [pscustomobject]@{ Id = 'recycle'; Name = 'Recycle Bin'; Bytes = $bin; Files = @(Get-RecycleBinItems).Count; Note = '' }
+}
+
+# Deletes the junk in the places picked (all of them when $Ids is empty).
+# Files that are in use stay. Returns @{ Freed; Left }.
+function Clear-Junk {
+    param([string[]]$Ids, [bool]$IsAdmin)
+    $all = -not $Ids
+    $freed = 0.0
+    $left = 0
+    $done = @()
+    foreach ($place in Get-JunkPlaces) {
+        if (-not $all -and $Ids -notcontains $place.Id) { continue }
+        if ($place.NeedsAdmin -and -not $IsAdmin) { continue }
+        $before = $freed
+        foreach ($f in @(Get-JunkFiles -Paths $place.Paths)) {
+            $size = $f.Length
+            try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $freed += $size }
+            catch { $left++ }
+        }
+        if ($freed -gt $before) { $done += "$($place.Name): $(Format-Size ($freed - $before))" }
+    }
+    if ($all -or $Ids -contains 'recycle') {
+        $bin = Get-RecycleBinSize
+        if ($bin -gt 0 -or @(Get-RecycleBinItems).Count) {
+            Clear-GlowRecycleBin
+            $freed += $bin
+            $done += "Recycle Bin: $(Format-Size $bin)"
+        }
+    }
+    if ($done) { Add-HistoryEntry -Source 'Clean up' -Items $done }
+    [pscustomobject]@{ Freed = $freed; Left = $left }
+}
+
+# Apps that come with Windows that most people never use. Only these can be
+# removed by Glow, and each one can be installed again from the Microsoft
+# Store. The Store, Xbox apps, Photos, Calculator and the like are never here.
+$script:RemovableApps = @(
+    @('Microsoft.BingNews', 'News'), @('Microsoft.BingWeather', 'Weather'), @('Microsoft.BingSearch', 'Bing Search')
+    @('Microsoft.GetHelp', 'Get Help'), @('Microsoft.Getstarted', 'Tips'), @('Microsoft.WindowsFeedbackHub', 'Feedback Hub')
+    @('Microsoft.MicrosoftSolitaireCollection', 'Solitaire Collection'), @('king.com.CandyCrushSaga', 'Candy Crush Saga')
+    @('king.com.CandyCrushSodaSaga', 'Candy Crush Soda Saga'), @('Clipchamp.Clipchamp', 'Clipchamp')
+    @('Microsoft.MicrosoftOfficeHub', 'Microsoft 365 (Office) app'), @('Microsoft.Todos', 'Microsoft To Do')
+    @('Microsoft.PowerAutomateDesktop', 'Power Automate'), @('Microsoft.People', 'People'), @('Microsoft.WindowsMaps', 'Maps')
+    @('Microsoft.ZuneVideo', 'Movies & TV'), @('Microsoft.549981C3F5F10', 'Cortana'), @('MicrosoftTeams', 'Teams (free, personal)')
+    @('Microsoft.Windows.DevHome', 'Dev Home'), @('Microsoft.MixedReality.Portal', 'Mixed Reality Portal')
+    @('Microsoft.SkypeApp', 'Skype'), @('Microsoft.Messaging', 'Messaging'), @('Microsoft.3DBuilder', '3D Builder')
+    @('Microsoft.Microsoft3DViewer', '3D Viewer'), @('Microsoft.OneConnect', 'Mobile Plans')
+)
+function Get-AllAppPackages { @(Get-AppxPackage -ErrorAction Stop) }
+
+# The removable apps that are on this PC: @{ Name; Title }.
+function Get-InstalledRemovableApps {
+    $installed = @{}
+    foreach ($pkg in Get-AllAppPackages) { $installed[[string]$pkg.Name] = $true }
+    foreach ($a in $script:RemovableApps) {
+        if ($installed.ContainsKey($a[0])) { [pscustomobject]@{ Name = $a[0]; Title = $a[1] } }
+    }
+}
+
+# Removes the apps named (package names or titles; 'all' for every one on
+# the list). Returns @{ Removed; Failed }.
+function Remove-PreinstalledApps {
+    param([string[]]$Names)
+    $wanted = @($Names | ForEach-Object { "$_".Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $packages = @(Get-AllAppPackages)
+    $removed = @()
+    $failed = @()
+    foreach ($a in $script:RemovableApps) {
+        if ($wanted -notcontains 'all' -and $wanted -notcontains $a[0] -and $wanted -notcontains $a[1]) { continue }
+        foreach ($pkg in @($packages | Where-Object { $_.Name -eq $a[0] })) {
+            try { Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction Stop; if ($removed -notcontains $a[1]) { $removed += $a[1] } }
+            catch { $failed += "$($a[1]): $($_.Exception.Message)" }
+        }
+    }
+    foreach ($w in $wanted) {
+        if ($w -ne 'all' -and -not ($script:RemovableApps | Where-Object { $_[0] -eq $w -or $_[1] -eq $w })) {
+            $failed += "$w isn't one of the apps Glow removes"
+        }
+    }
+    if ($removed) { Add-HistoryEntry -Source 'Preinstalled apps' -Items @($removed | ForEach-Object { "Removed $_" }) }
+    [pscustomobject]@{ Removed = $removed; Failed = $failed }
+}
+
+# A Windows restore point, so the whole PC can go back to how it is now
+# (Settings > System > Recovery, or search 'Create a restore point').
+function Invoke-Checkpoint([string]$Description) { Checkpoint-Computer -Description $Description -RestorePointType MODIFY_SETTINGS -ErrorAction Stop }
+function Enable-SystemProtection { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop }
+function New-GlowRestorePoint {
+    param([bool]$IsAdmin, [string]$Description = 'Glow')
+    if (-not $IsAdmin) { throw 'Making a restore point needs administrator. Click Run as admin first.' }
+    if (-not (Get-Command Checkpoint-Computer -ErrorAction SilentlyContinue)) { throw "This version of Windows can't make restore points." }
+    try { Enable-SystemProtection }
+    catch { throw "System Protection is off on $env:SystemDrive and Windows wouldn't turn it on: $($_.Exception.Message)" }
+    # Windows makes at most one a day unless this says otherwise.
+    $key = 'HKLM:\Software\Microsoft\Windows NT\CurrentVersion\SystemRestore'
+    $old = Get-RegValue $key 'SystemRestorePointCreationFrequency'
+    try {
+        Set-RegValue $key 'SystemRestorePointCreationFrequency' 0
+        Invoke-Checkpoint $Description
+    }
+    finally {
+        if ($old.Exists) { Set-RegValue $key 'SystemRestorePointCreationFrequency' $old.Value }
+        else { Remove-RegValue $key 'SystemRestorePointCreationFrequency' '' }
+    }
+    Add-HistoryEntry -Source 'Restore point' -Items @("Made the restore point '$Description'")
+}
 
 # Why a tweak can't be used on this PC, or '' when it can.
 function Get-Availability {
@@ -2181,7 +2373,8 @@ function Invoke-GlowCommand {
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
         [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle, [string[]]$Reset,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
-        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Share, [string]$SaveLook, [string]$Play, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart
+        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Share, [string]$SaveLook, [string]$Play, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart,
+        [switch]$Clean, [string]$RemoveApps, [switch]$RestorePoint
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -2189,6 +2382,38 @@ function Invoke-GlowCommand {
     if ($Accent) {
         try { $Accent = ConvertTo-AccentHex $Accent }
         catch { Write-Warning $_.Exception.Message; return 1 }
+    }
+
+    if ($Clean) {
+        foreach ($r in Get-JunkReport -IsAdmin $isAdmin) {
+            $note = if ($r.Note) { "  ($($r.Note))" } else { '' }
+            Write-Host ('{0,-32} {1,10}{2}' -f $r.Name, (Format-Size $r.Bytes), $note)
+        }
+        $result = Clear-Junk -IsAdmin $isAdmin
+        Write-Host "Freed $(Format-Size $result.Freed)."
+        if ($result.Left) { Write-Host "$($result.Left) files are in use and stayed." }
+        return 0
+    }
+
+    if ($RemoveApps) {
+        if ($RemoveApps -eq 'list') {
+            $found = @(Get-InstalledRemovableApps)
+            if (-not $found) { Write-Host 'None of the preinstalled apps Glow removes are on this PC.' }
+            foreach ($a in $found) { Write-Host ('{0,-40} {1}' -f $a.Name, $a.Title) }
+            return 0
+        }
+        $result = Remove-PreinstalledApps -Names $RemoveApps
+        foreach ($r in $result.Removed) { Write-Host "Removed $r" }
+        foreach ($f in $result.Failed) { Write-Warning $f }
+        if (-not $result.Removed -and -not $result.Failed) { Write-Host 'Nothing to remove: those apps are not on this PC.' }
+        return $(if ($result.Failed) { 1 } else { 0 })
+    }
+
+    if ($RestorePoint) {
+        try { New-GlowRestorePoint -IsAdmin $isAdmin }
+        catch { Write-Warning $_.Exception.Message; return 1 }
+        Write-Host 'Made a restore point.'
+        return 0
     }
 
     if ($List) {
@@ -4273,6 +4498,135 @@ $script:SettingsLinks = @(
     @('Sound', 'ms-settings:sound'), @('Startup apps', 'ms-settings:startupapps'), @('Graphics', 'ms-settings:display-advancedgraphics'),
     @('Game Mode', 'ms-settings:gaming-gamemode'), @('Storage', 'ms-settings:storagesense'), @('Windows Update', 'ms-settings:windowsupdate')
 )
+# --- Tidy up cards ----------------------------------------------------------
+function New-CleanCard {
+    param($Window)
+    $shell = New-CardShell 'Clean up junk files' 'Temporary files, old Windows Update downloads, crash dumps and the Recycle Bin. Only files older than a day go, and files in use stay. Your documents, downloads and games are never touched.'
+    $script:CleanList = [Windows.Controls.TextBlock]::new()
+    $script:CleanList.Foreground = ConvertTo-Brush '#C8C8DA'
+    $script:CleanList.Margin = '0,0,0,8'
+    $script:CleanList.Visibility = 'Collapsed'
+    [void]$shell.Panel.Children.Add($script:CleanList)
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $find = New-SmallButton $Window 'Find junk'
+    $find.Add_Click({ Invoke-FindJunk })
+    $script:CleanButton = New-SmallButton $Window 'Clean up'
+    $script:CleanButton.IsEnabled = $false
+    $script:CleanButton.Add_Click({ Invoke-CleanJunk })
+    [void]$row.Children.Add($find)
+    [void]$row.Children.Add($script:CleanButton)
+    [void]$shell.Panel.Children.Add($row)
+    $shell.Card
+}
+function Invoke-FindJunk {
+    try {
+        $report = @(Get-JunkReport -IsAdmin $script:IsAdmin)
+        $total = 0.0
+        $lines = foreach ($r in $report) {
+            $total += $r.Bytes
+            if ($r.Note) { "$($r.Name): $($r.Note)" } else { "$($r.Name): $(Format-Size $r.Bytes)" }
+        }
+        $script:CleanList.Text = ($lines -join "`n")
+        $script:CleanList.Visibility = 'Visible'
+        $script:CleanButton.IsEnabled = $total -gt 0
+        $script:CleanButton.Content = "Clean up $(Format-Size $total)"
+        Set-Status "Found $(Format-Size $total) of junk."
+    }
+    catch { Set-Status "Couldn't look for junk: $($_.Exception.Message)" }
+}
+function Invoke-CleanJunk {
+    try {
+        $r = Clear-Junk -IsAdmin $script:IsAdmin
+        $msg = "Freed $(Format-Size $r.Freed)."
+        if ($r.Left) { $msg += " $($r.Left) files are in use and stayed." }
+        Invoke-FindJunk
+        Set-Status $msg
+    }
+    catch { Set-Status "Couldn't clean up: $($_.Exception.Message)" }
+}
+
+function New-AppsCard {
+    param($Window)
+    $shell = New-CardShell 'Remove preinstalled apps' "Apps that come with Windows that most people never use, like Candy Crush, Clipchamp, News and Solitaire. Pick the ones to remove; any of them can be installed again from the Microsoft Store. The Store, Xbox apps, Photos and Calculator are never on the list."
+    $script:AppsPanel = [Windows.Controls.WrapPanel]::new()
+    $script:AppsPanel.Margin = '0,0,0,8'
+    [void]$shell.Panel.Children.Add($script:AppsPanel)
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $find = New-SmallButton $Window 'Find preinstalled apps'
+    $find.Add_Click({ Invoke-FindApps })
+    $script:RemoveAppsButton = New-SmallButton $Window 'Remove the ticked apps'
+    $script:RemoveAppsButton.IsEnabled = $false
+    $script:RemoveAppsButton.Add_Click({ Invoke-RemoveApps })
+    [void]$row.Children.Add($find)
+    [void]$row.Children.Add($script:RemoveAppsButton)
+    [void]$shell.Panel.Children.Add($row)
+    $shell.Card
+}
+function Invoke-FindApps {
+    try {
+        $script:AppsPanel.Children.Clear()
+        $found = @(Get-InstalledRemovableApps)
+        foreach ($a in $found) {
+            $c = [Windows.Controls.CheckBox]::new()
+            $c.Content = $a.Title
+            $c.Tag = $a.Name
+            $c.IsChecked = $true
+            $c.Foreground = ConvertTo-Brush '#E6E6F0'
+            $c.Margin = '0,0,16,6'
+            [void]$script:AppsPanel.Children.Add($c)
+        }
+        $script:RemoveAppsButton.IsEnabled = [bool]$found
+        Set-Status $(if ($found) { "Found $($found.Count) preinstalled apps. Untick any you want to keep." } else { 'None of those apps are on this PC. Nice and clean.' })
+    }
+    catch { Set-Status "Couldn't list apps: $($_.Exception.Message)" }
+}
+function Invoke-RemoveApps {
+    $names = @($script:AppsPanel.Children | Where-Object { $_.IsChecked } | ForEach-Object { [string]$_.Tag })
+    if (-not $names) { Set-Status 'Tick the apps to remove first.'; return }
+    try {
+        $r = Remove-PreinstalledApps -Names $names
+        $msg = if ($r.Removed) { "Removed $($r.Removed -join ', ')." } else { 'Nothing was removed.' }
+        if ($r.Failed) { $msg += " Couldn't remove: $($r.Failed -join '; ')" }
+        Invoke-FindApps
+        Set-Status $msg
+    }
+    catch { Set-Status "Couldn't remove apps: $($_.Exception.Message)" }
+}
+
+function New-RestorePointCard {
+    param($Window)
+    $shell = New-CardShell 'Make a restore point' "A safety net for the whole PC: if anything ever goes wrong, Windows can go back to how it is now (search 'Create a restore point' in Start). Takes up to a minute. Needs Run as admin; turns on System Protection for $env:SystemDrive if it's off."
+    $script:RestorePointButton = New-SmallButton $Window 'Make a restore point'
+    $script:RestorePointButton.HorizontalAlignment = 'Left'
+    $script:RestorePointButton.Add_Click({ Invoke-MakeRestorePoint })
+    [void]$shell.Panel.Children.Add($script:RestorePointButton)
+    $shell.Card
+}
+function Invoke-MakeRestorePoint {
+    if (-not $script:IsAdmin) { Set-Status 'Making a restore point needs administrator. Click Run as admin first.'; return }
+    # In the background, so Glow keeps responding while Windows works.
+    $launch = Get-GlowLaunch '-RestorePoint'
+    try { $script:RestoreProcess = Start-Process -FilePath $launch.File -ArgumentList $launch.Arguments -WindowStyle Hidden -PassThru }
+    catch { Set-Status "Couldn't start: $($_.Exception.Message)"; return }
+    $script:RestorePointButton.IsEnabled = $false
+    $script:RestorePointButton.Content = 'Making a restore point...'
+    Set-Status 'Making a restore point. This takes up to a minute.'
+    $script:RestoreTimer = [Windows.Threading.DispatcherTimer]::new()
+    $script:RestoreTimer.Interval = [TimeSpan]::FromSeconds(1)
+    $script:RestoreTimer.Add_Tick({ Complete-RestorePoint })
+    $script:RestoreTimer.Start()
+}
+function Complete-RestorePoint {
+    if (-not $script:RestoreProcess.HasExited) { return }
+    $script:RestoreTimer.Stop()
+    $script:RestorePointButton.IsEnabled = $true
+    $script:RestorePointButton.Content = 'Make a restore point'
+    if ($script:RestoreProcess.ExitCode -eq 0) { Set-Status 'Made a restore point. Windows can go back to how your PC is now.' }
+    else { Set-Status "Windows couldn't make a restore point. Search 'Create a restore point' in Start to check System Protection is on." }
+}
+
 function New-SettingsLinksCard {
     param($Window)
     $shell = New-CardShell 'Windows settings' 'Jump straight to the Settings page you need.'
@@ -5032,6 +5386,15 @@ function Initialize-GlowWindow {
     $script:RestartTaskbarCard = $restartCard
     [void]$list.Children.Add($restartCard)
     Add-ExtraCard $restartCard 'Handy' 'Restart the taskbar explorer stuck frozen start menu fix'
+    $script:CleanCard = New-CleanCard -Window $script:Window
+    [void]$list.Children.Add($script:CleanCard)
+    Add-ExtraCard $script:CleanCard 'Handy' 'Clean up junk files temp temporary disk space free recycle bin windows update cache'
+    $script:AppsCard = New-AppsCard -Window $script:Window
+    [void]$list.Children.Add($script:AppsCard)
+    Add-ExtraCard $script:AppsCard 'Handy' 'Remove preinstalled apps bloatware debloat candy crush clipchamp news uninstall'
+    $script:RestorePointCard = New-RestorePointCard -Window $script:Window
+    [void]$list.Children.Add($script:RestorePointCard)
+    Add-ExtraCard $script:RestorePointCard 'Handy' 'Restore point system restore safety backup undo whole pc'
 
     $script:AddStartupCard = New-AddStartupCard -Window $script:Window
     [void]$list.Children.Add($script:AddStartupCard)
@@ -5151,10 +5514,12 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
-    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Play -or $Undo -or $Cleanup) {
+    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Play -or $Undo -or $Cleanup -or
+    $Clean -or $RemoveApps -or $RestorePoint) {
     $cliOut = @(Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
-            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Play $Play -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart)
+            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Play $Play -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart `
+            -Clean:$Clean -RemoveApps $RemoveApps -RestorePoint:$RestorePoint)
     # Anything a command writes (like the -Share code) is printed; the last item is the exit code.
     if ($cliOut.Count -gt 1) { $cliOut[0..($cliOut.Count - 2)] | ForEach-Object { Write-Host $_ } }
     exit $(if ($cliOut.Count) { [int]$cliOut[-1] } else { 0 })

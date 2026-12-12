@@ -320,6 +320,45 @@ Step 'Handy: Windows settings and restart the taskbar' {
     Save-Picture '12b-handy-cards'
 }
 
+Step 'Handy: clean up junk, preinstalled apps, restore point' {
+    $script:Window.FindName('NavHandy').IsChecked = $true
+    Wait-Ui
+    foreach ($c in $script:CleanCard, $script:AppsCard, $script:RestorePointCard) {
+        if ($c.Visibility -ne 'Visible') { throw 'tidy-up cards should show on Handy' }
+    }
+    # Junk: really, on this throwaway machine.
+    Invoke-FindJunk
+    if ($script:CleanList.Visibility -ne 'Visible' -or $script:CleanList.Text -notlike '*Temporary files*') { throw "junk list: $($script:CleanList.Text)" }
+    if ((Get-Status) -notlike 'Found *') { throw "status: $(Get-Status)" }
+    if ($script:CleanButton.IsEnabled) {
+        Invoke-CleanJunk
+        if ((Get-Status) -notlike 'Freed *') { throw "status after clean: $(Get-Status)" }
+    }
+    # Apps: with stand-ins, so nothing is really removed here.
+    $script:SmokeRemoved = @()
+    function script:Get-AllAppPackages {
+        @('Clipchamp.Clipchamp', 'Microsoft.BingNews', 'Microsoft.WindowsStore') | Where-Object { $script:SmokeRemoved -notcontains $_ } |
+            ForEach-Object { [pscustomobject]@{ Name = $_; PackageFullName = "$($_)_1_x64__x" } }
+    }
+    function script:Remove-AppxPackage { param([string]$Package) $script:SmokeRemoved += ($Package -split '_')[0] }
+    Invoke-FindApps
+    if ($script:AppsPanel.Children.Count -ne 2) { throw "apps listed: $($script:AppsPanel.Children.Count)" }
+    $script:AppsPanel.Children[0].IsChecked = $false
+    $script:AppsCard.BringIntoView()
+    Wait-Ui
+    Save-Picture '12c-tidy-up'
+    Invoke-RemoveApps
+    if (($script:SmokeRemoved -join ',') -ne 'Microsoft.BingNews') { throw "removed: $($script:SmokeRemoved -join ',')" }
+    if ($script:AppsPanel.Children.Count -ne 1) { throw 'the list should refresh' }
+    Remove-Item function:script:Get-AllAppPackages, function:script:Remove-AppxPackage
+    # Restore point without admin explains what to do.
+    $wasAdmin = $script:IsAdmin
+    $script:IsAdmin = $false
+    Invoke-MakeRestorePoint
+    $script:IsAdmin = $wasAdmin
+    if ((Get-Status) -notlike '*Run as admin*') { throw "status: $(Get-Status)" }
+}
+
 Step 'share a setup code and paste it back' {
     $script:Window.FindName('NavHistory').IsChecked = $true
     Wait-Ui

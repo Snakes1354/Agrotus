@@ -113,6 +113,9 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Drive letters first in File Explorer: "C: Windows" instead of "Windows (C:)"
 - **Windows settings:** buttons that open Display, Colors, Taskbar, Sound, Startup apps, Graphics, Game Mode, Storage and Windows Update
 - **Restart the taskbar:** fixes a stuck taskbar or Start menu (also in the taskbar right-click menu, and `-RestartTaskbar`)
+- **Clean up junk files:** click **Find junk** to see how much space temporary files, old Windows Update downloads, crash dumps, error reports and the Recycle Bin take, then **Clean up**. Only files older than a day go, files in use stay, and your documents, downloads and games are never touched. Windows' own folders need **Run as admin**. Also `-Clean`.
+- **Remove preinstalled apps:** **Find preinstalled apps** lists the ones on your PC from a fixed list (News, Weather, Tips, Get Help, Feedback Hub, Solitaire, Candy Crush, Clipchamp, Microsoft 365 app, To Do, Power Automate, People, Maps, Movies & TV, Cortana, Teams (free), Dev Home and a few old ones). Untick any you want to keep and click **Remove the ticked apps**. Each can be installed again from the Microsoft Store. The Store, Xbox apps, Photos, Calculator, Spotify and everything else are never touched. Also `-RemoveApps list`, `-RemoveApps Clipchamp,News` or `-RemoveApps all`.
+- **Make a restore point:** a Windows restore point, so the whole PC can go back to how it is now (search *Create a restore point* in Start to use it). Needs **Run as admin**; turns on System Protection for your Windows drive if it's off. Also `-RestorePoint`.
 - Num Lock on when you sign in
 - Print Screen opens the snipping tool, so you can pick part of the screen
 - Faster key repeat when you hold a key (after you sign out and back in)
@@ -214,6 +217,9 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Keep on` / `-Keep off` turn Keep my settings on and off; `-Keep now` puts your setup back straight away.
 - `-Glass clear`, `-Glass frosted` or `-Glass milky` sets the glass taskbar's strength and switches it on.
 - `-RestartTaskbar` restarts the taskbar.
+- `-Clean` cleans up junk files and prints how much space it freed.
+- `-RemoveApps list` shows the preinstalled apps Glow can remove; `-RemoveApps Clipchamp,News` or `-RemoveApps all` removes them.
+- `-RestorePoint` makes a Windows restore point (run as administrator).
 - `-Share` prints a setup code for your current setup; `-Load GLOW1-...` applies one.
 - `-GameSession toggle` starts a game session, or ends the one that's running.
 - `-FastGpu 'C:\Games\Game.exe'` runs a game on the fast graphics card; `-NormalGpu` with the same path lets Windows choose again.

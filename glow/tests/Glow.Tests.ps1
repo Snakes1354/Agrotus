@@ -1778,6 +1778,86 @@ Test 'see-through taskbar: Windows 11 sets TranslucentTB styles and keeps its ot
     Remove-Item -LiteralPath (Get-GlassPath) -Force
 }
 
+Test 'clean up: only old files go, linked folders are never followed' {
+    $root = Join-Path $script:DataDir 'junk'
+    $keep = Join-Path $script:DataDir 'precious'
+    New-Item -ItemType Directory -Path (Join-Path $root 'sub') -Force | Out-Null
+    New-Item -ItemType Directory -Path $keep -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $root 'old.tmp') -Value ('x' * 2000)
+    Set-Content -LiteralPath (Join-Path $root 'sub\old2.tmp') -Value ('x' * 3000)
+    Set-Content -LiteralPath (Join-Path $root 'new.tmp') -Value 'in use'
+    Set-Content -LiteralPath (Join-Path $keep 'photo.jpg') -Value 'keep me'
+    foreach ($f in 'old.tmp', 'sub\old2.tmp') { (Get-Item -LiteralPath (Join-Path $root $f)).LastWriteTime = (Get-Date).AddDays(-3) }
+    (Get-Item -LiteralPath (Join-Path $keep 'photo.jpg')).LastWriteTime = (Get-Date).AddDays(-30)
+    $linked = $false
+    try { New-Item -ItemType SymbolicLink -Path (Join-Path $root 'link') -Target $keep -ErrorAction Stop | Out-Null; $linked = $true } catch { }
+    $files = @(Get-JunkFiles -Paths @($root) | ForEach-Object Name | Sort-Object)
+    Assert (($files -join ',') -eq 'old.tmp,old2.tmp') "found: $($files -join ',')"
+
+    function Get-JunkPlaces { @([pscustomobject]@{ Id = 'temp'; Name = 'Temporary files'; NeedsAdmin = $false; Paths = @($root) }
+            [pscustomobject]@{ Id = 'update'; Name = 'Old Windows Update downloads'; NeedsAdmin = $true; Paths = @($keep) }) }
+    $script:BinCleared = 0
+    function Get-RecycleBinSize { 5MB }
+    function Get-RecycleBinItems { @(1, 2) }
+    function Clear-GlowRecycleBin { $script:BinCleared++ }
+    $report = @(Get-JunkReport -IsAdmin $false)
+    Assert ($report.Count -eq 3) "report rows: $($report.Count)"
+    Assert ($report[0].Files -eq 2 -and $report[0].Bytes -gt 4000) "temp: $($report[0].Files) files, $($report[0].Bytes)"
+    Assert ($report[1].Note -eq 'needs administrator') 'admin places wait'
+    Assert ($report[2].Bytes -eq 5MB) 'recycle bin size'
+    $r = Clear-Junk -IsAdmin $false
+    Assert ($r.Freed -gt 5MB) "freed $($r.Freed)"
+    Assert ($script:BinCleared -eq 1) 'recycle bin emptied'
+    Assert (Test-Path -LiteralPath (Join-Path $root 'new.tmp')) 'new files stay'
+    Assert (-not (Test-Path -LiteralPath (Join-Path $root 'old.tmp'))) 'old files go'
+    Assert (Test-Path -LiteralPath (Join-Path $keep 'photo.jpg')) 'never reaches other folders'
+    Assert ((Format-Size 1.5GB) -eq '1.5 GB' -and (Format-Size 3MB) -eq '3 MB') 'sizes'
+    Assert ((Invoke-GlowCommand -Clean 6>$null) -eq 0) '-Clean failed'
+}
+
+Test 'preinstalled apps: lists only what is installed, removes only listed apps' {
+    $script:Removed = @()
+    function Get-AllAppPackages {
+        @('king.com.CandyCrushSaga', 'Microsoft.BingNews', 'Microsoft.WindowsStore', 'Microsoft.XboxApp') |
+            Where-Object { $script:Removed -notcontains $_ } |
+            ForEach-Object { [pscustomobject]@{ Name = $_; PackageFullName = "$($_)_1.0_x64__abc" } }
+    }
+    function Remove-AppxPackage { param([string]$Package) $script:Removed += ($Package -split '_')[0] }
+    $found = @(Get-InstalledRemovableApps)
+    Assert (($found.Title -join ',') -eq 'News,Candy Crush Saga') "found: $($found.Title -join ',')"
+    $r = Remove-PreinstalledApps -Names @('Microsoft.BingNews', 'Microsoft.WindowsStore')
+    Assert (($r.Removed -join ',') -eq 'News') "removed: $($r.Removed -join ',')"
+    Assert ($script:Removed -notcontains 'Microsoft.WindowsStore') 'the Store must never be removed'
+    Assert ($r.Failed.Count -eq 1 -and $r.Failed[0] -like '*Microsoft.WindowsStore*') "failed: $($r.Failed -join ';')"
+    $r = Remove-PreinstalledApps -Names 'all'
+    Assert (($r.Removed -join ',') -eq 'Candy Crush Saga') "all: $($r.Removed -join ',')"
+    Assert ($script:Removed -notcontains 'Microsoft.XboxApp') 'Xbox stays'
+    Assert ((Invoke-GlowCommand -RemoveApps list 6>$null) -eq 0) '-RemoveApps list'
+    Assert ((Invoke-GlowCommand -RemoveApps 'Not.An.App' 6>$null 3>$null) -eq 1) 'unknown app should fail'
+}
+
+Test 'restore point: needs admin, and puts the once-a-day limit back' {
+    $threw = ''
+    try { New-GlowRestorePoint -IsAdmin $false } catch { $threw = $_.Exception.Message }
+    Assert ($threw -like '*administrator*') "message: $threw"
+    $script:Points = @()
+    function Checkpoint-Computer { }
+    function Enable-SystemProtection { }
+    function Invoke-Checkpoint([string]$Description) {
+        $script:Points += $Description
+        $script:FreqDuring = (Get-RegValue 'HKLM:\Software\Microsoft\Windows NT\CurrentVersion\SystemRestore' 'SystemRestorePointCreationFrequency').Value
+    }
+    New-GlowRestorePoint -IsAdmin $true -Description 'Before games'
+    Assert (($script:Points -join ',') -eq 'Before games') 'made one'
+    Assert ($script:FreqDuring -eq 0) 'limit lifted while making it'
+    Assert (-not (Get-RegValue 'HKLM:\Software\Microsoft\Windows NT\CurrentVersion\SystemRestore' 'SystemRestorePointCreationFrequency').Exists) 'limit put back'
+    function Invoke-Checkpoint([string]$Description) { throw 'Windows said no' }
+    $threw = ''
+    try { New-GlowRestorePoint -IsAdmin $true } catch { $threw = $_.Exception.Message }
+    Assert ($threw -like '*said no*') "message: $threw"
+    Assert (-not (Get-RegValue 'HKLM:\Software\Microsoft\Windows NT\CurrentVersion\SystemRestore' 'SystemRestorePointCreationFrequency').Exists) 'limit put back after a failure'
+}
+
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green
