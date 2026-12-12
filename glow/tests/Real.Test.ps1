@@ -58,11 +58,16 @@ $before = Get-Snapshot
 foreach ($t in Get-StaticTweaks) {
     $why = Get-Availability $t $isWin11 $true
     if ($why) { Write-Host "  skip  $($t.Id): $why"; continue }
-    $on = Invoke-Changes -Desired @{ $t.Id = $true } -IsWin11 $isWin11 -IsAdmin $true
-    $isOn = Get-TweakState $t
-    $off = Invoke-Changes -Desired @{ $t.Id = $false } -IsWin11 $isWin11 -IsAdmin $true
-    $isOff = -not (Get-TweakState $t)
-    Check "$($t.Id) on and off" ($isOn -and $isOff -and -not $on.Errors -and -not $off.Errors) "on=$isOn off=$isOff errors=$(@($on.Errors) + @($off.Errors) -join '; ')"
+    try {
+        $on = @(Invoke-Changes -Desired @{ $t.Id = $true } -IsWin11 $isWin11 -IsAdmin $true)
+        $isOn = Get-TweakState $t
+        $off = @(Invoke-Changes -Desired @{ $t.Id = $false } -IsWin11 $isWin11 -IsAdmin $true)
+        $isOff = -not (Get-TweakState $t)
+        $extra = @(@($on) + @($off) | Where-Object { -not ($_ -is [pscustomobject] -and $_.PSObject.Properties['Errors']) })
+        $errs = @(@($on) + @($off) | Where-Object { $_.PSObject.Properties['Errors'] } | ForEach-Object { $_.Errors })
+        Check "$($t.Id) on and off" ($isOn -and $isOff -and -not $errs -and -not $extra) "on=$isOn off=$isOff errors=$($errs -join '; ') extra output=$(($extra | ForEach-Object { "[$($_.GetType().Name)] $_" }) -join ' | ')"
+    }
+    catch { Check "$($t.Id) on and off" $false "threw: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)" }
 }
 Write-Host 'Undo all puts every value back exactly'
 $errors = @(Restore-Backup)
