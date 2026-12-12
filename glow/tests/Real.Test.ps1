@@ -1,0 +1,164 @@
+# Uses Glow for real on a throwaway Windows machine (GitHub Actions): every
+# option on and off in the real registry, Undo all back to exactly how it
+# was, the command line, Play with Max FPS, and TranslucentTB from the
+# Microsoft Store. Changes the PC, so never run it on yours.
+#
+#   powershell -NoProfile -STA -File glow\tests\Real.Test.ps1
+
+$ErrorActionPreference = 'Stop'
+if (-not $env:GITHUB_ACTIONS) { Write-Host 'Only runs on a throwaway GitHub machine.'; exit 1 }
+
+$glowFile = (Resolve-Path (Join-Path $PSScriptRoot '..\Glow.ps1')).Path
+. $glowFile -NoGui
+$script:GlowPath = $glowFile
+$script:DataDir = Join-Path ([IO.Path]::GetTempPath()) ('glow-real-' + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+
+$script:Failed = 0
+$script:Count = 0
+function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
+    $script:Count++
+    if ($Ok) { Write-Host "  ok    $Name" }
+    else { $script:Failed++; Write-Host "  FAIL  $Name $Detail"; Write-Host "::error::$Name $Detail" }
+}
+function Show-Screen([string]$Name) {
+    Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+    $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
+    [Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
+    $mem = New-Object IO.MemoryStream
+    $bmp.Save($mem, [Drawing.Imaging.ImageFormat]::Jpeg)
+    $text = [Convert]::ToBase64String($mem.ToArray())
+    Write-Host "GLOWPIC-BEGIN $Name"
+    for ($i = 0; $i -lt $text.Length; $i += 4000) { Write-Host ('GLOWPIC ' + $text.Substring($i, [Math]::Min(4000, $text.Length - $i))) }
+    Write-Host "GLOWPIC-END $Name"
+}
+function Get-Snapshot {
+    $snap = @{}
+    foreach ($t in Get-StaticTweaks) {
+        foreach ($s in $t.Settings) {
+            $raw = Get-SettingRaw $s
+            $value = if ($raw.Value -is [byte[]]) { [BitConverter]::ToString($raw.Value) } else { [string]$raw.Value }
+            $snap["$($s.Path)|$($s.Name)"] = "$($raw.Exists)|$($raw.Kind)|$value"
+        }
+    }
+    $snap
+}
+function Invoke-Glow([string[]]$Arguments) {
+    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $glowFile @Arguments 2>&1
+    [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($out | Out-String) }
+}
+
+$build = Get-WindowsBuild
+Write-Host "Windows build $build, admin: $(Test-IsAdmin)"
+$isWin11 = $build -ge 22000
+
+Write-Host 'Every option, on and off, in the real registry'
+$before = Get-Snapshot
+foreach ($t in Get-StaticTweaks) {
+    $why = Get-Availability $t $isWin11 $true
+    if ($why) { Write-Host "  skip  $($t.Id): $why"; continue }
+    $on = Invoke-Changes -Desired @{ $t.Id = $true } -IsWin11 $isWin11 -IsAdmin $true
+    $isOn = Get-TweakState $t
+    $off = Invoke-Changes -Desired @{ $t.Id = $false } -IsWin11 $isWin11 -IsAdmin $true
+    $isOff = -not (Get-TweakState $t)
+    Check "$($t.Id) on and off" ($isOn -and $isOff -and -not $on.Errors -and -not $off.Errors) "on=$isOn off=$isOff errors=$(@($on.Errors) + @($off.Errors) -join '; ')"
+}
+Write-Host 'Undo all puts every value back exactly'
+$errors = @(Restore-Backup)
+$after = Get-Snapshot
+$diff = @($before.Keys | Where-Object { $before[$_] -ne $after[$_] } | ForEach-Object { "$_ was $($before[$_]) now $($after[$_])" })
+Check 'undo all restores every value' (-not $errors -and -not $diff) (($errors + $diff) -join ' || ')
+
+Write-Host 'Looks'
+foreach ($look in Get-Looks) {
+    $r = Invoke-Changes -Desired $look.Switches -IsWin11 $isWin11 -IsAdmin $true -Accent $look.Accent
+    $wrong = @($look.Switches.Keys | Where-Object {
+            $t = Get-Tweak $_
+            -not (Get-Availability $t $isWin11 $true) -and (Get-TweakState $t) -ne [bool]$look.Switches[$_]
+        })
+    Check "look $($look.Id) applies" (-not $r.Errors -and -not $wrong) "errors=$($r.Errors -join '; ') wrong=$($wrong -join ', ')"
+}
+$errors = @(Restore-Backup)
+$after = Get-Snapshot
+$diff = @($before.Keys | Where-Object { $before[$_] -ne $after[$_] })
+Check 'undo after the looks restores every value' (-not $errors -and -not $diff) ($diff -join ', ')
+
+Write-Host 'The command line, as a separate Windows PowerShell'
+$r = Invoke-Glow @('-List')
+Check '-List' ($r.Code -eq 0 -and $r.Text -match 'dark-mode') "exit $($r.Code)"
+$r = Invoke-Glow @('-Checkup')
+Check '-Checkup' ($r.Code -eq 0 -and $r.Text -match '\[(ok|i|!)\]') "exit $($r.Code): $($r.Text)"
+Write-Host $r.Text
+$r = Invoke-Glow @('-On', 'clock-seconds', '-NoRestart')
+Check '-On clock-seconds' ($r.Code -eq 0 -and (Get-TweakState (Get-Tweak 'clock-seconds'))) "exit $($r.Code): $($r.Text)"
+$r = Invoke-Glow @('-Share')
+$code = ($r.Text -split "`r?`n" | Where-Object { $_ -like 'GLOW1-*' } | Select-Object -First 1)
+Check '-Share prints a code' ($r.Code -eq 0 -and $code) $r.Text
+$r = Invoke-Glow @('-Off', 'clock-seconds', '-NoRestart')
+$r = Invoke-Glow @('-Load', $code, '-NoRestart')
+Check '-Load with the code puts clock seconds back on' ($r.Code -eq 0 -and (Get-TweakState (Get-Tweak 'clock-seconds'))) "exit $($r.Code): $($r.Text)"
+$r = Invoke-Glow @('-SaveLook', 'Real test', '-NoRestart')
+Check '-SaveLook' ($r.Code -eq 0) $r.Text
+$r = Invoke-Glow @('-Toggle', 'dark-mode', '-NoRestart')
+Check '-Toggle dark-mode' ($r.Code -eq 0) $r.Text
+$r = Invoke-Glow @('-GameSession', 'toggle')
+$r2 = Invoke-Glow @('-GameSession', 'toggle')
+Check '-GameSession toggle twice' ($r.Code -eq 0 -and $r2.Code -eq 0 -and $r.Text -match 'started' -and $r2.Text -match 'ended') "$($r.Text) / $($r2.Text)"
+$r = Invoke-Glow @('-Undo', '-NoRestart')
+Check '-Undo' ($r.Code -eq 0) $r.Text
+
+Write-Host 'Play with Max FPS, with Notepad as the game'
+$notepad = Join-Path $env:WINDIR 'System32\notepad.exe'
+Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 25; Stop-Process -Name notepad -Force'
+$play = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$glowFile`"", '-Play', "`"$notepad`""
+$sessionPath = Join-Path (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Glow') 'game-session.json'
+$sawSession = $false
+for ($i = 0; $i -lt 20 -and -not $sawSession; $i++) { Start-Sleep 1; $sawSession = Test-Path $sessionPath }
+Check 'game session is on while the game runs' $sawSession
+$ended = $play.WaitForExit(90000)
+Check 'Play waits for the game, then ends' ($ended -and $play.ExitCode -eq 0) "exit $($play.ExitCode)"
+Check 'game session is off after the game closed' (-not (Test-Path $sessionPath))
+[void](Invoke-Glow @('-Undo', '-NoRestart'))
+
+Write-Host 'See-through taskbar with TranslucentTB'
+Show-Screen 'real-1-taskbar-before'
+$winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+if (-not $winget) { Check 'winget is there' $false }
+else {
+    $w = Start-TranslucentTBInstall
+    $done = $w.WaitForExit(300000)
+    $ttb = Get-TranslucentTB
+    Check 'TranslucentTB installs from the Microsoft Store' ($done -and $ttb) "finished=$done"
+    if ($ttb) {
+        Write-Host "        $($ttb.Family) app $($ttb.AppId)"
+        $r = Set-GlassStrength 'clear' -IsWin11 $true -IsAdmin $true
+        $running = $false
+        for ($i = 0; $i -lt 30 -and -not $running; $i++) { Start-Sleep 1; $running = [bool](Get-Process -Name TranslucentTB -ErrorAction SilentlyContinue) }
+        Check 'TranslucentTB starts' $running
+        Start-Sleep 8
+        Show-Screen 'real-2-ttb-clear'
+        foreach ($s in 'frosted', 'milky', 'clear') {
+            [void](Set-GlassStrength $s -IsWin11 $true -IsAdmin $true)
+            Start-Sleep 6
+            $json = Get-Content -LiteralPath $ttb.Settings -Raw | ConvertFrom-Json
+            $want = $script:TtbStyles[$s].Accent
+            Check "TranslucentTB keeps the $s style" ($json.desktop_appearance.accent -eq $want) "accent is $($json.desktop_appearance.accent)"
+            if ($s -eq 'frosted') { Show-Screen 'real-3-ttb-frosted' }
+        }
+        Write-Host (Get-Content -LiteralPath $ttb.Settings -Raw)
+    }
+}
+
+Write-Host 'Taskbar options, for real, after the taskbar restarts'
+[void](Invoke-Changes -Desired @{ 'taskbar-left' = $true; 'clock-seconds' = $true; 'hide-search' = $true; 'hide-taskview' = $true; 'dark-mode' = $true } -IsWin11 $isWin11 -IsAdmin $true)
+Restart-Explorer
+Start-Sleep 12
+Show-Screen 'real-4-taskbar-tweaked'
+[void](Restore-Backup)
+Restart-Explorer
+Start-Sleep 8
+
+Write-Host ''
+if ($script:Failed) { Write-Host "$script:Failed of $script:Count real checks failed"; exit 1 }
+Write-Host "All $script:Count real checks passed"

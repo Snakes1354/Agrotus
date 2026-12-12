@@ -37,6 +37,19 @@ jobs:
           path: ${{ runner.temp }}/glow-screenshots
           if-no-files-found: warn
 
+  real:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use Glow for real on this throwaway machine
+        shell: powershell
+        run: |
+          & .\glow\tests\Real.Test.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
   app:
     needs: windows
     runs-on: windows-latest
