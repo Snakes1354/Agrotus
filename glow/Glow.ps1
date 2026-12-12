@@ -106,6 +106,7 @@ param(
     [switch]$Update,
     [string]$FastGpu,
     [string]$NormalGpu,
+    [string]$Glass,
     [switch]$Undo,
     [switch]$Cleanup,
     [switch]$NoRestart,
@@ -379,6 +380,11 @@ function Get-StaticTweaks {
             -Description 'The taskbar clock shows seconds too.' `
             -Settings @(New-Setting $adv 'ShowSecondsInSystemClock' 1 0)
 
+        New-Tweak -Id 'taskbar-no-show-desktop' -Group Taskbar -Win11Only `
+            -Title 'No show-desktop corner' `
+            -Description 'Clicking the far right end of the taskbar no longer hides all your windows. Handy if you hit it by accident mid-game. Win+D still shows the desktop.' `
+            -Settings @(New-Setting $adv 'TaskbarSd' 0 1)
+
         New-Tweak -Id 'taskbar-end-task' -Group Taskbar -Win11Only `
             -Title 'End task from the taskbar' `
             -Description 'Right-click an app on the taskbar to close it when it is stuck. Windows 11 version 23H2 or newer.' `
@@ -424,7 +430,7 @@ function Get-StaticTweaks {
         New-Tweak -Id 'glass-taskbar' -Group Effects `
             -Title 'Clear glass taskbar' `
             -Description 'A clearer, frosted-glass taskbar that lets your wallpaper shine through, like the glass on a phone. Needs Transparency effects. Some of the newest Windows 11 updates ignore it.' `
-            -Settings @(New-Setting $adv 'TaskbarAcrylicOpacity' 0 $null)
+            -Settings @(New-Setting $adv 'TaskbarAcrylicOpacity' (Get-GlassStrength).Value $null)
 
         New-Tweak -Id 'accent-titlebars' -NoRestart -Group Effects -Recommended `
             -Title 'Accent color on title bars and borders' `
@@ -554,6 +560,16 @@ function Get-StaticTweaks {
             -Description 'Pressing Shift five times (easy to do in games) no longer asks about Sticky Keys. Takes effect after you sign out and back in.' `
             -Settings @(New-Setting 'HKCU:\Control Panel\Accessibility\StickyKeys' 'Flags' '506' '510' -Type String)
 
+        New-Tweak -Id 'explorer-no-gallery' -Group Declutter -Win11Only `
+            -Title 'No Gallery in File Explorer' `
+            -Description 'Removes Gallery from the left side of File Explorer. Your photos stay in the Pictures folder.' `
+            -Settings @(New-Setting "HKCU:\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}" 'System.IsPinnedToNameSpaceTree' 0 $null -CleanupKey "HKCU:\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}")
+
+        New-Tweak -Id 'explorer-no-home' -Group Declutter -Win11Only `
+            -Title 'No Home in File Explorer' `
+            -Description 'Removes Home from the left side of File Explorer, leaving your folders and drives. Goes well with "Open File Explorer to This PC".' `
+            -Settings @(New-Setting "HKCU:\Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}" 'System.IsPinnedToNameSpaceTree' 0 $null -CleanupKey "HKCU:\Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}")
+
         New-Tweak -Id 'explorer-this-pc' -Group Declutter `
             -Title 'Open File Explorer to This PC' `
             -Description 'Start on your drives instead of the Home page.' `
@@ -602,6 +618,11 @@ function Get-StaticTweaks {
                 New-Setting 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' 'ActiveHoursEnd' 2 17
                 New-Setting 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' 'SmartActiveHoursState' 0 $null
             )
+
+        New-Tweak -Id 'alt-tab-windows-only' -Group Handy `
+            -Title 'Alt+Tab shows only windows' `
+            -Description 'No Edge browser tabs mixed in when you switch with Alt+Tab, so you get back to your game or app faster.' `
+            -Settings @(New-Setting $adv 'MultiTaskingAltTabFilter' 3 $null)
 
         New-Tweak -Id 'clipboard-history' -NoRestart -Group Handy `
             -Title 'Clipboard history' `
@@ -1827,7 +1848,7 @@ function Invoke-GlowCommand {
         [switch]$List, [switch]$Recommended, [string]$Load, [string]$Save,
         [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle, [string[]]$Reset,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
-        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart
+        [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -1853,6 +1874,15 @@ function Invoke-GlowCommand {
     if ($Save) {
         Export-GlowProfile -Path $Save -Switches (Get-CurrentSwitches) -Accent (Get-CurrentAccent)
         Write-Host "Saved your current setup to $Save"
+        return 0
+    }
+
+    if ($Glass) {
+        try { $r = Set-GlassStrength $Glass -IsWin11 $isWin11 -IsAdmin $isAdmin }
+        catch { Write-Warning $_.Exception.Message; return 1 }
+        if ($r.Changed -and $r.NeedsRestart -and -not $NoRestart) { Restart-Explorer }
+        Write-Host "Glass taskbar: $((Get-GlassStrength).Name)"
+        if ($r.Skipped) { foreach ($k in $r.Skipped) { Write-Warning "Skipped $k" } }
         return 0
     }
 
@@ -2157,6 +2187,38 @@ function Send-ColorChange {
 # ---------------------------------------------------------------------------
 # The window
 # ---------------------------------------------------------------------------
+
+# How see-through the clear glass taskbar is: 0 is clearest, 10 is solid.
+$script:GlassStrengths = @(
+    [pscustomobject]@{ Id = 'clear'; Name = 'Crystal clear'; Value = 0 }
+    [pscustomobject]@{ Id = 'frosted'; Name = 'Frosted'; Value = 4 }
+    [pscustomobject]@{ Id = 'milky'; Name = 'Milky'; Value = 7 }
+)
+function Get-GlassPath { Join-Path $script:DataDir 'glass.json' }
+function Get-GlassStrength {
+    $id = 'clear'
+    if (Test-Path -LiteralPath (Get-GlassPath)) {
+        try { $id = [string](Get-Content -LiteralPath (Get-GlassPath) -Raw | ConvertFrom-Json).strength } catch { }
+    }
+    $found = $script:GlassStrengths | Where-Object Id -eq $id | Select-Object -First 1
+    if ($found) { $found } else { $script:GlassStrengths[0] }
+}
+
+# Picks how see-through the glass taskbar is, and switches it on. Returns
+# what Invoke-Changes returns.
+function Set-GlassStrength {
+    param([string]$Strength, [bool]$IsWin11 = $true, [bool]$IsAdmin = $false)
+    $found = $script:GlassStrengths | Where-Object { $_.Id -eq $Strength -or $_.Name -eq $Strength } | Select-Object -First 1
+    if (-not $found) { throw "There's no glass called '$Strength'. Try: $(($script:GlassStrengths | ForEach-Object Id) -join ', ')" }
+    if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+    ConvertTo-Json -InputObject ([ordered]@{ strength = $found.Id }) | Set-Content -LiteralPath (Get-GlassPath) -Encoding UTF8
+    # The option's value changed, so build the options again.
+    $script:TweakCache = $null
+    $script:AllTweaks = $null
+    $result = Invoke-Changes -Desired @{ 'glass-taskbar' = $true; 'transparency' = $true } -IsWin11 $IsWin11 -IsAdmin $IsAdmin -Source "Glass: $($found.Name)"
+    if ($result.Changed) { Update-KeepFile }
+    $result
+}
 
 # Glow's window as frosted glass: see-through panels and cards with a bright
 # rim, over the blurred desktop that Windows draws behind the window.
@@ -3496,6 +3558,47 @@ function Restart-Glow {
     catch { Set-Status "Couldn't restart Glow: $($_.Exception.Message)" }
 }
 
+function New-GlassCard {
+    param($Window)
+    $shell = New-CardShell 'Glass strength' 'How see-through the clear glass taskbar is. Picking one switches on the clear glass taskbar and transparency effects straight away (the taskbar restarts for a moment).'
+    $row = [Windows.Controls.WrapPanel]::new()
+    $script:GlassButtons = @{}
+    foreach ($g in $script:GlassStrengths) {
+        $b = New-SmallButton $Window $g.Name
+        $b.Tag = $g.Id
+        $b.Add_Click({ param($src, $e) Invoke-GlassStrength $src.Tag })
+        $script:GlassButtons[$g.Id] = $b
+        [void]$row.Children.Add($b)
+    }
+    [void]$shell.Panel.Children.Add($row)
+    Update-GlassCard
+    $shell.Card
+}
+function Update-GlassCard {
+    $on = Get-TweakState (Get-Tweak 'glass-taskbar')
+    $current = (Get-GlassStrength).Id
+    foreach ($id in $script:GlassButtons.Keys) {
+        $b = $script:GlassButtons[$id]
+        $picked = $on -and $id -eq $current
+        $b.BorderBrush = ConvertTo-Brush $(if ($picked) { '#8B7BFF' } else { '#34344A' })
+        $b.FontWeight = if ($picked) { [Windows.FontWeights]::SemiBold } else { [Windows.FontWeights]::Normal }
+    }
+}
+function Invoke-GlassStrength([string]$Id) {
+    try {
+        $r = Set-GlassStrength $Id -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin
+        if ($r.Changed -and $r.NeedsRestart) { Restart-Explorer }
+        foreach ($row in $script:Rows) { $row.Tweak = Get-Tweak $row.Tweak.Id }
+        Update-RowsKeepingChoices
+        Update-GlassCard
+        $name = (Get-GlassStrength).Name
+        $msg = "Glass taskbar: $name."
+        if ($r.Skipped) { $msg += ' Not available: ' + ($r.Skipped -join ', ') }
+        Set-Status $msg
+    }
+    catch { Set-Status "Couldn't change the glass: $($_.Exception.Message)" }
+}
+
 function New-DarkKeyCard {
     param($Window)
     $shell = New-CardShell 'Switch dark mode with a key' "Adds 'Glow - Dark mode on or off' to your Start menu, with the keyboard shortcut Ctrl+Alt+D. Press it anywhere to switch between dark and light mode. If the dark mode schedule is on, it switches again at the next scheduled time."
@@ -3918,6 +4021,38 @@ function Enable-DarkTitleBar($Window) {
     catch { }
 }
 
+# Quick actions in the menu you get when you right-click Glow on the
+# taskbar or in Start. Only for installed Glow, which has Glow.exe.
+function Get-JumpActions {
+    @(
+        ,@('Dark mode on or off', '-Toggle dark-mode', 'Switch between dark and light mode')
+        ,@('Glass look', '-Look glass', 'Clear frosted glass, like a phone')
+        ,@('Start gaming', '-GameSession start', 'Switch on the Max FPS options')
+        ,@('Stop gaming', '-GameSession stop', 'Put the Max FPS options back')
+    )
+}
+function Set-GlowJumpList {
+    $exe = Get-GlowLauncher
+    if (-not $exe) { return }
+    try {
+        $list = [Windows.Shell.JumpList]::new()
+        $list.ShowRecentCategory = $false
+        $list.ShowFrequentCategory = $false
+        foreach ($a in Get-JumpActions) {
+            $task = [Windows.Shell.JumpTask]::new()
+            $task.Title = $a[0]
+            $task.Arguments = $a[1]
+            $task.Description = $a[2]
+            $task.ApplicationPath = $exe
+            $task.IconResourcePath = $exe
+            $task.WorkingDirectory = Split-Path -Parent $exe
+            $list.JumpItems.Add($task)
+        }
+        $list.Apply()
+    }
+    catch { }
+}
+
 function Show-GlowWindow {
     Initialize-GlowWindow
     [void]$script:Window.ShowDialog()
@@ -3933,6 +4068,7 @@ function Initialize-GlowWindow {
         try { if (Initialize-Native) { [void][GlowNative.Win32]::SetCurrentProcessExplicitAppUserModelID($script:AppId) } } catch { }
     }
     $script:GlassUi = Test-GlassWindow
+    Set-GlowJumpList
     $script:Window = [Windows.Markup.XamlReader]::Parse((Get-WindowXaml -Glass:$script:GlassUi))
     $icon = Join-Path (Split-Path -Parent $script:GlowPath) 'Glow.ico'
     if (Test-Path -LiteralPath $icon) {
@@ -4011,6 +4147,9 @@ function Initialize-GlowWindow {
             $key = New-DarkKeyCard -Window $script:Window
             [void]$list.Children.Add($key)
             Add-ExtraCard $key 'Effects' 'Dark mode shortcut key keyboard Ctrl+Alt+D switch toggle light'
+            $glassCard = New-GlassCard -Window $script:Window
+            [void]$list.Children.Add($glassCard)
+            Add-ExtraCard $glassCard 'Effects' 'Glass strength clear frosted milky see-through transparent taskbar phone'
         }
     }
 
@@ -4108,10 +4247,10 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
-    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Undo -or $Cleanup) {
+    $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $Undo -or $Cleanup) {
     exit (Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
-            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart)
+            -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart)
 }
 
 # WPF needs a single-threaded apartment; relaunch if this host isn't one.

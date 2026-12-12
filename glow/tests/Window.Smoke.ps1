@@ -277,6 +277,19 @@ Step 'run the check-up in the window' {
     Save-Picture '11-checkup'
 }
 
+Step 'glass strength buttons' {
+    $script:Window.FindName('NavEffects').IsChecked = $true
+    Wait-Ui
+    Invoke-GlassStrength 'frosted'
+    Wait-Ui
+    if ((Get-Status) -notlike 'Glass taskbar: Frosted*') { throw "status: $(Get-Status)" }
+    if (-not ($script:Rows | Where-Object { $_.Tweak.Id -eq 'glass-taskbar' }).Switch.IsChecked) { throw 'the glass taskbar switch should be on' }
+    if ($script:GlassButtons['frosted'].FontWeight -ne [Windows.FontWeights]::SemiBold) { throw 'Frosted should be marked as picked' }
+    $script:GlassButtons['frosted'].BringIntoView()
+    Wait-Ui
+    Save-Picture '12-glass'
+}
+
 Step 'dark mode key shortcut' {
     Invoke-DarkKeyShortcut
     if ($script:Shortcuts[-1] -ne 'Glow - Dark mode on or off|-Toggle dark-mode|Ctrl+Alt+D') { throw "made: $($script:Shortcuts[-1])" }

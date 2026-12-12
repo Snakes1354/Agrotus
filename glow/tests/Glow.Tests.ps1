@@ -1419,6 +1419,54 @@ Test 'glass: the Glass look makes the taskbar clear glass, and undo puts it back
     Assert (-not (Get-RegValue $adv 'TaskbarAcrylicOpacity').Exists) 'undo should remove the taskbar glass value'
 }
 
+Test 'glass strength: picking one sets the taskbar glass and remembers it' {
+    $adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+    Assert ((Get-GlassStrength).Id -eq 'clear') 'crystal clear by default'
+    $r = Set-GlassStrength 'frosted'
+    Assert ($r.Changed -ge 1) 'should change something'
+    Assert ((Get-RegValue $adv 'TaskbarAcrylicOpacity').Value -eq 4) "frosted value: $((Get-RegValue $adv 'TaskbarAcrylicOpacity').Value)"
+    Assert (Get-TweakState (Tweak 'glass-taskbar')) 'glass taskbar reads as on at the new strength'
+    Assert (Get-TweakState (Tweak 'transparency')) 'transparency switched on too'
+    Assert ((Set-GlassStrength 'Milky').Changed -eq 1) 'by name, one change'
+    Assert ((Get-RegValue $adv 'TaskbarAcrylicOpacity').Value -eq 7) 'milky value'
+    Assert ((Set-GlassStrength 'milky').Changed -eq 0) 'same again changes nothing'
+    $threw = $false
+    try { [void](Set-GlassStrength 'shiny') } catch { $threw = $true }
+    Assert $threw 'unknown strength should be refused'
+    Assert ((Invoke-GlowCommand -Undo -NoRestart 6>$null) -eq 0) 'undo failed'
+    Assert (-not (Get-RegValue $adv 'TaskbarAcrylicOpacity').Exists) 'undo removes the glass value'
+    Remove-Item -LiteralPath (Get-GlassPath) -Force
+    $script:TweakCache = $null; $script:AllTweaks = $null
+}
+
+Test 'command line: -Glass picks the glass strength' {
+    Assert ((Invoke-GlowCommand -Glass clear -NoRestart 6>$null) -eq 0) 'clear failed'
+    Assert ((Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarAcrylicOpacity').Value -eq 0) 'clear value'
+    Assert ((Invoke-GlowCommand -Glass nope -NoRestart 6>$null 3>$null) -eq 1) 'unknown should exit 1'
+    Remove-Item -LiteralPath (Get-GlassPath) -Force -ErrorAction SilentlyContinue
+    $script:TweakCache = $null; $script:AllTweaks = $null
+}
+
+Test 'new options turn on and off cleanly' {
+    foreach ($id in 'taskbar-no-show-desktop', 'explorer-no-gallery', 'explorer-no-home', 'alt-tab-windows-only') {
+        $t = Tweak $id
+        Assert ([bool]$t) "missing $id"
+        Assert (-not (Get-TweakState $t)) "$id should start off"
+        [void](Invoke-Changes -Desired @{ $id = $true } -IsWin11 $true -IsAdmin $false)
+        Assert (Get-TweakState $t) "$id should be on"
+        [void](Invoke-Changes -Desired @{ $id = $false } -IsWin11 $true -IsAdmin $false)
+        Assert (-not (Get-TweakState $t)) "$id should be off again"
+    }
+}
+
+Test 'taskbar right-click actions are real Glow commands' {
+    foreach ($a in Get-JumpActions) {
+        Assert ($a.Count -eq 3 -and $a[0] -and $a[1] -like '-*') "bad action: $($a -join ' | ')"
+    }
+    Assert ([bool](Find-Look 'glass')) 'the glass look must exist'
+    Assert ([bool](Tweak 'dark-mode')) 'dark-mode must exist'
+}
+
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green
