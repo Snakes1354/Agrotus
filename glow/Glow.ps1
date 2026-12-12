@@ -642,6 +642,16 @@ function Get-StaticTweaks {
             -Description 'Pressing Shift five times (easy to do in games) no longer asks about Sticky Keys. Takes effect after you sign out and back in.' `
             -Settings @(New-Setting 'HKCU:\Control Panel\Accessibility\StickyKeys' 'Flags' '506' '510' -Type String)
 
+        New-Tweak -Id 'no-filter-keys' -NoRestart -Group Declutter `
+            -Title 'No Filter Keys pop-up' `
+            -Description 'Holding the right Shift key for eight seconds (easy to do while sneaking or sprinting in games) no longer asks about Filter Keys. Takes effect after you sign out and back in.' `
+            -Settings @(New-Setting 'HKCU:\Control Panel\Accessibility\Keyboard Response' 'Flags' '122' '126' -Type String)
+
+        New-Tweak -Id 'no-toggle-keys' -NoRestart -Group Declutter `
+            -Title 'No Toggle Keys pop-up' `
+            -Description 'Holding Num Lock for five seconds no longer asks about Toggle Keys. Takes effect after you sign out and back in.' `
+            -Settings @(New-Setting 'HKCU:\Control Panel\Accessibility\ToggleKeys' 'Flags' '58' '62' -Type String)
+
         New-Tweak -Id 'start-no-account-nags' -Group Declutter -Win11Only `
             -Title 'No account reminders in Start' `
             -Description 'Start stops showing "back up your PC" and Microsoft account reminders next to your name.' `
