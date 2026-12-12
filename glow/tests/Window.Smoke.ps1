@@ -292,7 +292,8 @@ Step 'see-through taskbar card' {
         # With a stand-in TranslucentTB.
         $script:FakeTtbSettings = Join-Path $env:TEMP 'glow-smoke-ttb\settings.json'
         function script:Get-TranslucentTB { [pscustomobject]@{ Family = 'Fake'; AppId = 'App'; Settings = $script:FakeTtbSettings } }
-        function script:Start-TranslucentTB($Ttb) { }
+        function script:Start-TranslucentTB($Ttb) { $true }
+        function script:Stop-TranslucentTB { }
         Update-GlassCard
         if ($script:TtbInstall.Visibility -ne 'Collapsed') { throw 'the install button should hide once installed' }
     }

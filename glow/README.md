@@ -33,7 +33,7 @@ One click sets several options at once. You still review them and click **Apply*
 - **Max FPS:** the gaming options below that help frame rate, without changing how Windows looks.
 - **Classic:** icons on the left, labelled taskbar buttons, the full right-click menu and blue title bars.
 
-On Windows 11 (2022 Update or newer) with transparency effects on, Glow's own window is frosted glass too: you see your wallpaper blurred behind it, and its cards have bright glassy edges.
+Glow's own window is frosted glass too, on every Windows 10 and 11: you see your wallpaper blurred behind it, and its cards have bright glassy edges. Windows 11 2022 Update or newer with transparency effects on gets the richer acrylic glass; everything else gets a clean blur.
 
 **Make your own look:** set things up the way you like, type a name at the bottom of the Looks page and click **Save as my look**. It appears with the other looks, with a **Delete** button. From the command line: `-SaveLook 'My look'`, then `-Look 'My look'`.
 
@@ -70,7 +70,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Always show scrollbars full size *(11)*
 - Sharp sign-in screen: no blur behind the password box (needs administrator)
 - **Dark mode schedule:** dark mode from an evening time, light mode from a morning time, switched automatically. Windows Task Scheduler runs Glow at those times (and catches up if your PC was off), so keep the Glow folder where it is. A PowerShell window may flash for a moment when it switches.
-- **See-through taskbar:** pick **Crystal clear**, **Frosted** or **Milky**. It applies straight away. On Windows 11 the taskbar can't be made see-through with a Windows setting, so Glow uses [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB), a small free app from the Microsoft Store: click **Install TranslucentTB (free)** and Glow installs it (with winget) and sets the style for you. If TranslucentTB shows a welcome window the first time, click **Continue**. To remove it, uninstall TranslucentTB in Settings → Apps. A tick box there turns Glow's own glass window on or off.
+- **See-through taskbar:** pick **Crystal clear**, **Frosted** or **Milky**. It applies straight away. On Windows 11 the taskbar can't be made see-through with a Windows setting, so Glow uses [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB), a small free app from the Microsoft Store: click **Install TranslucentTB (free)** and Glow installs it (with winget) and sets the style for you. Glow keeps the taskbar see-through all the time: with windows open or maximized, and with Start, Search or battery saver on, and it starts TranslucentTB each time you sign in. If TranslucentTB shows a welcome window the first time, click **Continue**. To remove it, uninstall TranslucentTB in Settings → Apps. A tick box there turns Glow's own glass window on or off.
 - **Dark mode key:** adds "Glow - Dark mode on or off" to the Start menu with the shortcut **Ctrl+Alt+D**, so you can switch between dark and light from anywhere.
 - **Accent color picker:** 12 preset colors, or type any hex code like `#7C6CF2`. Picking a color stops Windows choosing one from your wallpaper, and switches on "Accent color on title bars and borders" so you can see it.
 

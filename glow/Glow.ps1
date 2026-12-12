@@ -1242,8 +1242,15 @@ function Set-DarkSchedule {
 
 # What changed in each version, newest first. Shown on the History page,
 # and once after Glow updates itself.
-$script:GlowVersion = '2026.12.12.9'
+$script:GlowVersion = '2026.12.12.10'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.12.10'; Items = @(
+            'See-through taskbar stays see-through with windows open or maximized, and with Start, Search or battery saver',
+            'TranslucentTB restarts with your new style straight away, and starts each time you sign in',
+            'The Glass look makes the Windows 11 taskbar see-through too',
+            "Glow's glass window works on every Windows 10 and 11, even with transparency effects off"
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.12.9'; Items = @(
             'Turning off Transparency effects now really turns them off',
             'Glow.exe -Share now prints your setup code'
@@ -2162,6 +2169,10 @@ function Remove-GlowExtras {
             "Removed the shortcut $($lnk.BaseName)."
         }
     }
+    if ((Get-RegValue $script:TtbRunKey $script:TtbRunName).Exists) {
+        Set-TranslucentTBAtSignIn $false
+        'TranslucentTB no longer starts through Glow when you sign in.'
+    }
     'Glow has tidied up. Your settings are as you left them.'
 }
 
@@ -2224,6 +2235,16 @@ function Invoke-GlowCommand {
         return 0
     }
 
+    if ($Glass -eq 'start') {
+        # At sign-in: give the taskbar a moment, then make sure TranslucentTB runs.
+        $ttb = Get-TranslucentTB
+        if (-not $ttb) { Write-Host 'TranslucentTB is not installed.'; return 0 }
+        if (-not (Test-Path -LiteralPath (Get-GlassPath))) { return 0 }
+        Wait-Seconds 5
+        if (Start-TranslucentTB $ttb) { Write-Host 'TranslucentTB is running.'; return 0 }
+        Write-Warning "TranslucentTB didn't start."
+        return 1
+    }
     if ($Glass) {
         try { $r = Set-GlassStrength $Glass -IsWin11 $isWin11 -IsAdmin $isAdmin }
         catch { Write-Warning $_.Exception.Message; return 1 }
@@ -2465,6 +2486,28 @@ namespace GlowNative {
             return DwmExtendFrameIntoClientArea(hwnd, ref m);
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct ACCENTPOLICY { public int State, Flags, Color, Animation; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct COMPOSITIONDATA { public int Attribute; public IntPtr Data; public int Size; }
+        [DllImport("user32.dll")]
+        static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref COMPOSITIONDATA data);
+        // The blur Windows 10 and 11 draw behind a window, the same way
+        // TranslucentTB blurs the taskbar. State 3 = blur; color is AABBGGRR.
+        public static bool AccentBlur(IntPtr hwnd, int state, int color) {
+            ACCENTPOLICY accent = new ACCENTPOLICY();
+            accent.State = state; accent.Flags = 2; accent.Color = color;
+            int size = Marshal.SizeOf(accent);
+            IntPtr ptr = Marshal.AllocHGlobal(size);
+            try {
+                Marshal.StructureToPtr(accent, ptr, false);
+                COMPOSITIONDATA data = new COMPOSITIONDATA();
+                data.Attribute = 19; data.Data = ptr; data.Size = size;
+                return SetWindowCompositionAttribute(hwnd, ref data) != 0;
+            }
+            finally { Marshal.FreeHGlobal(ptr); }
+        }
+
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         public struct DEVMODE {
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
@@ -2589,35 +2632,91 @@ function Start-TranslucentTBInstall {
     )
 }
 
-function Start-TranslucentTB($Ttb) {
-    if (-not $Ttb) { return }
-    Start-Process "shell:AppsFolder\$($Ttb.Family)!$($Ttb.AppId)"
+function Test-TranslucentTBRunning {
+    [bool](Get-Process -Name 'TranslucentTB' -ErrorAction SilentlyContinue)
 }
 
-# Sets how TranslucentTB draws the taskbar over the desktop: only that part
-# of its settings file changes. Returns $true when the file was updated.
+# Closes TranslucentTB so it can't keep its old settings in memory.
+function Stop-TranslucentTB {
+    $procs = @(Get-Process -Name 'TranslucentTB' -ErrorAction SilentlyContinue)
+    if (-not $procs) { return }
+    $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 30 -and (Test-TranslucentTBRunning); $i++) { Start-Sleep -Milliseconds 100 }
+}
+
+# Starts TranslucentTB unless it's running. Returns $true once it runs.
+function Start-TranslucentTB($Ttb) {
+    if (-not $Ttb) { return $false }
+    if (Test-TranslucentTBRunning) { return $true }
+    Start-Process "shell:AppsFolder\$($Ttb.Family)!$($Ttb.AppId)"
+    for ($i = 0; $i -lt 50; $i++) {
+        if (Test-TranslucentTBRunning) { return $true }
+        Start-Sleep -Milliseconds 200
+    }
+    $false
+}
+
+# Sets a value on an object read from JSON, adding it when it's missing.
+function Set-JsonValue($Object, [string]$Name, $Value) {
+    if ($Object.PSObject.Properties[$Name]) { $Object.$Name = $Value }
+    else { $Object | Add-Member -NotePropertyName $Name -NotePropertyValue $Value }
+}
+
+# The text of TranslucentTB's settings file with the taskbar see-through in
+# every situation: over the desktop, with windows open or maximized, and
+# with Start, Search, Task View or battery saver open (those would make it
+# solid again). Everything else in the file is kept.
+function ConvertTo-TranslucentTBSettings {
+    param([string]$Text, [hashtable]$Style)
+    $settings = $null
+    if ($Text -and $Text.Trim()) { $settings = $Text | ConvertFrom-Json }
+    if (-not $settings) { $settings = [pscustomobject]@{} }
+    if (-not $settings.PSObject.Properties['$schema']) { Set-JsonValue $settings '$schema' 'https://TranslucentTB.github.io/settings.schema.json' }
+    foreach ($name in 'desktop_appearance', 'visible_window_appearance', 'maximized_window_appearance') {
+        $a = if ($settings.PSObject.Properties[$name] -and $settings.$name) { $settings.$name } else { [pscustomobject]@{} }
+        if ($name -ne 'desktop_appearance') { Set-JsonValue $a 'enabled' $true }
+        Set-JsonValue $a 'accent' $Style.Accent
+        Set-JsonValue $a 'color' $Style.Color
+        Set-JsonValue $settings $name $a
+    }
+    foreach ($name in 'start_opened_appearance', 'search_opened_appearance', 'task_view_opened_appearance', 'battery_saver_appearance') {
+        $a = if ($settings.PSObject.Properties[$name] -and $settings.$name) { $settings.$name } else { [pscustomobject]@{} }
+        Set-JsonValue $a 'enabled' $false
+        Set-JsonValue $settings $name $a
+    }
+    ConvertTo-Json -InputObject $settings -Depth 10
+}
+
+# Writes the style into TranslucentTB's settings file. A file TranslucentTB
+# can't have written (not JSON) is kept as settings.json.glow-bak and
+# replaced. Returns $true when the file was written.
 function Set-TranslucentTBStyle {
     param($Ttb, [string]$Strength)
     $style = $script:TtbStyles[$Strength]
     if (-not $Ttb -or -not $style) { return $false }
     $path = $Ttb.Settings
-    if (-not (Test-Path -LiteralPath $path)) {
-        $folder = Split-Path -Parent $path
-        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
-        $text = "{`r`n    `"desktop_appearance`": {`r`n        `"accent`": `"$($style.Accent)`",`r`n        `"color`": `"$($style.Color)`"`r`n    }`r`n}`r`n"
-        [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false))
-        return $true
+    $folder = Split-Path -Parent $path
+    if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+    $old = if (Test-Path -LiteralPath $path) { [IO.File]::ReadAllText($path) } else { '' }
+    try { $text = ConvertTo-TranslucentTBSettings -Text $old -Style $style }
+    catch {
+        Copy-Item -LiteralPath $path -Destination "$path.glow-bak" -Force
+        $text = ConvertTo-TranslucentTBSettings -Text '' -Style $style
     }
-    $text = [IO.File]::ReadAllText($path)
-    $block = [regex]::Match($text, '"desktop_appearance"\s*:\s*\{[^{}]*\}')
-    if (-not $block.Success) { return $false }
-    $new = $block.Value
-    $new = [regex]::Replace($new, '("accent"\s*:\s*")[^"]*(")', "`${1}$($style.Accent)`${2}")
-    $new = [regex]::Replace($new, '("color"\s*:\s*")[^"]*(")', "`${1}$($style.Color)`${2}")
-    if ($new -notmatch '"accent"') { $new = $new -replace '\{', "{ `"accent`": `"$($style.Accent)`"," }
-    $text = $text.Substring(0, $block.Index) + $new + $text.Substring($block.Index + $block.Length)
     [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false))
     $true
+}
+
+# Starts TranslucentTB each time you sign in (through Glow, which only
+# starts it when it isn't running already).
+$script:TtbRunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$script:TtbRunName = 'Glow see-through taskbar'
+function Set-TranslucentTBAtSignIn([bool]$On) {
+    if ($On) {
+        $launch = Get-GlowLaunch '-Glass start'
+        Set-RegValue $script:TtbRunKey $script:TtbRunName ("`"$($launch.File)`" $($launch.Arguments)") 'String'
+    }
+    else { Remove-RegValue $script:TtbRunKey $script:TtbRunName '' }
 }
 
 # Picks how see-through the glass taskbar is, and switches it on. Returns
@@ -2631,11 +2730,16 @@ function Set-GlassStrength {
     if ($IsWin11) {
         $ttb = Get-TranslucentTB
         if (-not $ttb) { throw "Windows 11's taskbar needs TranslucentTB to be see-through. Click Install TranslucentTB in Window effects, or run Glow with -Glass after installing it from the Microsoft Store." }
+        # Closed first, so it reads the new settings when it starts again.
+        Stop-TranslucentTB
         $written = Set-TranslucentTBStyle -Ttb $ttb -Strength $found.Id
         if (-not $written) { throw "Couldn't change TranslucentTB's settings. Right-click its icon in the taskbar corner to pick a style." }
-        Start-TranslucentTB $ttb
         $result = Invoke-Changes -Desired @{ 'transparency' = $true } -IsWin11 $IsWin11 -IsAdmin $IsAdmin -Source "Glass: $($found.Name)"
+        try { Set-TranslucentTBAtSignIn $true } catch { }
         Add-HistoryEntry -Source 'See-through taskbar' -Items @("TranslucentTB set to $($found.Name)")
+        if ((Start-TranslucentTB $ttb) -eq $false) {
+            throw "TranslucentTB didn't start. Open TranslucentTB from the Start menu once (click Continue if it shows a welcome window), then pick the style again."
+        }
         return $result
     }
     # The option's value changed, so build the options again.
@@ -2671,8 +2775,8 @@ function ConvertTo-GlassXaml([string]$Xaml) {
     $Xaml
 }
 
-# Glass when Windows can draw it (Windows 11 2022 Update or newer) and
-# transparency effects are on.
+# Glass unless you switched it off: every Windows 10 and 11 can blur
+# behind a window (with transparency effects on or off).
 function Get-GlassWindowOffPath { Join-Path $script:DataDir 'glass-window-off' }
 function Set-GlassWindow([bool]$On) {
     if ($On) { Remove-Item -LiteralPath (Get-GlassWindowOffPath) -Force -ErrorAction SilentlyContinue; return }
@@ -2682,24 +2786,42 @@ function Set-GlassWindow([bool]$On) {
 function Test-GlassWindow {
     if ($env:GLOW_GLASS -eq '0') { return $false }
     if (Test-Path -LiteralPath (Get-GlassWindowOffPath)) { return $false }
-    if ((Get-WindowsBuild) -lt 22621) { return $false }
-    $t = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency'
-    -not ($t.Exists -and "$($t.Value)" -eq '0')
+    # Every Windows 10 and 11 can blur behind a window.
+    (Get-WindowsBuild) -ge 10240
 }
 
-# Asks Windows to blur the desktop behind the window. Returns $true when on.
+# How Glow's window gets its glass on this PC: 'acrylic' (Windows 11 2022
+# Update or newer, with transparency effects on) or 'blur' (every other
+# Windows 10 and 11, and with transparency effects off).
+function Get-GlassMethod {
+    param([int]$Build = (Get-WindowsBuild))
+    $t = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency'
+    $transparency = -not ($t.Exists -and "$($t.Value)" -eq '0')
+    if ($Build -ge 22621 -and $transparency) { 'acrylic' } else { 'blur' }
+}
+
+# Asks Windows to blur the desktop behind the window. Returns how ('acrylic'
+# or 'blur'), or '' when Windows said no (the window then stays solid).
 function Enable-GlassBackdrop($Window) {
     try {
-        if (-not (Initialize-Native)) { return $false }
+        if (-not (Initialize-Native)) { return '' }
         $handle = [Windows.Interop.WindowInteropHelper]::new($Window).Handle
-        $acrylic = 3
-        if ([GlowNative.Win32]::DwmSetWindowAttribute($handle, 38, [ref]$acrylic, 4) -ne 0) { return $false }
+        $how = ''
+        if ((Get-GlassMethod) -eq 'acrylic') {
+            $acrylic = 3
+            if ([GlowNative.Win32]::DwmSetWindowAttribute($handle, 38, [ref]$acrylic, 4) -eq 0) { $how = 'acrylic' }
+        }
+        if (-not $how) {
+            # A light dark tint; Glow's own panels add the rest.
+            if ([GlowNative.Win32]::AccentBlur($handle, 3, 0x20150E0E)) { $how = 'blur' }
+        }
+        if (-not $how) { return '' }
         [void][GlowNative.Win32]::ExtendFrame($handle)
         [Windows.Interop.HwndSource]::FromHwnd($handle).CompositionTarget.BackgroundColor = [Windows.Media.Colors]::Transparent
         $Window.Background = ConvertTo-Brush '#730E0E15'
-        return $true
+        return $how
     }
-    catch { return $false }
+    catch { return '' }
 }
 
 function Get-WindowXaml {
@@ -3672,7 +3794,16 @@ function Use-Look($Look) {
     $skipped = @($skipped | Where-Object { $_ -ne (Get-Tweak 'glass-taskbar').Title })
     if ($skipped) { $msg += "`nSkipped (not on this version of Windows, or click Run as admin first): " + ($skipped -join ', ') }
     if ($Look.Switches.ContainsKey('glass-taskbar') -and $script:IsWin11) {
-        $msg += "`nFor the see-through taskbar on Windows 11, use See-through taskbar in Window effects."
+        # Windows 11's taskbar goes see-through with TranslucentTB, straight away.
+        if (Get-TranslucentTB) {
+            try {
+                [void](Set-GlassStrength (Get-GlassStrength).Id -IsWin11 $true -IsAdmin $script:IsAdmin)
+                Update-GlassCard
+                $msg += "`nYour taskbar is see-through now ($((Get-GlassStrength).Name), with TranslucentTB)."
+            }
+            catch { $msg += "`nSee-through taskbar: $($_.Exception.Message)" }
+        }
+        else { $msg += "`nFor the see-through taskbar on Windows 11, click Install TranslucentTB in See-through taskbar." }
     }
     Set-Status $msg
 }
@@ -4248,8 +4379,14 @@ function New-RestartTaskbarCard {
     $shell.Card
 }
 function Update-GlassCard {
+    param([int]$Tries = 1)
     if ($script:IsWin11 -and $script:TtbStatus) {
-        $script:TtbReady = [bool](Get-TranslucentTB)
+        # Windows can take a few seconds to list an app that just installed.
+        for ($i = 0; $i -lt $Tries; $i++) {
+            $script:TtbReady = [bool](Get-TranslucentTB)
+            if ($script:TtbReady) { break }
+            if ($i -lt $Tries - 1) { Start-Sleep -Seconds 1 }
+        }
         $script:TtbStatus.Text = if ($script:TtbReady) { 'TranslucentTB is installed. Pick a style:' } else { 'Step 1: install TranslucentTB. Step 2: pick a style.' }
         $script:TtbInstall.Visibility = if ($script:TtbReady) { 'Collapsed' } else { 'Visible' }
         foreach ($b in $script:GlassButtons.Values) { $b.IsEnabled = $script:TtbReady }
@@ -4284,7 +4421,7 @@ function Complete-TranslucentTBInstall {
     $script:TtbTimer.Stop()
     $script:TtbInstall.IsEnabled = $true
     $script:TtbInstall.Content = 'Install TranslucentTB (free)'
-    Update-GlassCard
+    Update-GlassCard -Tries 5
     if ($script:TtbReady) {
         Invoke-GlassStrength (Get-GlassStrength).Id
         Set-Status 'TranslucentTB is installed and your taskbar is see-through. If TranslucentTB shows a welcome window, click Continue. Pick another style any time.'
@@ -4949,10 +5086,18 @@ function Initialize-GlowWindow {
     $script:Window.FindName('SaveButton').Add_Click({ Invoke-SaveSetup })
     $script:Window.FindName('LoadButton').Add_Click({ Invoke-LoadSetup })
     $script:Window.FindName('ShortcutButton').Add_Click({ Invoke-AddToStart })
+    # Installed TranslucentTB from the Store yourself? Glow notices when you come back.
+    $script:Window.Add_Activated({
+            if ($script:IsWin11 -and $script:TtbStatus -and -not $script:TtbReady) { Update-GlassCard }
+        })
     $script:Window.Add_SourceInitialized({
             param($src, $e)
             Enable-DarkTitleBar $src
-            if ($script:GlassUi) { [void](Enable-GlassBackdrop $src) }
+            if ($script:GlassUi) {
+                $script:GlassHow = Enable-GlassBackdrop $src
+                # Windows said no: use the solid look rather than a broken one.
+                if (-not $script:GlassHow) { $src.Background = ConvertTo-Brush '#0E0E15' }
+            }
         })
     $script:SearchBox.Add_TextChanged({ Update-Visibility })
     $script:SearchBox.Add_KeyDown({ param($src, $e) if ($e.Key -eq 'Escape') { $src.Text = '' } })

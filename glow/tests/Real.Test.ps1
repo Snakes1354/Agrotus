@@ -154,8 +154,47 @@ else {
             if ($s -eq 'frosted') { Show-Screen 'real-3-ttb-frosted' }
         }
         Write-Host (Get-Content -LiteralPath $ttb.Settings -Raw)
+        Check 'TranslucentTB runs after every style change' (Test-TranslucentTBRunning)
+        $json = Get-Content -LiteralPath $ttb.Settings -Raw | ConvertFrom-Json
+        Check 'see-through with windows open and maximized' ($json.maximized_window_appearance.enabled -and $json.maximized_window_appearance.accent -eq 'clear' -and $json.visible_window_appearance.accent -eq 'clear')
+        $np = Start-Process notepad.exe -WindowStyle Maximized -PassThru
+        Start-Sleep 6
+        Show-Screen 'real-5-ttb-maximized'
+        $np | Stop-Process -Force -ErrorAction SilentlyContinue
+        $run = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'Glow see-through taskbar'
+        Check 'TranslucentTB starts at sign-in' ($run.Exists -and "$($run.Value)" -like '*-Glass start*') "$($run.Value)"
+        Start-Process notepad.exe -WindowStyle Maximized
+        Start-Process notepad.exe -WindowStyle Maximized
+        Start-Sleep 3
+        $r = Invoke-Glow @('-Glass', 'frosted')
+        Check '-Glass frosted with windows open' ($r.Code -eq 0 -and (Test-TranslucentTBRunning)) "exit $($r.Code): $($r.Text)"
+        Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+        Stop-TranslucentTB
+        Check 'TranslucentTB closes' (-not (Test-TranslucentTBRunning))
+        $r = Invoke-Glow @('-Glass', 'start')
+        Check 'sign-in command starts TranslucentTB again' ($r.Code -eq 0 -and (Test-TranslucentTBRunning)) "exit $($r.Code): $($r.Text)"
+        [void](Set-GlassStrength 'clear' -IsWin11 $true -IsAdmin $true)
+        Check 'TranslucentTB still running' (Test-TranslucentTBRunning)
     }
 }
+
+Write-Host "Glow's glass window"
+Add-Type -AssemblyName PresentationFramework
+$personalize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$keepTransparency = Get-RegValue $personalize 'EnableTransparency'
+foreach ($tr in 1, 0) {
+    Set-RegValue $personalize 'EnableTransparency' $tr
+    $script:How = 'not run'
+    $win = [Windows.Markup.XamlReader]::Parse((Get-WindowXaml -Glass))
+    $win.Add_SourceInitialized({ param($src, $e) Enable-DarkTitleBar $src; $script:How = Enable-GlassBackdrop $src })
+    $win.Show()
+    for ($i = 0; $i -lt 20; $i++) { $win.Dispatcher.Invoke([Action] {}, 'Background'); Start-Sleep -Milliseconds 100 }
+    $want = if ($tr -eq 1 -and $build -ge 22621) { 'acrylic' } else { 'blur' }
+    Check "glass window with transparency effects $(if ($tr) { 'on' } else { 'off' })" ($script:How -eq $want) "got '$($script:How)', want '$want'"
+    Show-Screen "real-6-glass-window-transparency-$tr"
+    $win.Close()
+}
+if ($keepTransparency.Exists) { Set-RegValue $personalize 'EnableTransparency' $keepTransparency.Value }
 
 Write-Host 'Taskbar options, for real, after the taskbar restarts'
 [void](Invoke-Changes -Desired @{ 'taskbar-left' = $true; 'clock-seconds' = $true; 'hide-search' = $true; 'hide-taskview' = $true; 'dark-mode' = $true } -IsWin11 $isWin11 -IsAdmin $true)

@@ -1408,14 +1408,17 @@ Test 'glass: the glass window is valid XAML and every glass swap applies' {
     Assert ($glassXaml.Contains('LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#66FFFFFF"')) 'cards need the bright rim'
 }
 
-Test 'glass: Glow is glass only on Windows 11 2022 Update or newer with transparency on' {
+Test 'glass: Glow is glass on every Windows 10 and 11, acrylic where Windows can, blur elsewhere' {
     Assert (Test-GlassWindow) 'Windows 11 with transparency should be glass'
+    Assert ((Get-GlassMethod -Build 22631) -eq 'acrylic') 'Windows 11 23H2 with transparency: acrylic'
+    Assert ((Get-GlassMethod -Build 22000) -eq 'blur') 'Windows 11 21H2: blur'
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 0
-    Assert (-not (Test-GlassWindow)) 'transparency off: no glass'
+    Assert (Test-GlassWindow) 'transparency off: still glass'
+    Assert ((Get-GlassMethod -Build 22631) -eq 'blur') 'transparency off: blur'
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 1
-    Assert (Test-GlassWindow) 'transparency back on'
     $script:FakeWin11 = $false
-    Assert (-not (Test-GlassWindow)) 'Windows 10: no glass'
+    Assert (Test-GlassWindow) 'Windows 10: glass too'
+    Assert ((Get-GlassMethod -Build 19045) -eq 'blur') 'Windows 10: blur'
 }
 
 Test 'glass: on Windows 10 the Glass look makes the taskbar clear glass, and undo puts it back' {
@@ -1703,12 +1706,23 @@ Test 'see-through taskbar: Windows 11 sets TranslucentTB styles and keeps its ot
     $settings = Join-Path $script:DataDir 'ttb\RoamingState\settings.json'
     $script:TtbStarted = 0
     function Get-TranslucentTB { [pscustomobject]@{ Family = 'Fake.TranslucentTB_x'; AppId = 'App'; Settings = $settings } }
-    function Start-TranslucentTB($Ttb) { $script:TtbStarted++ }
+    function Start-TranslucentTB($Ttb) { $script:TtbStarted++; $true }
+    function Stop-TranslucentTB { $script:TtbStopped++ }
+    $script:TtbStopped = 0
     # No settings file yet: Glow writes a small one.
     [void](Set-GlassStrength 'clear' -IsWin11 $true)
     $json = Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
     Assert ($json.desktop_appearance.accent -eq 'clear' -and $json.desktop_appearance.color -eq '#00000000') "first file: $(Get-Content -LiteralPath $settings -Raw)"
     Assert ($script:TtbStarted -eq 1) 'TranslucentTB should be started'
+    Assert ($script:TtbStopped -eq 1) 'TranslucentTB should be closed first, so it reads the new style'
+    foreach ($k in 'visible_window_appearance', 'maximized_window_appearance') {
+        Assert ($json.$k.enabled -eq $true -and $json.$k.accent -eq 'clear') "$k should be clear too"
+    }
+    foreach ($k in 'start_opened_appearance', 'search_opened_appearance', 'task_view_opened_appearance', 'battery_saver_appearance') {
+        Assert ($json.$k.enabled -eq $false) "$k should not make it solid"
+    }
+    $run = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'Glow see-through taskbar'
+    Assert ($run.Exists -and "$($run.Value)" -like '*-Glass start*') "starts at sign-in: $($run.Value)"
     Assert (Get-TweakState (Tweak 'transparency')) 'transparency on'
     # TranslucentTB's own file: only the desktop look changes.
     $full = @"
@@ -1734,12 +1748,33 @@ Test 'see-through taskbar: Windows 11 sets TranslucentTB styles and keeps its ot
     $json = Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
     Assert ($json.desktop_appearance.accent -eq 'blur') "accent: $($json.desktop_appearance.accent)"
     Assert ($json.desktop_appearance.show_peek -eq $true) 'other desktop settings kept'
-    Assert ($json.maximized_window_appearance.accent -eq 'acrylic') 'other appearances untouched'
+    Assert ($json.maximized_window_appearance.accent -eq 'blur') 'maximized windows keep the see-through taskbar'
+    Assert ($json.hide_tray -eq $false) 'other settings kept'
     Assert ($json.PSObject.Properties.Name -contains 'ignored_windows') 'the rest kept'
     [void](Set-GlassStrength 'milky' -IsWin11 $true)
     $json = Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
     Assert ($json.desktop_appearance.accent -eq 'acrylic' -and $json.desktop_appearance.color -eq '#FFFFFF26') 'milky'
     Assert ((Get-GlassStrength).Id -eq 'milky') 'remembered'
+    # A broken file is kept aside and replaced.
+    [IO.File]::WriteAllText($settings, 'not json {')
+    [void](Set-GlassStrength 'clear' -IsWin11 $true)
+    $json = Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
+    Assert ($json.desktop_appearance.accent -eq 'clear') 'broken file replaced'
+    Assert ((Get-Content -LiteralPath "$settings.glow-bak" -Raw) -like 'not json*') 'broken file kept aside'
+    # At sign-in Glow only starts it.
+    $script:TtbStarted = 0
+    function Wait-Seconds([int]$Seconds) { }
+    Assert ((Invoke-GlowCommand -Glass start 6>$null) -eq 0) '-Glass start failed'
+    Assert ($script:TtbStarted -eq 1) '-Glass start should start TranslucentTB'
+    Assert ((Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json).desktop_appearance.accent -eq 'clear') '-Glass start leaves the style alone'
+    # It said it would not start.
+    function Start-TranslucentTB($Ttb) { $false }
+    $threw = ''
+    try { [void](Set-GlassStrength 'frosted' -IsWin11 $true) } catch { $threw = $_.Exception.Message }
+    Assert ($threw -like "*didn't start*") "message: $threw"
+    # Uninstall tidies the sign-in entry away.
+    [void](Remove-GlowExtras)
+    Assert (-not (Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'Glow see-through taskbar').Exists) 'sign-in entry removed'
     Remove-Item -LiteralPath (Get-GlassPath) -Force
 }
 
