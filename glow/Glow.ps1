@@ -736,6 +736,11 @@ function Get-StaticTweaks {
             -Description 'File Explorer shows drives as "C: Windows" instead of "Windows (C:)", so the letter you look for comes first.' `
             -Settings @(New-Setting $explorer 'ShowDriveLettersFirst' 4 $null)
 
+        New-Tweak -Id 'explorer-follow-folder' -Group Handy `
+            -Title 'File Explorer shows where you are' `
+            -Description 'The left side of File Explorer opens up to the folder you are in, so you can see where it is and jump to the folders next to it.' `
+            -Settings @(New-Setting $adv 'NavPaneExpandToCurrentFolder' 1 $null)
+
         New-Tweak -Id 'no-snap-bar' -Group Handy -Win11Only `
             -Title 'No snap bar at the top of the screen' `
             -Description "Dragging a window to the top of the screen no longer drops down the snap layouts bar, so you can move windows around freely. Win+Z still shows the layouts." `

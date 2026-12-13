@@ -1475,6 +1475,18 @@ Test 'new options turn on and off cleanly' {
     }
 }
 
+Test 'File Explorer shows where you are turns on and off cleanly' {
+    $t = Tweak 'explorer-follow-folder'
+    Assert ([bool]$t) 'missing explorer-follow-folder'
+    Assert (-not (Get-TweakState $t)) 'should start off'
+    [void](Invoke-Changes -Desired @{ 'explorer-follow-folder' = $true } -IsWin11 $false -IsAdmin $false)
+    Assert (Get-TweakState $t) 'should be on'
+    Assert ((Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'NavPaneExpandToCurrentFolder').Value -eq 1) 'value should be 1'
+    [void](Invoke-Changes -Desired @{ 'explorer-follow-folder' = $false } -IsWin11 $false -IsAdmin $false)
+    Assert (-not (Get-TweakState $t)) 'should be off again'
+    Assert (-not (Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'NavPaneExpandToCurrentFolder').Exists) 'value should be gone'
+}
+
 Test 'taskbar right-click actions are real Glow commands' {
     foreach ($a in Get-JumpActions) {
         Assert ($a.Count -eq 3 -and $a[0] -and $a[1] -like '-*') "bad action: $($a -join ' | ')"
