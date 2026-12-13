@@ -155,6 +155,20 @@ Setup files, looks and **Recommended** never touch your startup apps: they diffe
 
 Options marked *(11)* are greyed out on Windows 10.
 
+### Transparency not working?
+
+In **Window effects**, **Transparency not working?** → **Check and fix** looks at everything that can stop transparency and the see-through taskbar from showing, and fixes what Glow can:
+
+- **Glow fixes:** transparency effects switched off; TranslucentTB missing (it installs it), not running, or on a different style than you picked; the Windows 10 glass taskbar off; Glow's own window set to solid.
+- **Glow tells you:**
+  - battery saver / Energy saver is on (Windows turns transparency off while it is)
+  - a contrast theme is on (Glow opens its settings)
+  - there's no graphics driver yet (Microsoft Basic Display Adapter can't draw transparency)
+  - you're on Remote Desktop
+  - Windows isn't activated
+
+**Copy report** copies what it found, to paste when asking for help. From the command line: `-FixGlass`.
+
 ### Find my games, and pause Windows Update
 
 **Play with Max FPS** has a **Find my games** button: it lists the games Steam and Epic have installed (every Steam library folder), each with **Add Play shortcut**. The shortcut starts the game through Steam or Epic, switches the Max FPS options on, and puts them back when the game closes. **Pick a game...** is still there for anything else.
@@ -237,6 +251,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Glass clear`, `-Glass frosted` or `-Glass milky` sets the glass taskbar's strength and switches it on.
 - `-RestartTaskbar` restarts the taskbar.
 - `-UseLess on` / `-UseLess off` switch Use less memory and CPU on and off; `-UseLess status` shows the memory meter.
+- `-FixGlass` checks why transparency or the see-through taskbar isn't showing, fixes what it can and prints a report.
 - `-Games` lists the Steam and Epic games Glow finds; `-Play 'steam://rungameid/620'` plays one with Max FPS.
 - `-PauseUpdates 1` to `5` pauses Windows Update for that many weeks; `-PauseUpdates off` resumes (run as administrator).
 - `-WeeklyClean on` / `off` turns the Sunday clean-up on and off.

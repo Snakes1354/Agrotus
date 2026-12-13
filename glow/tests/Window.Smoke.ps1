@@ -343,6 +343,27 @@ Step 'use less memory: meter, Use less and Put it back' {
     if (Get-UseLessState) { throw 'state should be gone' }
 }
 
+Step 'transparency not working? check and fix' {
+    $script:Window.FindName('NavEffects').IsChecked = $true
+    Wait-Ui
+    if ($script:FixGlassCard.Visibility -ne 'Visible') { throw 'the fix card should show in Window effects' }
+    $script:SmokeFacts = 0
+    function script:Get-GlassFacts {
+        $script:SmokeFacts++
+        [pscustomobject]@{ Build = 22631; Transparency = ($script:SmokeFacts -gt 1); BatterySaver = $true; HighContrast = $false; Gpus = @('NVIDIA GeForce RTX 4070')
+            Remote = $false; Activated = $true; TtbInstalled = $true; TtbRunning = $true; TtbAccent = 'clear'; GlassPicked = $true; GlassStrength = 'clear'
+            GlassTaskbarOn = $false; GlassWindowOff = $false }
+    }
+    Invoke-FixGlass
+    $text = $script:FixGlassText.Text
+    if ($text -notlike 'Fixed: Switched transparency effects on.*' -or $text -notlike '*Still to do: Battery saver*') { throw "card: $text" }
+    if (-not $script:GlassReport.Contains('[you] Battery saver')) { throw "report: $script:GlassReport" }
+    $script:FixGlassCard.BringIntoView()
+    Wait-Ui
+    Save-Picture '09b-fix-transparency'
+    Remove-Item function:script:Get-GlassFacts
+}
+
 Step 'find my games and pause Windows Update' {
     $script:Window.FindName('NavGaming').IsChecked = $true
     Wait-Ui

@@ -113,6 +113,9 @@
     shows it. Needs administrator.
 .PARAMETER Games
     Lists the Steam and Epic games Glow finds, with the link -Play takes.
+.PARAMETER FixGlass
+    Checks everything that can stop transparency and the see-through taskbar
+    from showing, fixes what Glow can, and prints a report.
 .PARAMETER NoRestart
     With -Recommended, -Load or -Undo: don't restart the taskbar afterwards.
 
@@ -157,6 +160,7 @@ param(
     [string]$WeeklyClean,
     [string]$PauseUpdates,
     [switch]$Games,
+    [switch]$FixGlass,
     [switch]$NoRestart,
     [switch]$NoGui
 )
@@ -1296,8 +1300,14 @@ function Set-DarkSchedule {
 
 # What changed in each version, newest first. Shown on the History page,
 # and once after Glow updates itself.
-$script:GlowVersion = '2026.12.13.1'
+$script:GlowVersion = '2026.12.13.2'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.13.2'; Items = @(
+            "Transparency not working? (Window effects): checks battery saver, contrast themes, graphics driver, Remote Desktop, activation and TranslucentTB, fixes what it can and says what's left",
+            'Copy report: one click copies what Glow found, to send when asking for help',
+            'Command line: -FixGlass'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.13.1'; Items = @(
             'Find my games: Steam and Epic games listed in Play with Max FPS, one click for a Play shortcut',
             'Pause Windows Update for 1, 2 or 5 weeks (Gaming)',
@@ -1828,6 +1838,135 @@ function Get-BatteryHealth {
         finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
     }
     catch { $null }
+}
+
+# --- Fix transparency: every reason it may not show, and what fixes it ---------
+function Test-BatterySaver { try { (Initialize-Native) -and [GlowNative.Win32]::BatterySaverOn() } catch { $false } }
+function Test-HighContrast {
+    $v = Get-RegValue 'HKCU:\Control Panel\Accessibility\HighContrast' 'Flags'
+    $flags = 0
+    $v.Exists -and [int]::TryParse([string]$v.Value, [ref]$flags) -and ($flags -band 1)
+}
+function Get-GpuNames { try { @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop | ForEach-Object { [string]$_.Name }) } catch { @() } }
+# $true, $false, or $null when Windows wouldn't say.
+function Test-WindowsActivated {
+    try {
+        $p = @(Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "PartialProductKey IS NOT NULL AND Name LIKE 'Windows%'" -ErrorAction Stop)
+        if (-not $p) { return $null }
+        [bool]($p | Where-Object { $_.LicenseStatus -eq 1 })
+    }
+    catch { $null }
+}
+
+# Everything that decides whether transparency shows on this PC.
+function Get-GlassFacts {
+    $build = Get-WindowsBuild
+    $t = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency'
+    $ttb = $null
+    if ($build -ge 22000) { $ttb = Get-TranslucentTB }
+    $ttbAccent = ''
+    if ($ttb -and (Test-Path -LiteralPath $ttb.Settings)) {
+        try { $ttbAccent = [string]([IO.File]::ReadAllText($ttb.Settings) | ConvertFrom-Json).desktop_appearance.accent } catch { $ttbAccent = 'unreadable' }
+    }
+    [pscustomobject]@{
+        Build          = $build
+        Transparency   = -not ($t.Exists -and "$($t.Value)" -eq '0')
+        BatterySaver   = [bool](Test-BatterySaver)
+        HighContrast   = [bool](Test-HighContrast)
+        Gpus           = @(Get-GpuNames)
+        Remote         = ([string]$env:SESSIONNAME) -like 'RDP*'
+        Activated      = Test-WindowsActivated
+        TtbInstalled   = [bool]$ttb
+        TtbRunning     = [bool]($ttb -and (Test-TranslucentTBRunning))
+        TtbAccent      = $ttbAccent
+        GlassPicked    = Test-Path -LiteralPath (Get-GlassPath)
+        GlassStrength  = (Get-GlassStrength).Id
+        GlassTaskbarOn = $(if ($build -lt 22000) { [bool](Get-TweakState (Get-Tweak 'glass-taskbar')) } else { $false })
+        GlassWindowOff = Test-Path -LiteralPath (Get-GlassWindowOffPath)
+    }
+}
+
+function New-GlassProblem([string]$Level, [string]$Text, [string]$Fix = '') {
+    [pscustomobject]@{ Level = $Level; Text = $Text; Fix = $Fix }
+}
+# What's stopping transparency: @{ Level ('fix' Glow can fix it, 'you' you
+# need to do it, 'good'); Text; Fix }.
+function Get-GlassProblems($Facts) {
+    $found = @()
+    if (-not $Facts.Transparency) { $found += New-GlassProblem 'fix' 'Transparency effects are off in Windows.' 'transparency' }
+    if ($Facts.BatterySaver) { $found += New-GlassProblem 'you' 'Battery saver (Energy saver) is on, and Windows switches transparency off while it is. Plug in, or turn it off in Quick Settings (Windows key + A).' }
+    if ($Facts.HighContrast) { $found += New-GlassProblem 'you' 'A contrast theme is on, and those are never see-through. Turn it off in Settings > Accessibility > Contrast themes (choose None).' 'open-contrast' }
+    $real = @($Facts.Gpus | Where-Object { $_ -and $_ -notmatch 'Basic Display|Basic Render|Remote Display|Hyper-V|Virtual' })
+    if (@($Facts.Gpus).Count -and -not $real) { $found += New-GlassProblem 'you' "Windows has no graphics driver yet (it is using '$(@($Facts.Gpus)[0])'), and without one it can't draw see-through or blur. Install the driver for your graphics card from NVIDIA, AMD or Intel, or run Windows Update." }
+    if ($Facts.Remote) { $found += New-GlassProblem 'you' "You're using this PC over Remote Desktop, which never shows transparency. Check it on the PC itself." }
+    if ($Facts.Activated -eq $false) { $found += New-GlassProblem 'you' "Windows isn't activated, so it may lock or undo personalization settings like transparency. Activate it in Settings > System > Activation." }
+    if ($Facts.Build -ge 22000) {
+        if (-not $Facts.TtbInstalled) { $found += New-GlassProblem 'fix' "Windows 11's taskbar is never see-through on its own: it needs TranslucentTB, a free app from the Microsoft Store. Glow installs it." 'ttb-install' }
+        elseif (-not $Facts.GlassPicked) { $found += New-GlassProblem 'fix' 'TranslucentTB is installed, but no see-through style is picked yet.' 'ttb-style' }
+        else {
+            if (-not $Facts.TtbRunning) { $found += New-GlassProblem 'fix' "TranslucentTB isn't running, so the taskbar is solid." 'ttb-style' }
+            $want = $script:TtbStyles[$Facts.GlassStrength].Accent
+            if ($Facts.TtbAccent -ne $want) { $found += New-GlassProblem 'fix' "TranslucentTB's style doesn't match the one you picked ($($Facts.GlassStrength))." 'ttb-style' }
+        }
+    }
+    elseif (-not $Facts.GlassTaskbarOn) { $found += New-GlassProblem 'fix' 'The clear glass taskbar is off.' 'glass-taskbar' }
+    if ($Facts.GlassWindowOff) { $found += New-GlassProblem 'fix' "Glow's own window is set to solid." 'glass-window' }
+    if (-not $found) {
+        $found += New-GlassProblem 'good' 'Everything Glow can check is right. If anything still looks solid, restart the PC once: some graphics drivers only pick up transparency after a restart.'
+    }
+    $found
+}
+
+# Fixes what Glow can. Returns what it did, one line each.
+function Repair-Glass {
+    param($Problems, [bool]$IsWin11, [bool]$IsAdmin, [switch]$WaitForInstall)
+    $fixes = @($Problems | Where-Object { $_.Level -eq 'fix' } | ForEach-Object Fix | Select-Object -Unique)
+    $done = @()
+    if ($fixes -contains 'transparency') {
+        [void](Invoke-Changes -Desired @{ 'transparency' = $true } -IsWin11 $IsWin11 -IsAdmin $IsAdmin -Source 'Fix transparency')
+        Send-ColorChange
+        $done += 'Switched transparency effects on.'
+    }
+    if ($fixes -contains 'glass-window') { Set-GlassWindow $true; $done += "Glow's window is glass again (from the next time it opens)." }
+    if ($fixes -contains 'ttb-install' -and $WaitForInstall) {
+        $w = Start-TranslucentTBInstall
+        if ($w) { [void]$w.WaitForExit(300000) }
+        for ($i = 0; $i -lt 10 -and -not (Get-TranslucentTB); $i++) { Start-Sleep -Seconds 1 }
+        if (Get-TranslucentTB) { $done += 'Installed TranslucentTB.'; $fixes += 'ttb-style' }
+        else {
+            if ($w) { Start-Process "ms-windows-store://pdp/?ProductId=$script:TtbStoreId" }
+            $done += "TranslucentTB didn't install, so the Microsoft Store opened on it. Click Get, then check again."
+        }
+    }
+    if ($fixes -contains 'ttb-style' -or $fixes -contains 'glass-taskbar') {
+        try {
+            $r = Set-GlassStrength (Get-GlassStrength).Id -IsWin11 $IsWin11 -IsAdmin $IsAdmin
+            if (-not $IsWin11 -and $r.Changed -and $r.NeedsRestart) { Restart-Explorer }
+            $done += "See-through taskbar set to $((Get-GlassStrength).Name)."
+        }
+        catch { $done += "See-through taskbar: $($_.Exception.Message)" }
+    }
+    if (@($Problems | Where-Object { $_.Fix -eq 'open-contrast' })) {
+        try { Start-Process 'ms-settings:easeofaccess-highcontrast' } catch { }
+        $done += 'Opened the Contrast themes settings.'
+    }
+    $done
+}
+
+# A plain report to copy and send when asking for help.
+function Format-GlassReport($Facts, $Problems) {
+    $onOff = { param($b) if ($b) { 'on' } else { 'off' } }
+    $lines = @("Glow $script:GlowVersion transparency check")
+    $lines += "Windows build $($Facts.Build); graphics: $(@($Facts.Gpus) -join ', ')"
+    $lines += "Transparency effects: $(& $onOff $Facts.Transparency); battery saver: $(& $onOff $Facts.BatterySaver); contrast theme: $(& $onOff $Facts.HighContrast); remote: $($Facts.Remote); activated: $($Facts.Activated)"
+    if ($Facts.Build -ge 22000) {
+        $lines += "TranslucentTB: installed $($Facts.TtbInstalled), running $($Facts.TtbRunning), style '$($Facts.TtbAccent)'; picked: $(if ($Facts.GlassPicked) { $Facts.GlassStrength } else { 'none' })"
+    }
+    foreach ($p in $Problems) {
+        $mark = @{ fix = '[fix]'; you = '[you]'; good = '[ok]' }[$p.Level]
+        $lines += "$mark $($p.Text)"
+    }
+    $lines -join "`r`n"
 }
 
 # Why a tweak can't be used on this PC, or '' when it can.
@@ -2733,7 +2872,7 @@ function Invoke-GlowCommand {
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
         [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Share, [string]$SaveLook, [string]$Play, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart,
         [switch]$Clean, [string]$RemoveApps, [switch]$RestorePoint, [string]$UseLess,
-        [switch]$KeepRecycleBin, [string]$WeeklyClean, [string]$PauseUpdates, [switch]$Games
+        [switch]$KeepRecycleBin, [string]$WeeklyClean, [string]$PauseUpdates, [switch]$Games, [switch]$FixGlass
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -2762,6 +2901,15 @@ function Invoke-GlowCommand {
         }
         Write-Host (Format-UpdatePause)
         return 0
+    }
+
+    if ($FixGlass) {
+        $problems = @(Get-GlassProblems (Get-GlassFacts))
+        foreach ($d in @(Repair-Glass -Problems $problems -IsWin11 $isWin11 -IsAdmin $isAdmin -WaitForInstall)) { Write-Host "Fixed: $d" }
+        $facts = Get-GlassFacts
+        $after = @(Get-GlassProblems $facts)
+        Write-Host (Format-GlassReport $facts $after)
+        return $(if ($after | Where-Object { $_.Level -eq 'fix' }) { 1 } else { 0 })
     }
 
     if ($Games) {
@@ -3122,6 +3270,16 @@ namespace GlowNative {
         struct ACCENTPOLICY { public int State, Flags, Color, Animation; }
         [StructLayout(LayoutKind.Sequential)]
         struct COMPOSITIONDATA { public int Attribute; public IntPtr Data; public int Size; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct POWERSTATUS { public byte ACLineStatus, BatteryFlag, BatteryLifePercent, SystemStatusFlag; public int BatteryLifeTime, BatteryFullLifeTime; }
+        [DllImport("kernel32.dll")]
+        static extern bool GetSystemPowerStatus(out POWERSTATUS status);
+        // Battery saver (Energy saver) is on: Windows turns transparency off while it is.
+        public static bool BatterySaverOn() {
+            POWERSTATUS s;
+            return GetSystemPowerStatus(out s) && s.SystemStatusFlag == 1;
+        }
+
         [DllImport("user32.dll")]
         static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref COMPOSITIONDATA data);
         // The blur Windows 10 and 11 draw behind a window, the same way
@@ -5051,6 +5209,61 @@ function Invoke-PauseUpdates([int]$Weeks) {
     catch { Set-Status $_.Exception.Message }
 }
 
+# --- Fix transparency card ---------------------------------------------------------
+function New-FixGlassCard {
+    param($Window)
+    $shell = New-CardShell 'Transparency not working?' "Glow checks everything that can stop transparency and the see-through taskbar from showing on this PC, fixes what it can, and tells you plainly what's left."
+    $script:FixGlassText = [Windows.Controls.TextBlock]::new()
+    $script:FixGlassText.Foreground = ConvertTo-Brush '#C8C8DA'
+    $script:FixGlassText.TextWrapping = 'Wrap'
+    $script:FixGlassText.Margin = '0,0,0,10'
+    $script:FixGlassText.Visibility = 'Collapsed'
+    [void]$shell.Panel.Children.Add($script:FixGlassText)
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $fix = New-SmallButton $Window 'Check and fix'
+    $fix.Add_Click({ Invoke-FixGlass })
+    $copy = New-SmallButton $Window 'Copy report'
+    $copy.Add_Click({
+            if (-not $script:GlassReport) { Invoke-FixGlass }
+            try { [Windows.Clipboard]::SetText($script:GlassReport); Set-Status 'Copied the report. Paste it to whoever is helping you.' }
+            catch { Set-Status "Couldn't copy: $($_.Exception.Message)" }
+        })
+    $script:GlassReport = ''
+    [void]$row.Children.Add($fix)
+    [void]$row.Children.Add($copy)
+    [void]$shell.Panel.Children.Add($row)
+    $shell.Card
+}
+function Invoke-FixGlass {
+    try {
+        $problems = @(Get-GlassProblems (Get-GlassFacts))
+        $done = @()
+        if ($problems | Where-Object { $_.Fix -eq 'ttb-install' }) {
+            # Installs in the background like the See-through taskbar button; the style follows.
+            Invoke-InstallTranslucentTB
+            $done += 'Installing TranslucentTB: Glow sets the style when it finishes.'
+            $problems = @($problems | Where-Object { $_.Fix -ne 'ttb-install' })
+        }
+        $done += @(Repair-Glass -Problems $problems -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin)
+        foreach ($row in $script:Rows) { $row.Tweak = Get-Tweak $row.Tweak.Id }
+        Update-RowsKeepingChoices
+        if ($script:TtbStatus) { Update-GlassCard }
+        $facts = Get-GlassFacts
+        $after = @(Get-GlassProblems $facts)
+        $script:GlassReport = Format-GlassReport $facts $after
+        $text = @()
+        if ($done) { $text += 'Fixed: ' + ($done -join ' ') }
+        foreach ($p in $after) {
+            $text += $(if ($p.Level -eq 'good') { $p.Text } elseif ($p.Level -eq 'you') { "Still to do: $($p.Text)" } else { "Not fixed yet: $($p.Text)" })
+        }
+        $script:FixGlassText.Text = $text -join "`n`n"
+        $script:FixGlassText.Visibility = 'Visible'
+        Set-Status $(if ($done) { 'Checked transparency and fixed what Glow can. See the card for anything left.' } else { 'Checked transparency. See the card.' })
+    }
+    catch { Set-Status "Couldn't check transparency: $($_.Exception.Message)" }
+}
+
 function New-CleanCard {
     param($Window)
     $shell = New-CardShell 'Clean up junk files' 'Temporary files, old Windows Update downloads, crash dumps and the Recycle Bin. Only files older than a day go, and files in use stay. Your documents, downloads and games are never touched.'
@@ -5938,6 +6151,9 @@ function Initialize-GlowWindow {
             $glassCard = New-GlassCard -Window $script:Window
             [void]$list.Children.Add($glassCard)
             Add-ExtraCard $glassCard 'Effects' 'See-through taskbar glass strength clear frosted milky transparent TranslucentTB phone'
+            $script:FixGlassCard = New-FixGlassCard -Window $script:Window
+            [void]$list.Children.Add($script:FixGlassCard)
+            Add-ExtraCard $script:FixGlassCard 'Effects' 'Transparency not working fix glass see-through solid taskbar broken help report'
         }
     }
 
@@ -6087,12 +6303,12 @@ if ($env:OS -ne 'Windows_NT') {
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
     $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Play -or $Undo -or $Cleanup -or
-    $Clean -or $RemoveApps -or $RestorePoint -or $UseLess -or $WeeklyClean -or $PauseUpdates -or $Games) {
+    $Clean -or $RemoveApps -or $RestorePoint -or $UseLess -or $WeeklyClean -or $PauseUpdates -or $Games -or $FixGlass) {
     $cliOut = @(Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
             -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Play $Play -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart `
             -Clean:$Clean -RemoveApps $RemoveApps -RestorePoint:$RestorePoint -UseLess $UseLess `
-            -KeepRecycleBin:$KeepRecycleBin -WeeklyClean $WeeklyClean -PauseUpdates $PauseUpdates -Games:$Games)
+            -KeepRecycleBin:$KeepRecycleBin -WeeklyClean $WeeklyClean -PauseUpdates $PauseUpdates -Games:$Games -FixGlass:$FixGlass)
     # Anything a command writes (like the -Share code) is printed; the last item is the exit code.
     if ($cliOut.Count -gt 1) { $cliOut[0..($cliOut.Count - 2)] | ForEach-Object { Write-Host $_ } }
     exit $(if ($cliOut.Count) { [int]$cliOut[-1] } else { 0 })

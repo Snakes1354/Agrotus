@@ -255,6 +255,17 @@ if ($serverOs) {
 else { Check '-RestorePoint' ($r.Code -eq 0) "exit $($r.Code): $($r.Text)" }
 Write-Host $r.Text
 
+Write-Host 'Transparency not working? Break it, then let Glow fix it'
+if (Get-TranslucentTB) {
+    Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 0
+    Stop-TranslucentTB
+    $r = Invoke-Glow @('-FixGlass')
+    Write-Host $r.Text
+    Check '-FixGlass turns transparency back on' (Get-TweakState (Get-Tweak 'transparency')) $r.Text
+    Check '-FixGlass starts TranslucentTB again' (Test-TranslucentTBRunning) $r.Text
+    Check '-FixGlass leaves nothing for Glow to fix' ($r.Code -eq 0 -and $r.Text -notmatch '\[fix\]') "exit $($r.Code)"
+}
+
 Write-Host "Glow's glass window"
 Add-Type -AssemblyName PresentationFramework
 $personalize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'

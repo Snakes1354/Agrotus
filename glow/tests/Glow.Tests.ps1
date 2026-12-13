@@ -2004,6 +2004,63 @@ Test 'weekly clean-up and battery health' {
     Assert (@($found | Where-Object { $_.Level -eq 'good' -and $_.Text -like 'Battery health*95%*' }).Count -eq 1) 'good battery'
 }
 
+function GlassFacts([hashtable]$Change) {
+    $f = [ordered]@{
+        Build = 22631; Transparency = $true; BatterySaver = $false; HighContrast = $false; Gpus = @('NVIDIA GeForce RTX 4070')
+        Remote = $false; Activated = $true; TtbInstalled = $true; TtbRunning = $true; TtbAccent = 'clear'
+        GlassPicked = $true; GlassStrength = 'clear'; GlassTaskbarOn = $false; GlassWindowOff = $false
+    }
+    foreach ($k in $Change.Keys) { $f[$k] = $Change[$k] }
+    [pscustomobject]$f
+}
+
+Test 'fix transparency: finds each reason it may not show' {
+    $ok = @(Get-GlassProblems (GlassFacts @{}))
+    Assert ($ok.Count -eq 1 -and $ok[0].Level -eq 'good') "healthy: $(($ok | ForEach-Object Text) -join ' | ')"
+    $cases = @(
+        @(@{ Transparency = $false }, 'fix', 'transparency'),
+        @(@{ BatterySaver = $true }, 'you', ''),
+        @(@{ HighContrast = $true }, 'you', 'open-contrast'),
+        @(@{ Gpus = @('Microsoft Basic Display Adapter') }, 'you', ''),
+        @(@{ Remote = $true }, 'you', ''),
+        @(@{ Activated = $false }, 'you', ''),
+        @(@{ TtbInstalled = $false }, 'fix', 'ttb-install'),
+        @(@{ GlassPicked = $false }, 'fix', 'ttb-style'),
+        @(@{ TtbRunning = $false }, 'fix', 'ttb-style'),
+        @(@{ TtbAccent = 'normal' }, 'fix', 'ttb-style'),
+        @(@{ Build = 19045; GlassTaskbarOn = $false }, 'fix', 'glass-taskbar'),
+        @(@{ GlassWindowOff = $true }, 'fix', 'glass-window')
+    )
+    foreach ($c in $cases) {
+        $found = @(Get-GlassProblems (GlassFacts $c[0]))
+        $key = ($c[0].Keys | Select-Object -First 1)
+        Assert ($found.Count -eq 1 -and $found[0].Level -eq $c[1] -and $found[0].Fix -eq $c[2]) "$key : $(($found | ForEach-Object { "$($_.Level)/$($_.Fix)/$($_.Text)" }) -join ' | ')"
+    }
+    Assert (@(Get-GlassProblems (GlassFacts @{ Activated = $null })).Level -eq 'good') 'unknown activation is not a problem'
+    Assert (@(Get-GlassProblems (GlassFacts @{ Gpus = @() })).Level -eq 'good') 'no GPU list is not a problem'
+    Assert (@(Get-GlassProblems (GlassFacts @{ Gpus = @('Microsoft Basic Display Adapter', 'AMD Radeon RX 7800 XT') })).Level -eq 'good') 'a real GPU next to the basic one is fine'
+    $report = Format-GlassReport (GlassFacts @{ BatterySaver = $true }) @(Get-GlassProblems (GlassFacts @{ BatterySaver = $true }))
+    Assert ($report.Contains('build 22631') -and $report.Contains('battery saver: on') -and $report.Contains('[you] Battery saver')) "report: $report"
+}
+
+Test 'fix transparency: fixes what Glow can' {
+    Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 0
+    Set-GlassWindow $false
+    $script:GlassSet = @()
+    function Set-GlassStrength { param($Strength, $IsWin11, $IsAdmin) $script:GlassSet += $Strength; [pscustomobject]@{ Changed = 0; NeedsRestart = $false } }
+    $problems = @(Get-GlassProblems (GlassFacts @{ Transparency = $false; TtbRunning = $false; GlassWindowOff = $true }))
+    $done = @(Repair-Glass -Problems $problems -IsWin11 $true -IsAdmin $false)
+    Assert (Get-TweakState (Tweak 'transparency')) 'transparency on'
+    Assert (-not (Test-Path -LiteralPath (Get-GlassWindowOffPath))) 'glass window on'
+    Assert ($script:GlassSet.Count -eq 1) "style set: $($script:GlassSet.Count)"
+    Assert ($done.Count -eq 3) "done: $($done -join ' | ')"
+    # The command line reports and fails while something Glow should fix is left.
+    function Get-GlassFacts { GlassFacts @{ TtbAccent = 'normal' } }
+    Assert ((Invoke-GlowCommand -FixGlass 6>$null) -eq 1) 'still broken: exit 1'
+    function Get-GlassFacts { GlassFacts @{ BatterySaver = $true } }
+    Assert ((Invoke-GlowCommand -FixGlass 6>$null) -eq 0) 'only things for you: exit 0'
+}
+
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green
