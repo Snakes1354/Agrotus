@@ -104,6 +104,15 @@
     'on' switches off what Windows keeps running in the background (Edge
     preloading, Widgets, Copilot, telemetry, background apps); 'off' puts
     it back; 'status' shows memory use.
+.PARAMETER KeepRecycleBin
+    With -Clean: leaves the Recycle Bin alone.
+.PARAMETER WeeklyClean
+    'on' cleans up junk files every Sunday (never the Recycle Bin); 'off' stops it.
+.PARAMETER PauseUpdates
+    1 to 5 pauses Windows Update for that many weeks; 'off' resumes; 'status'
+    shows it. Needs administrator.
+.PARAMETER Games
+    Lists the Steam and Epic games Glow finds, with the link -Play takes.
 .PARAMETER NoRestart
     With -Recommended, -Load or -Undo: don't restart the taskbar afterwards.
 
@@ -144,6 +153,10 @@ param(
     [string]$RemoveApps,
     [switch]$RestorePoint,
     [string]$UseLess,
+    [switch]$KeepRecycleBin,
+    [string]$WeeklyClean,
+    [string]$PauseUpdates,
+    [switch]$Games,
     [switch]$NoRestart,
     [switch]$NoGui
 )
@@ -1283,8 +1296,16 @@ function Set-DarkSchedule {
 
 # What changed in each version, newest first. Shown on the History page,
 # and once after Glow updates itself.
-$script:GlowVersion = '2026.12.12.12'
+$script:GlowVersion = '2026.12.13.1'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.13.1'; Items = @(
+            'Find my games: Steam and Epic games listed in Play with Max FPS, one click for a Play shortcut',
+            'Pause Windows Update for 1, 2 or 5 weeks (Gaming)',
+            'Clean up by itself every Sunday (Handy)',
+            'Battery health in the FPS check-up, on laptops',
+            'Command line: -Games, -PauseUpdates, -WeeklyClean, -Clean -KeepRecycleBin'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.12.12'; Items = @(
             'Use less memory and CPU (Gaming): one click switches off what Windows keeps running in the background',
             'A live memory meter shows how much Windows uses, and how much Use less saved',
@@ -1508,7 +1529,7 @@ function Get-JunkReport {
 # Deletes the junk in the places picked (all of them when $Ids is empty).
 # Files that are in use stay. Returns @{ Freed; Left }.
 function Clear-Junk {
-    param([string[]]$Ids, [bool]$IsAdmin)
+    param([string[]]$Ids, [bool]$IsAdmin, [switch]$KeepRecycleBin)
     $all = -not $Ids
     $freed = 0.0
     $left = 0
@@ -1524,7 +1545,7 @@ function Clear-Junk {
         }
         if ($freed -gt $before) { $done += "$($place.Name): $(Format-Size ($freed - $before))" }
     }
-    if ($all -or $Ids -contains 'recycle') {
+    if (-not $KeepRecycleBin -and ($all -or $Ids -contains 'recycle')) {
         $bin = Get-RecycleBinSize
         if ($bin -gt 0 -or @(Get-RecycleBinItems).Count) {
             Clear-GlowRecycleBin
@@ -1711,6 +1732,102 @@ function Format-MemoryText {
         $text += '. Some changes only free memory after you restart the PC.'
     }
     $text
+}
+
+# --- Pause Windows Update -----------------------------------------------------
+# The same values Settings > Windows Update > Pause updates writes.
+$script:WuPauseKey = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
+$script:WuPauseNames = @('PauseFeatureUpdatesStartTime', 'PauseFeatureUpdatesEndTime', 'PauseQualityUpdatesStartTime',
+    'PauseQualityUpdatesEndTime', 'PauseUpdatesStartTime', 'PauseUpdatesExpiryTime')
+# When the pause ends, or $null when updates aren't paused.
+function Get-WindowsUpdatePause {
+    param([datetime]$Now = (Get-Date))
+    $v = Get-RegValue $script:WuPauseKey 'PauseUpdatesExpiryTime'
+    if (-not $v.Exists -or -not $v.Value) { return $null }
+    $until = [datetime]::MinValue
+    if (-not [datetime]::TryParse([string]$v.Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$until)) { return $null }
+    $until = [datetime]::SpecifyKind($until, 'Utc').ToLocalTime()
+    if ($until -le $Now) { return $null }
+    $until
+}
+# Pauses updates for 1 to 5 weeks; 0 weeks resumes them.
+function Set-WindowsUpdatePause {
+    param([int]$Weeks, [bool]$IsAdmin, [datetime]$Now = (Get-Date))
+    if (-not $IsAdmin) { throw 'Pausing Windows Update needs administrator. Click Run as admin first.' }
+    if ($Weeks -lt 0 -or $Weeks -gt 5) { throw 'Windows Update can be paused for 1 to 5 weeks.' }
+    if ($Weeks -eq 0) {
+        foreach ($n in $script:WuPauseNames) { Remove-RegValue $script:WuPauseKey $n '' }
+        Add-HistoryEntry -Source 'Windows Update' -Items @('Updates resumed')
+        return $null
+    }
+    $start = $Now.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+    $endTime = $Now.AddDays(7 * $Weeks)
+    $end = $endTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+    foreach ($n in $script:WuPauseNames) {
+        Set-RegValue $script:WuPauseKey $n $(if ($n -like '*Start*') { $start } else { $end }) 'String'
+    }
+    Add-HistoryEntry -Source 'Windows Update' -Items @("Paused until $($endTime.ToString('d MMMM'))")
+    $endTime
+}
+function Format-UpdatePause {
+    param([datetime]$Now = (Get-Date))
+    $until = Get-WindowsUpdatePause -Now $Now
+    if ($until) { "Windows Update is paused until $($until.ToString('dddd d MMMM'))." } else { 'Windows Update is not paused.' }
+}
+
+# --- Weekly clean-up ------------------------------------------------------------
+$script:CleanTaskName = 'Glow weekly clean-up'
+function Get-WeeklyCleanPath { Join-Path $script:DataDir 'weekly-clean' }
+function Test-WeeklyClean { Test-Path -LiteralPath (Get-WeeklyCleanPath) }
+function Register-CleanTask {
+    $launch = Get-GlowLaunch '-Clean -KeepRecycleBin'
+    $action = New-ScheduledTaskAction -Execute $launch.File -Argument $launch.Arguments
+    $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At ([datetime]::ParseExact('12:00', 'HH:mm', $null))
+    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
+    Register-ScheduledTask -TaskName $script:CleanTaskName -TaskPath $script:TaskPath -Action $action `
+        -Trigger $trigger -Settings $settings -Description 'Cleans up temporary files once a week (never the Recycle Bin). Made by Glow.' -Force | Out-Null
+}
+function Unregister-CleanTask {
+    Unregister-ScheduledTask -TaskName $script:CleanTaskName -TaskPath $script:TaskPath -Confirm:$false -ErrorAction SilentlyContinue
+}
+function Set-WeeklyClean([bool]$On) {
+    if ($On) {
+        Register-CleanTask
+        if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+        Set-Content -LiteralPath (Get-WeeklyCleanPath) -Value 'Glow cleans up junk files every Sunday.'
+        Add-HistoryEntry -Source 'Clean up' -Items @('Turned on: clean up every week')
+        return
+    }
+    $had = Test-WeeklyClean
+    Unregister-CleanTask
+    Remove-Item -LiteralPath (Get-WeeklyCleanPath) -Force -ErrorAction SilentlyContinue
+    if ($had) { Add-HistoryEntry -Source 'Clean up' -Items @('Turned off: clean up every week') }
+}
+
+# --- Battery health ---------------------------------------------------------------
+# From Windows' battery report: how much the battery holds now compared with
+# new, in percent, with both capacities, or $null without a battery.
+function ConvertFrom-BatteryReport([xml]$Report) {
+    $design = 0.0
+    $full = 0.0
+    foreach ($b in @($Report.GetElementsByTagName('Battery'))) {
+        $d = $b.GetElementsByTagName('DesignCapacity') | Select-Object -First 1
+        $f = $b.GetElementsByTagName('FullChargeCapacity') | Select-Object -First 1
+        if ($d -and $f) { $design += [double]$d.InnerText; $full += [double]$f.InnerText }
+    }
+    if ($design -le 0) { return $null }
+    [pscustomobject]@{ Percent = [math]::Round($full / $design * 100); FullMWh = $full; DesignMWh = $design }
+}
+function Get-BatteryHealth {
+    try {
+        if (-not @(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop)) { return $null }
+        $file = Join-Path ([IO.Path]::GetTempPath()) ("glow-battery-$PID.xml")
+        & powercfg.exe /batteryreport /xml /output $file 2>&1 | Out-Null
+        if (-not (Test-Path -LiteralPath $file)) { return $null }
+        try { ConvertFrom-BatteryReport ([xml][IO.File]::ReadAllText($file)) }
+        finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+    }
+    catch { $null }
 }
 
 # Why a tweak can't be used on this PC, or '' when it can.
@@ -2004,7 +2121,7 @@ function Get-CheckupFacts {
         GameMode = $true; Recording = $false; HighPerformance = $false; StartupApps = 0
         RefreshNow = 0; RefreshBest = 0; DiskFreeGB = $null; DiskSizeGB = $null
         BusyApps = @(); RestartPending = $false; Overlays = @(); MouseAcceleration = $false; GpuScheduling = $true
-        MemoryRated = 0; MemoryRunning = 0; SystemDiskType = ''
+        MemoryRated = 0; MemoryRunning = 0; SystemDiskType = ''; Battery = $null
     }
     try {
         $batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop)
@@ -2012,6 +2129,7 @@ function Get-CheckupFacts {
     }
     catch { }
     $facts.WallpaperEngine = [bool](Get-Process -Name wallpaper32, wallpaper64 -ErrorAction SilentlyContinue)
+    $facts.Battery = Get-BatteryHealth
     $facts.Overlays = @(Get-RunningOverlays)
     try { $facts.MouseAcceleration = -not (Get-TweakState (Get-Tweak 'no-mouse-acceleration')) } catch { }
     try { $facts.GpuScheduling = [bool](Get-TweakState (Get-Tweak 'gpu-scheduling')) } catch { }
@@ -2158,6 +2276,13 @@ function Get-CheckupFindings {
     if ($Facts.RestartPending) {
         $found += New-Finding 'tip' 'Windows has updates waiting for a restart. Restart before a long gaming session, so updates don''t finish in the background while you play.'
     }
+    if ($Facts.PSObject.Properties['Battery'] -and $Facts.Battery) {
+        $b = $Facts.Battery
+        if ($b.Percent -lt 80) {
+            $found += New-Finding 'tip' "Your battery holds $($b.Percent)% of what it did when new ($([math]::Round($b.FullMWh / 1000)) of $([math]::Round($b.DesignMWh / 1000)) Wh), so it runs out sooner. Keeping it plugged in while gaming, or a new battery, helps."
+        }
+        else { $found += New-Finding 'good' "Battery health: it holds $($b.Percent)% of what it did when new." }
+    }
     if ($Facts.StartupApps -ge 6) {
         $found += New-Finding 'tip' "$($Facts.StartupApps) apps start with Windows and keep running in the background. Turn off the ones you don't need on the Startup tab."
     }
@@ -2224,23 +2349,115 @@ $script:GpuKey = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
 # game's own process, so it also works when a launcher like Steam starts
 # the game.
 function Test-GameRunning([string]$Name) { [bool](Get-Process -Name $Name -ErrorAction SilentlyContinue) }
+# Is anything from this game's folder running? (For games started through Steam or Epic.)
+function Test-GameInFolder([string]$Folder) {
+    $prefix = $Folder.TrimEnd('\') + '\'
+    [bool](Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            try { $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) } catch { $false }
+        })
+}
+
+# --- Find my games: what Steam and Epic have installed -------------------------
+function Get-SteamPath {
+    $v = Get-RegValue 'HKCU:\Software\Valve\Steam' 'SteamPath'
+    if ($v.Exists -and $v.Value) { ([string]$v.Value).Replace('/', '\') } else { '' }
+}
+# Steam's tools that aren't games.
+$script:SteamNotGames = @('228980', '1070560', '1391110', '1628350', '1493710', '1826330', '2180100')
+function Get-SteamGames {
+    param([string]$SteamPath = (Get-SteamPath))
+    if (-not $SteamPath -or -not (Test-Path -LiteralPath $SteamPath)) { return }
+    $libraries = @($SteamPath)
+    $vdf = Join-Path $SteamPath 'steamapps\libraryfolders.vdf'
+    if (Test-Path -LiteralPath $vdf) {
+        foreach ($m in [regex]::Matches([IO.File]::ReadAllText($vdf), '"path"\s+"([^"]+)"')) {
+            $libraries += $m.Groups[1].Value.Replace('\\', '\')
+        }
+    }
+    $seen = @{}
+    foreach ($lib in $libraries) {
+        $key = $lib.TrimEnd('\').ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $apps = Join-Path $lib 'steamapps'
+        if (-not (Test-Path -LiteralPath $apps)) { continue }
+        foreach ($acf in @(Get-ChildItem -LiteralPath $apps -Filter 'appmanifest_*.acf' -ErrorAction SilentlyContinue)) {
+            $text = [IO.File]::ReadAllText($acf.FullName)
+            $id = [regex]::Match($text, '"appid"\s+"(\d+)"').Groups[1].Value
+            $name = [regex]::Match($text, '"name"\s+"([^"]+)"').Groups[1].Value
+            $dir = [regex]::Match($text, '"installdir"\s+"([^"]+)"').Groups[1].Value
+            if (-not $id -or -not $name -or -not $dir -or $script:SteamNotGames -contains $id -or $name -like 'Steamworks*') { continue }
+            $folder = Join-Path $apps "common\$dir"
+            if (-not (Test-Path -LiteralPath $folder)) { continue }
+            [pscustomobject]@{ Name = $name; Store = 'Steam'; Folder = $folder; Launch = "steam://rungameid/$id" }
+        }
+    }
+}
+function Get-EpicGames {
+    param([string]$Manifests = $(if ($env:ProgramData) { [IO.Path]::Combine($env:ProgramData, 'Epic\EpicGamesLauncher\Data\Manifests') } else { '' }))
+    if (-not $Manifests -or -not (Test-Path -LiteralPath $Manifests)) { return }
+    foreach ($item in @(Get-ChildItem -LiteralPath $Manifests -Filter '*.item' -ErrorAction SilentlyContinue)) {
+        try { $m = [IO.File]::ReadAllText($item.FullName) | ConvertFrom-Json } catch { continue }
+        $props = $m.PSObject.Properties.Name
+        if ($props -contains 'bIsIncompleteInstall' -and $m.bIsIncompleteInstall) { continue }
+        if (-not ($props -contains 'DisplayName' -and $props -contains 'InstallLocation' -and $props -contains 'AppName')) { continue }
+        if (-not $m.InstallLocation -or -not (Test-Path -LiteralPath $m.InstallLocation)) { continue }
+        $ns = if ($props -contains 'CatalogNamespace') { $m.CatalogNamespace } else { '' }
+        $item2 = if ($props -contains 'CatalogItemId') { $m.CatalogItemId } else { '' }
+        $launch = if ($ns -and $item2) { "com.epicgames.launcher://apps/$ns%3A$item2%3A$($m.AppName)?action=launch&silent=true" }
+        else { "com.epicgames.launcher://apps/$($m.AppName)?action=launch&silent=true" }
+        [pscustomobject]@{ Name = [string]$m.DisplayName; Store = 'Epic'; Folder = [string]$m.InstallLocation; Launch = $launch }
+    }
+}
+# Every game Glow can find, sorted by name.
+function Get-InstalledGames {
+    @(@(Get-SteamGames) + @(Get-EpicGames) | Where-Object { $_ } | Sort-Object Name)
+}
+# The game's own icon: the biggest program in its folder.
+function Get-GameIcon([string]$Folder) {
+    try {
+        $exe = Get-ChildItem -LiteralPath $Folder -Filter '*.exe' -Recurse -Depth 2 -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch '^(unins|crash|setup|redist|vc_redist|dxsetup|ue4prereq)' } |
+            Sort-Object Length -Descending | Select-Object -First 1
+        if ($exe) { $exe.FullName } else { '' }
+    }
+    catch { '' }
+}
+# Adds 'Glow - Play <game>' to the Start menu for a game Glow found.
+function Add-GamePlayShortcut($Game) {
+    $icon = Get-GameIcon $Game.Folder
+    $safe = ($Game.Name -replace '[\\/:*?"<>|]', '').Trim()
+    $params = @{ Name = "Glow - Play $safe"; Arguments = "-Play `"$($Game.Launch)`""; Description = "Play $($Game.Name) with the Max FPS options on" }
+    if ($icon) { $params.Icon = $icon }
+    [void](New-GlowShortcut @params)
+    "Glow - Play $safe"
+}
 function Wait-Seconds([int]$Seconds) { Start-Sleep -Seconds $Seconds }
 function Invoke-PlayGame {
     param([string]$Path, [bool]$IsWin11 = $true, [bool]$IsAdmin = $false, [int]$StartWait = 90)
-    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { throw "Can't find the game: $Path" }
-    $name = [IO.Path]::GetFileNameWithoutExtension($Path)
+    # A Steam or Epic link (from Find my games): watch the game's folder.
+    $folder = ''
+    if ($Path -match '^[a-z][a-z0-9+.-]*://') {
+        $game = Get-InstalledGames | Where-Object { $_.Launch -eq $Path } | Select-Object -First 1
+        if (-not $game) { throw "Can't find that game any more. Is it still installed? Find it again in Play with Max FPS." }
+        $name = $game.Name
+        $folder = $game.Folder
+    }
+    elseif (-not $Path -or -not (Test-Path -LiteralPath $Path)) { throw "Can't find the game: $Path" }
+    else { $name = [IO.Path]::GetFileNameWithoutExtension($Path) }
+    $isRunning = if ($folder) { { Test-GameInFolder $folder } } else { { Test-GameRunning $name } }
     $mine = $null
     if (-not (Test-GameSession)) { $mine = Start-GameSession -IsWin11 $IsWin11 -IsAdmin $IsAdmin }
     try {
-        Start-Process -FilePath $Path -WorkingDirectory (Split-Path -Parent $Path)
+        if ($folder) { Start-Process $Path } else { Start-Process -FilePath $Path -WorkingDirectory (Split-Path -Parent $Path) }
         # Give a launcher time to start the game itself.
         $waited = 0
-        while (-not (Test-GameRunning $name) -and $waited -lt $StartWait) { Wait-Seconds 3; $waited += 3 }
+        while (-not (& $isRunning) -and $waited -lt $StartWait) { Wait-Seconds 3; $waited += 3 }
         # Then wait until it has been closed for two checks in a row.
         $gone = 0
         while ($gone -lt 2) {
             Wait-Seconds 5
-            if (Test-GameRunning $name) { $gone = 0 } else { $gone++ }
+            if (& $isRunning) { $gone = 0 } else { $gone++ }
         }
     }
     finally {
@@ -2494,6 +2711,7 @@ function ConvertFrom-GlowProfileText([string]$Text) {
 function Remove-GlowExtras {
     if (Get-Schedule) { Set-DarkSchedule; 'Turned off the dark mode schedule.' } else { Unregister-GlowTask }
     if (Test-KeepSettings) { Set-KeepSettings $false; 'Turned off Keep my settings.' } else { Unregister-KeepTask }
+    if (Test-WeeklyClean) { Set-WeeklyClean $false; 'Turned off the weekly clean-up.' } else { Unregister-CleanTask }
     $folder = Get-ShortcutFolder
     if ($folder -and (Test-Path -LiteralPath $folder)) {
         foreach ($lnk in @(Get-ChildItem -LiteralPath $folder -Filter 'Glow - *.lnk' -ErrorAction SilentlyContinue)) {
@@ -2514,7 +2732,8 @@ function Invoke-GlowCommand {
         [string]$Accent, [string]$Look, [string[]]$On, [string[]]$Off, [string[]]$Toggle, [string[]]$Reset,
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
         [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Share, [string]$SaveLook, [string]$Play, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart,
-        [switch]$Clean, [string]$RemoveApps, [switch]$RestorePoint, [string]$UseLess
+        [switch]$Clean, [string]$RemoveApps, [switch]$RestorePoint, [string]$UseLess,
+        [switch]$KeepRecycleBin, [string]$WeeklyClean, [string]$PauseUpdates, [switch]$Games
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -2522,6 +2741,34 @@ function Invoke-GlowCommand {
     if ($Accent) {
         try { $Accent = ConvertTo-AccentHex $Accent }
         catch { Write-Warning $_.Exception.Message; return 1 }
+    }
+
+    if ($WeeklyClean) {
+        switch ($WeeklyClean) {
+            'on' { Set-WeeklyClean $true; Write-Host 'Glow cleans up junk files every Sunday (never the Recycle Bin).' }
+            'off' { Set-WeeklyClean $false; Write-Host 'The weekly clean-up is off.' }
+            default { Write-Warning 'Use -WeeklyClean on or off.'; return 1 }
+        }
+        return 0
+    }
+
+    if ($PauseUpdates) {
+        if ($PauseUpdates -ne 'status') {
+            $weeks = 0
+            if ($PauseUpdates -eq 'off') { $weeks = 0 }
+            elseif (-not [int]::TryParse($PauseUpdates, [ref]$weeks) -or $weeks -lt 1) { Write-Warning 'Use -PauseUpdates 1 to 5 (weeks), off or status.'; return 1 }
+            try { [void](Set-WindowsUpdatePause -Weeks $weeks -IsAdmin $isAdmin) }
+            catch { Write-Warning $_.Exception.Message; return 1 }
+        }
+        Write-Host (Format-UpdatePause)
+        return 0
+    }
+
+    if ($Games) {
+        $found = @(Get-InstalledGames)
+        if (-not $found) { Write-Host 'No Steam or Epic games found.' }
+        foreach ($g in $found) { Write-Host ('{0,-40} {1,-6} {2}' -f $g.Name, $g.Store, $g.Launch) }
+        return 0
     }
 
     if ($UseLess) {
@@ -2549,7 +2796,7 @@ function Invoke-GlowCommand {
             $note = if ($r.Note) { "  ($($r.Note))" } else { '' }
             Write-Host ('{0,-32} {1,10}{2}' -f $r.Name, (Format-Size $r.Bytes), $note)
         }
-        $result = Clear-Junk -IsAdmin $isAdmin
+        $result = Clear-Junk -IsAdmin $isAdmin -KeepRecycleBin:$KeepRecycleBin
         Write-Host "Freed $(Format-Size $result.Freed)."
         if ($result.Left) { Write-Host "$($result.Left) files are in use and stayed." }
         return 0
@@ -4437,11 +4684,56 @@ function Invoke-SessionToggle {
 function New-PlayCard {
     param($Window)
     $shell = New-CardShell 'Play with Max FPS' "Pick a game, and Glow adds 'Glow - Play' and the game's name to your Start menu. Start the game from there: the Max FPS options switch on, and go back the way they were when you close the game. Works with games that start through Steam or another launcher too."
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $find = New-SmallButton $Window 'Find my games'
+    $find.Add_Click({ Invoke-FindGames })
     $pick = New-SmallButton $Window 'Pick a game...'
-    $pick.HorizontalAlignment = 'Left'
     $pick.Add_Click({ Invoke-AddPlayShortcut })
-    [void]$shell.Panel.Children.Add($pick)
+    [void]$row.Children.Add($find)
+    [void]$row.Children.Add($pick)
+    [void]$shell.Panel.Children.Add($row)
+    $script:GamesPanel = [Windows.Controls.StackPanel]::new()
+    $script:GamesPanel.Margin = '0,10,0,0'
+    [void]$shell.Panel.Children.Add($script:GamesPanel)
     $shell.Card
+}
+
+# Lists the Steam and Epic games, each with a button for its Play shortcut.
+function Invoke-FindGames {
+    $script:GamesPanel.Children.Clear()
+    try { $games = @(Get-InstalledGames) }
+    catch { Set-Status "Couldn't look for games: $($_.Exception.Message)"; return }
+    if (-not $games) {
+        Set-Status 'No Steam or Epic games found. Use Pick a game... for other games.'
+        return
+    }
+    foreach ($g in $games) {
+        $line = [Windows.Controls.DockPanel]::new()
+        $line.Margin = '0,0,0,6'
+        $add = New-SmallButton $script:Window 'Add Play shortcut'
+        $add.Tag = $g
+        $add.Add_Click({
+                param($src, $e)
+                try {
+                    $name = Add-GamePlayShortcut $src.Tag
+                    $src.Content = 'Added'
+                    $src.IsEnabled = $false
+                    Set-Status "Added '$name' to your Start menu. Start the game from there for Max FPS."
+                }
+                catch { Set-Status "Couldn't add the shortcut: $($_.Exception.Message)" }
+            })
+        [Windows.Controls.DockPanel]::SetDock($add, 'Right')
+        [void]$line.Children.Add($add)
+        $label = [Windows.Controls.TextBlock]::new()
+        $label.Text = "$($g.Name)   ($($g.Store))"
+        $label.Foreground = ConvertTo-Brush '#E6E6F0'
+        $label.VerticalAlignment = 'Center'
+        $label.TextTrimming = 'CharacterEllipsis'
+        [void]$line.Children.Add($label)
+        [void]$script:GamesPanel.Children.Add($line)
+    }
+    Set-Status "Found $($games.Count) games. Add a Play shortcut for the ones you play."
 }
 function Invoke-AddPlayShortcut {
     $dlg = [Microsoft.Win32.OpenFileDialog]::new()
@@ -4726,6 +5018,39 @@ function Invoke-UseLessOff {
     catch { Set-Status "Couldn't put it back: $($_.Exception.Message)" }
 }
 
+# --- Pause Windows Update card -----------------------------------------------------
+function New-PauseUpdatesCard {
+    param($Window)
+    $shell = New-CardShell 'Pause Windows Update' "Stops Windows downloading and installing updates for a while, so a big update can't slow a game down or restart the PC in the middle of one. Windows allows up to 5 weeks; after that it updates before it can be paused again. Needs Run as admin."
+    $script:PauseText = [Windows.Controls.TextBlock]::new()
+    $script:PauseText.Foreground = ConvertTo-Brush '#C8C8DA'
+    $script:PauseText.Margin = '0,0,0,8'
+    [void]$shell.Panel.Children.Add($script:PauseText)
+    $row = [Windows.Controls.WrapPanel]::new()
+    foreach ($w in 1, 2, 5) {
+        $b = New-SmallButton $Window $(if ($w -eq 1) { '1 week' } else { "$w weeks" })
+        $b.Tag = $w
+        $b.Margin = '0,0,8,6'
+        $b.Add_Click({ param($src, $e) Invoke-PauseUpdates ([int]$src.Tag) })
+        [void]$row.Children.Add($b)
+    }
+    $resume = New-SmallButton $Window 'Resume updates'
+    $resume.Margin = '0,0,8,6'
+    $resume.Add_Click({ Invoke-PauseUpdates 0 })
+    [void]$row.Children.Add($resume)
+    [void]$shell.Panel.Children.Add($row)
+    $script:PauseText.Text = Format-UpdatePause
+    $shell.Card
+}
+function Invoke-PauseUpdates([int]$Weeks) {
+    try {
+        [void](Set-WindowsUpdatePause -Weeks $Weeks -IsAdmin $script:IsAdmin)
+        $script:PauseText.Text = Format-UpdatePause
+        Set-Status $script:PauseText.Text
+    }
+    catch { Set-Status $_.Exception.Message }
+}
+
 function New-CleanCard {
     param($Window)
     $shell = New-CardShell 'Clean up junk files' 'Temporary files, old Windows Update downloads, crash dumps and the Recycle Bin. Only files older than a day go, and files in use stay. Your documents, downloads and games are never touched.'
@@ -4744,6 +5069,20 @@ function New-CleanCard {
     [void]$row.Children.Add($find)
     [void]$row.Children.Add($script:CleanButton)
     [void]$shell.Panel.Children.Add($row)
+    $script:WeeklyCleanBox = [Windows.Controls.CheckBox]::new()
+    $script:WeeklyCleanBox.Content = 'Clean up by itself every Sunday (temporary files and crash dumps, never the Recycle Bin)'
+    $script:WeeklyCleanBox.Foreground = ConvertTo-Brush '#C8C8DA'
+    $script:WeeklyCleanBox.Margin = '0,10,0,0'
+    $script:WeeklyCleanBox.IsChecked = Test-WeeklyClean
+    $script:WeeklyCleanBox.Add_Click({
+            param($src, $e)
+            try {
+                Set-WeeklyClean ([bool]$src.IsChecked)
+                Set-Status $(if ($src.IsChecked) { 'Glow cleans up junk files every Sunday.' } else { 'The weekly clean-up is off.' })
+            }
+            catch { $src.IsChecked = Test-WeeklyClean; Set-Status "Couldn't change the weekly clean-up: $($_.Exception.Message)" }
+        })
+    [void]$shell.Panel.Children.Add($script:WeeklyCleanBox)
     $shell.Card
 }
 function Invoke-FindJunk {
@@ -5568,7 +5907,10 @@ function Initialize-GlowWindow {
             Add-ExtraCard $session 'Gaming' 'Game session max fps start stop gaming shortcut'
             $play = New-PlayCard -Window $script:Window
             [void]$list.Children.Add($play)
-            Add-ExtraCard $play 'Gaming' 'Play with Max FPS game shortcut launcher steam start session'
+            Add-ExtraCard $play 'Gaming' 'Play with Max FPS game shortcut launcher steam epic find my games start session'
+            $script:PauseCard = New-PauseUpdatesCard -Window $script:Window
+            [void]$list.Children.Add($script:PauseCard)
+            Add-ExtraCard $script:PauseCard 'Gaming' 'Pause Windows Update updates restart stop weeks resume'
             $gpu = New-GpuCard -Window $script:Window
             [void]$list.Children.Add($gpu)
             Add-ExtraCard $gpu 'Gaming' 'Graphics card GPU for a game laptop high performance nvidia amd intel exe'
@@ -5745,11 +6087,12 @@ if ($env:OS -ne 'Windows_NT') {
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
     $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Play -or $Undo -or $Cleanup -or
-    $Clean -or $RemoveApps -or $RestorePoint -or $UseLess) {
+    $Clean -or $RemoveApps -or $RestorePoint -or $UseLess -or $WeeklyClean -or $PauseUpdates -or $Games) {
     $cliOut = @(Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
             -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Play $Play -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart `
-            -Clean:$Clean -RemoveApps $RemoveApps -RestorePoint:$RestorePoint -UseLess $UseLess)
+            -Clean:$Clean -RemoveApps $RemoveApps -RestorePoint:$RestorePoint -UseLess $UseLess `
+            -KeepRecycleBin:$KeepRecycleBin -WeeklyClean $WeeklyClean -PauseUpdates $PauseUpdates -Games:$Games)
     # Anything a command writes (like the -Share code) is printed; the last item is the exit code.
     if ($cliOut.Count -gt 1) { $cliOut[0..($cliOut.Count - 2)] | ForEach-Object { Write-Host $_ } }
     exit $(if ($cliOut.Count) { [int]$cliOut[-1] } else { 0 })

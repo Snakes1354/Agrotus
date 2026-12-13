@@ -24,6 +24,8 @@ $script:RealRegisterKeep = ${function:Register-KeepTask}
 $script:RealUnregisterKeep = ${function:Unregister-KeepTask}
 $script:RealRegisterSchedule = ${function:Register-GlowTask}
 $script:RealUnregisterSchedule = ${function:Unregister-GlowTask}
+$script:RealRegisterClean = ${function:Register-CleanTask}
+$script:RealUnregisterClean = ${function:Unregister-CleanTask}
 
 # --- Stand-ins -------------------------------------------------------------------
 $script:FakeReg = @{}
@@ -62,6 +64,8 @@ function Register-GlowTask { param([string]$Dark, [string]$Light) }
 function Unregister-GlowTask { }
 function Register-KeepTask { }
 function Unregister-KeepTask { }
+function Register-CleanTask { }
+function Unregister-CleanTask { }
 $script:PowerScheme = '381b4222-f694-41f0-9685-ff5bb260df2e'
 function Get-ActivePowerScheme { $script:PowerScheme }
 function Set-ActivePowerScheme([string]$Guid) { $script:PowerScheme = $Guid }
@@ -339,6 +343,46 @@ Step 'use less memory: meter, Use less and Put it back' {
     if (Get-UseLessState) { throw 'state should be gone' }
 }
 
+Step 'find my games and pause Windows Update' {
+    $script:Window.FindName('NavGaming').IsChecked = $true
+    Wait-Ui
+    function script:Get-InstalledGames {
+        @([pscustomobject]@{ Name = 'Hades'; Store = 'Steam'; Folder = 'C:\Games\Hades'; Launch = 'steam://rungameid/1145360' }
+            [pscustomobject]@{ Name = 'Fortnite'; Store = 'Epic'; Folder = 'C:\Games\Fortnite'; Launch = 'com.epicgames.launcher://apps/Fortnite?action=launch&silent=true' })
+    }
+    $script:SmokeAdded = @()
+    function script:Add-GamePlayShortcut($Game) { $script:SmokeAdded += $Game.Name; "Glow - Play $($Game.Name)" }
+    Invoke-FindGames
+    if ($script:GamesPanel.Children.Count -ne 2) { throw "games listed: $($script:GamesPanel.Children.Count)" }
+    $button = $script:GamesPanel.Children[0].Children[0]
+    $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    if (($script:SmokeAdded -join ',') -ne 'Hades' -or $button.IsEnabled) { throw "added: $($script:SmokeAdded -join ',')" }
+    $script:GamesPanel.BringIntoView()
+    Wait-Ui
+    Save-Picture '11c-find-my-games'
+    Remove-Item function:script:Get-InstalledGames, function:script:Add-GamePlayShortcut
+    $wasAdmin = $script:IsAdmin
+    $script:IsAdmin = $true
+    Invoke-PauseUpdates 2
+    if ($script:PauseText.Text -notlike 'Windows Update is paused until *') { throw "pause: $($script:PauseText.Text)" }
+    $script:PauseCard.BringIntoView()
+    Wait-Ui
+    Save-Picture '11d-pause-updates'
+    Invoke-PauseUpdates 0
+    if ($script:PauseText.Text -ne 'Windows Update is not paused.') { throw "resume: $($script:PauseText.Text)" }
+    $script:IsAdmin = $false
+    Invoke-PauseUpdates 1
+    if ((Get-Status) -notlike '*Run as admin*') { throw "status: $(Get-Status)" }
+    $script:IsAdmin = $wasAdmin
+    # The weekly clean-up box.
+    $script:WeeklyCleanBox.IsChecked = $true
+    $script:WeeklyCleanBox.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+    if (-not (Test-WeeklyClean)) { throw 'weekly clean-up should be on' }
+    $script:WeeklyCleanBox.IsChecked = $false
+    $script:WeeklyCleanBox.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+    if (Test-WeeklyClean) { throw 'weekly clean-up should be off' }
+}
+
 Step 'Handy: clean up junk, preinstalled apps, restore point' {
     $script:Window.FindName('NavHandy').IsChecked = $true
     Wait-Ui
@@ -468,7 +512,13 @@ Step 'Task Scheduler accepts the real tasks' {
     $task = Get-ScheduledTask -TaskPath $script:TaskPath -TaskName $script:TaskName
     if (@($task.Triggers).Count -ne 2) { throw "schedule task has $(@($task.Triggers).Count) triggers" }
     & $script:RealUnregisterSchedule
-    Note 'Task Scheduler took both tasks and removed them again.'
+    & $script:RealRegisterClean
+    $task = Get-ScheduledTask -TaskPath $script:TaskPath -TaskName $script:CleanTaskName
+    if (@($task.Triggers)[0].CimClass.CimClassName -ne 'MSFT_TaskWeeklyTrigger') { throw "clean task trigger is $(@($task.Triggers)[0].CimClass.CimClassName)" }
+    if ($task.Actions[0].Arguments -notlike '*-Clean -KeepRecycleBin*') { throw "clean task runs: $($task.Actions[0].Arguments)" }
+    & $script:RealUnregisterClean
+    if (Get-ScheduledTask -TaskPath $script:TaskPath -TaskName $script:CleanTaskName -ErrorAction SilentlyContinue) { throw 'clean task not removed' }
+    Note 'Task Scheduler took all three tasks and removed them again.'
 }
 
 Step 'graphics card for a game' {

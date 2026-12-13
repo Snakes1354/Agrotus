@@ -79,6 +79,8 @@ function Register-GlowTask { param([string]$Dark, [string]$Light) $script:Tasks 
 function Unregister-GlowTask { $script:Tasks += 'unregister' }
 function Register-KeepTask { $script:Tasks += 'keep on' }
 function Unregister-KeepTask { $script:Tasks += 'keep off' }
+function Register-CleanTask { $script:Tasks += 'clean on' }
+function Unregister-CleanTask { $script:Tasks += 'clean off' }
 function Send-ColorChange { }
 
 # A stand-in for powercfg.
@@ -826,7 +828,7 @@ function Facts([hashtable]$Change) {
     $f = [ordered]@{
         OnBattery = $false; WallpaperEngine = $false; FreeMemoryGB = 8.0; TotalMemoryGB = 16.0
         GameMode = $true; Recording = $false; HighPerformance = $true; StartupApps = 2
-        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0; BusyApps = @(); RestartPending = $false; Overlays = @(); MouseAcceleration = $false; GpuScheduling = $true; MemoryRated = 3200; MemoryRunning = 3200; SystemDiskType = ''
+        RefreshNow = 144; RefreshBest = 144; DiskFreeGB = 300.0; DiskSizeGB = 950.0; BusyApps = @(); RestartPending = $false; Overlays = @(); MouseAcceleration = $false; GpuScheduling = $true; MemoryRated = 3200; MemoryRunning = 3200; SystemDiskType = ''; Battery = $null
         Gpus = @([pscustomobject]@{ Name = 'NVIDIA GeForce RTX 4070'; DriverDate = (Get-Date '2026-11-20') })
     }
     foreach ($k in $Change.Keys) { $f[$k] = $Change[$k] }
@@ -1892,6 +1894,114 @@ Test 'use less: switches background things off, remembers before, puts back only
     Assert ((Invoke-GlowCommand -UseLess status 6>$null) -eq 0) '-UseLess status'
     Assert ((Invoke-GlowCommand -UseLess maybe 6>$null 3>$null) -eq 1) 'bad value'
     Assert ((Format-MemoryText -Now $null -State $null) -like "Couldn't*") 'no reading'
+}
+
+Test 'find my games: Steam libraries and Epic manifests, Play watches the game folder' {
+    $steam = Join-Path $script:DataDir 'Steam'
+    $lib2 = Join-Path $script:DataDir 'SteamLibrary'
+    foreach ($d in (Join-Path $steam 'steamapps\common\Portal 2'), (Join-Path $lib2 'steamapps\common\Hades'), (Join-Path $steam 'steamapps\common\Steamworks Shared')) {
+        New-Item -ItemType Directory -Path $d -Force | Out-Null
+    }
+    $lib2Escaped = $lib2.Replace('\', '\\')
+    Set-Content -LiteralPath (Join-Path $steam 'steamapps\libraryfolders.vdf') -Value @"
+"libraryfolders"
+{
+    "0" { "path" "$($steam.Replace('\', '\\'))" }
+    "1" { "path" "$lib2Escaped" }
+}
+"@
+    Set-Content -LiteralPath (Join-Path $steam 'steamapps\appmanifest_620.acf') -Value '"AppState" { "appid" "620" "name" "Portal 2" "installdir" "Portal 2" }'
+    Set-Content -LiteralPath (Join-Path $steam 'steamapps\appmanifest_228980.acf') -Value '"AppState" { "appid" "228980" "name" "Steamworks Common Redistributables" "installdir" "Steamworks Shared" }'
+    Set-Content -LiteralPath (Join-Path $lib2 'steamapps\appmanifest_1145360.acf') -Value '"AppState" { "appid" "1145360" "name" "Hades" "installdir" "Hades" }'
+    Set-Content -LiteralPath (Join-Path $steam 'steamapps\appmanifest_999.acf') -Value '"AppState" { "appid" "999" "name" "Uninstalled" "installdir" "Gone" }'
+    $games = @(Get-SteamGames -SteamPath $steam | Sort-Object Name)
+    Assert (($games.Name -join ',') -eq 'Hades,Portal 2') "steam: $($games.Name -join ',')"
+    Assert ($games[1].Launch -eq 'steam://rungameid/620') "launch: $($games[1].Launch)"
+
+    $epic = Join-Path $script:DataDir 'Manifests'
+    $fortnite = Join-Path $script:DataDir 'Fortnite'
+    New-Item -ItemType Directory -Path $epic, $fortnite -Force | Out-Null
+    ConvertTo-Json @{ DisplayName = 'Fortnite'; InstallLocation = $fortnite; AppName = 'Fortnite'; CatalogNamespace = 'fn'; CatalogItemId = 'abc'; bIsIncompleteInstall = $false } |
+        Set-Content -LiteralPath (Join-Path $epic 'a.item')
+    ConvertTo-Json @{ DisplayName = 'Half done'; InstallLocation = $fortnite; AppName = 'X'; bIsIncompleteInstall = $true } | Set-Content -LiteralPath (Join-Path $epic 'b.item')
+    Set-Content -LiteralPath (Join-Path $epic 'c.item') -Value 'not json'
+    $e = @(Get-EpicGames -Manifests $epic)
+    Assert ($e.Count -eq 1 -and $e[0].Launch -eq 'com.epicgames.launcher://apps/fn%3Aabc%3AFortnite?action=launch&silent=true') "epic: $($e.Launch)"
+
+    # Play with a Steam link: starts it and waits on the folder.
+    function Get-InstalledGames { @(Get-SteamGames -SteamPath $steam) }
+    $script:Started = @()
+    function Start-Process { param($FilePath) $script:Started += $FilePath }
+    $script:Checks = 0
+    function Test-GameInFolder([string]$Folder) { $script:Checks++; $script:Checks -le 2 }
+    function Wait-Seconds([int]$Seconds) { }
+    function Start-GameSession { param($IsWin11, $IsAdmin) [pscustomobject]@{ Changed = 1 } }
+    function Stop-GameSession { }
+    function Test-GameSession { $false }
+    $r = Invoke-PlayGame -Path 'steam://rungameid/620'
+    Assert ($r.Game -eq 'Portal 2') "game: $($r.Game)"
+    Assert (($script:Started -join ',') -eq 'steam://rungameid/620') "started: $($script:Started -join ',')"
+    $threw = ''
+    try { [void](Invoke-PlayGame -Path 'steam://rungameid/1') } catch { $threw = $_.Exception.Message }
+    Assert ($threw -like '*still installed*') "message: $threw"
+    # The shortcut runs Play with the link.
+    $script:Shortcut = $null
+    function New-GlowShortcut { param($Name, $Arguments, $Description, $Icon) $script:Shortcut = "$Name|$Arguments" }
+    $n = Add-GamePlayShortcut $games[1]
+    Assert ($script:Shortcut -eq 'Glow - Play Portal 2|-Play "steam://rungameid/620"') "shortcut: $script:Shortcut"
+    Assert ((Invoke-GlowCommand -Games 6>$null) -eq 0) '-Games'
+}
+
+Test 'pause Windows Update: up to 5 weeks, needs admin, resumes' {
+    $now = Get-Date '2026-12-13T10:00:00'
+    $threw = ''
+    try { [void](Set-WindowsUpdatePause -Weeks 2 -IsAdmin $false -Now $now) } catch { $threw = $_.Exception.Message }
+    Assert ($threw -like '*administrator*') "message: $threw"
+    $until = Set-WindowsUpdatePause -Weeks 2 -IsAdmin $true -Now $now
+    Assert ($until -eq $now.AddDays(14)) "until $until"
+    $v = Get-RegValue 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' 'PauseUpdatesExpiryTime'
+    Assert ($v.Value -eq $now.AddDays(14).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) "value: $($v.Value)"
+    Assert ((Get-RegValue 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' 'PauseQualityUpdatesStartTime').Value -eq $now.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) 'start time'
+    $read = Get-WindowsUpdatePause -Now $now
+    Assert ($read -and [math]::Abs(($read - $now.AddDays(14)).TotalMinutes) -lt 1) "read back: $read"
+    Assert ((Format-UpdatePause -Now $now) -like 'Windows Update is paused until *') (Format-UpdatePause -Now $now)
+    Assert ($null -eq (Get-WindowsUpdatePause -Now $now.AddDays(20))) 'a pause that ended counts as not paused'
+    $threw = ''
+    try { [void](Set-WindowsUpdatePause -Weeks 6 -IsAdmin $true) } catch { $threw = $_.Exception.Message }
+    Assert ($threw -like '*1 to 5 weeks*') "message: $threw"
+    [void](Set-WindowsUpdatePause -Weeks 0 -IsAdmin $true)
+    Assert (-not (Get-RegValue 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' 'PauseUpdatesExpiryTime').Exists) 'resumed'
+    Assert ((Format-UpdatePause) -eq 'Windows Update is not paused.') 'not paused'
+    Assert ((Invoke-GlowCommand -PauseUpdates 3 6>$null 3>$null) -eq 1) 'needs admin on the command line'
+    Assert ((Invoke-GlowCommand -PauseUpdates soon 6>$null 3>$null) -eq 1) 'bad value'
+    Assert ((Invoke-GlowCommand -PauseUpdates status 6>$null) -eq 0) 'status'
+}
+
+Test 'weekly clean-up and battery health' {
+    $script:Tasks = @()
+    Assert ((Invoke-GlowCommand -WeeklyClean on 6>$null) -eq 0) '-WeeklyClean on'
+    Assert (Test-WeeklyClean) 'on'
+    Assert ($script:Tasks -contains 'clean on') 'task registered'
+    [void](Remove-GlowExtras)
+    Assert (-not (Test-WeeklyClean)) 'cleanup turns it off'
+    Assert ($script:Tasks -contains 'clean off') 'task removed'
+    # The weekly run never empties the Recycle Bin.
+    function Get-JunkPlaces { @() }
+    $script:BinCleared = 0
+    function Get-RecycleBinSize { 1MB }
+    function Get-RecycleBinItems { @(1) }
+    function Clear-GlowRecycleBin { $script:BinCleared++ }
+    Assert ((Invoke-GlowCommand -Clean -KeepRecycleBin 6>$null) -eq 0) '-Clean -KeepRecycleBin'
+    Assert ($script:BinCleared -eq 0) 'Recycle Bin kept'
+
+    $xml = [xml]'<BatteryReport><Batteries><Battery><DesignCapacity>60000</DesignCapacity><FullChargeCapacity>42000</FullChargeCapacity></Battery></Batteries></BatteryReport>'
+    $b = ConvertFrom-BatteryReport $xml
+    Assert ($b.Percent -eq 70) "percent: $($b.Percent)"
+    Assert ($null -eq (ConvertFrom-BatteryReport ([xml]'<BatteryReport><Batteries/></BatteryReport>'))) 'no battery'
+    $found = @(Get-CheckupFindings (Facts @{ Battery = $b }) -Now $script:Today)
+    Assert (@($found | Where-Object { $_.Level -eq 'tip' -and $_.Text -like '*holds 70%*42 of 60 Wh*' }).Count -eq 1) "findings: $(($found | ForEach-Object Text) -join ' | ')"
+    $found = @(Get-CheckupFindings (Facts @{ Battery = [pscustomobject]@{ Percent = 95; FullMWh = 57000; DesignMWh = 60000 } }) -Now $script:Today)
+    Assert (@($found | Where-Object { $_.Level -eq 'good' -and $_.Text -like 'Battery health*95%*' }).Count -eq 1) 'good battery'
 }
 
 Write-Host ""

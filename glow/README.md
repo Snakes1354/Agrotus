@@ -113,7 +113,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Drive letters first in File Explorer: "C: Windows" instead of "Windows (C:)"
 - **Windows settings:** buttons that open Display, Colors, Taskbar, Sound, Startup apps, Graphics, Game Mode, Storage and Windows Update
 - **Restart the taskbar:** fixes a stuck taskbar or Start menu (also in the taskbar right-click menu, and `-RestartTaskbar`)
-- **Clean up junk files:** click **Find junk** to see how much space temporary files, old Windows Update downloads, crash dumps, error reports and the Recycle Bin take, then **Clean up**. Only files older than a day go, files in use stay, and your documents, downloads and games are never touched. Windows' own folders need **Run as admin**. Also `-Clean`.
+- **Clean up junk files:** click **Find junk** to see how much space temporary files, old Windows Update downloads, crash dumps, error reports and the Recycle Bin take, then **Clean up**. Only files older than a day go, files in use stay, and your documents, downloads and games are never touched. Windows' own folders need **Run as admin**. Tick **Clean up by itself every Sunday** and Glow does it weekly (temporary files and crash dumps, never the Recycle Bin). Also `-Clean`, `-Clean -KeepRecycleBin` and `-WeeklyClean on` / `off`.
 - **Remove preinstalled apps:** **Find preinstalled apps** lists the ones on your PC from a fixed list (News, Weather, Tips, Get Help, Feedback Hub, Solitaire, Candy Crush, Clipchamp, Microsoft 365 app, To Do, Power Automate, People, Maps, Movies & TV, Cortana, Teams (free), Dev Home and a few old ones). Untick any you want to keep and click **Remove the ticked apps**. Each can be installed again from the Microsoft Store. The Store, Xbox apps, Photos, Calculator, Spotify and everything else are never touched. Also `-RemoveApps list`, `-RemoveApps Clipchamp,News` or `-RemoveApps all`.
 - **Make a restore point:** a Windows restore point, so the whole PC can go back to how it is now (search *Create a restore point* in Start to use it). Needs **Run as admin**; turns on System Protection for your Windows drive if it's off. Also `-RestorePoint`.
 - Num Lock on when you sign in
@@ -154,6 +154,14 @@ The Startup tab lists the apps that open by themselves when you sign in to your 
 Setup files, looks and **Recommended** never touch your startup apps: they differ from PC to PC.
 
 Options marked *(11)* are greyed out on Windows 10.
+
+### Find my games, and pause Windows Update
+
+**Play with Max FPS** has a **Find my games** button: it lists the games Steam and Epic have installed (every Steam library folder), each with **Add Play shortcut**. The shortcut starts the game through Steam or Epic, switches the Max FPS options on, and puts them back when the game closes. **Pick a game...** is still there for anything else.
+
+**Pause Windows Update** stops updates for **1 week**, **2 weeks** or **5 weeks**, so a big update can't slow a game down or restart the PC during one. **Resume updates** ends it early. It's the same pause as Settings > Windows Update, and needs **Run as admin**. From the command line: `-PauseUpdates 2`, `-PauseUpdates off`, `-PauseUpdates status`.
+
+On laptops the **FPS check-up** also shows battery health: how much the battery holds now compared with new, from Windows' own battery report.
 
 ### Use less memory and CPU
 
@@ -229,6 +237,9 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Glass clear`, `-Glass frosted` or `-Glass milky` sets the glass taskbar's strength and switches it on.
 - `-RestartTaskbar` restarts the taskbar.
 - `-UseLess on` / `-UseLess off` switch Use less memory and CPU on and off; `-UseLess status` shows the memory meter.
+- `-Games` lists the Steam and Epic games Glow finds; `-Play 'steam://rungameid/620'` plays one with Max FPS.
+- `-PauseUpdates 1` to `5` pauses Windows Update for that many weeks; `-PauseUpdates off` resumes (run as administrator).
+- `-WeeklyClean on` / `off` turns the Sunday clean-up on and off.
 - `-Clean` cleans up junk files and prints how much space it freed.
 - `-RemoveApps list` shows the preinstalled apps Glow can remove; `-RemoveApps Clipchamp,News` or `-RemoveApps all` removes them.
 - `-RestorePoint` makes a Windows restore point (run as administrator).

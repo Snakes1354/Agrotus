@@ -203,6 +203,31 @@ foreach ($id in $script:UseLessIds | Where-Object { @($useLessState.Changed) -no
 }
 Start-Service DiagTrack -ErrorAction SilentlyContinue
 
+Write-Host 'Pause Windows Update, weekly clean-up and games, for real'
+$r = Invoke-Glow @('-PauseUpdates', '1')
+$exp = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' -ErrorAction SilentlyContinue).PauseUpdatesExpiryTime
+Check '-PauseUpdates 1 pauses Windows Update for a week' ($r.Code -eq 0 -and $r.Text -match 'paused until' -and $exp) "exit $($r.Code): $($r.Text) expiry=$exp"
+Write-Host $r.Text
+$r = Invoke-Glow @('-PauseUpdates', 'off')
+Check '-PauseUpdates off resumes' ($r.Code -eq 0 -and $r.Text -match 'not paused') "exit $($r.Code): $($r.Text)"
+$r = Invoke-Glow @('-WeeklyClean', 'on')
+$task = Get-ScheduledTask -TaskPath '\Glow\' -TaskName 'Glow weekly clean-up' -ErrorAction SilentlyContinue
+Check '-WeeklyClean on makes a weekly task' ($r.Code -eq 0 -and $task) "exit $($r.Code): $($r.Text)"
+if ($task) {
+    $run = Start-ScheduledTask -TaskPath '\Glow\' -TaskName 'Glow weekly clean-up'
+    for ($i = 0; $i -lt 60 -and (Get-ScheduledTask -TaskPath '\Glow\' -TaskName 'Glow weekly clean-up').State -eq 'Running'; $i++) { Start-Sleep 2 }
+    Start-Sleep 2
+    $info = Get-ScheduledTaskInfo -TaskPath '\Glow\' -TaskName 'Glow weekly clean-up'
+    Check 'the weekly clean-up task runs' ($info.LastTaskResult -eq 0) "result $($info.LastTaskResult)"
+}
+$r = Invoke-Glow @('-WeeklyClean', 'off')
+Check '-WeeklyClean off removes it' ($r.Code -eq 0 -and -not (Get-ScheduledTask -TaskPath '\Glow\' -TaskName 'Glow weekly clean-up' -ErrorAction SilentlyContinue)) "exit $($r.Code): $($r.Text)"
+$r = Invoke-Glow @('-Games')
+Check '-Games' ($r.Code -eq 0) "exit $($r.Code): $($r.Text)"
+Write-Host $r.Text
+$r = Invoke-Glow @('-Checkup')
+Check '-Checkup still works with the battery check' ($r.Code -eq 0) "exit $($r.Code)"
+
 Write-Host 'Tidy up, for real'
 $junkDir = Join-Path ([IO.Path]::GetTempPath()) 'glow-real-junk'
 New-Item -ItemType Directory -Path $junkDir -Force | Out-Null
