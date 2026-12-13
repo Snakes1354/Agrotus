@@ -1300,8 +1300,14 @@ function Set-DarkSchedule {
 
 # What changed in each version, newest first. Shown on the History page,
 # and once after Glow updates itself.
-$script:GlowVersion = '2026.12.13.2'
+$script:GlowVersion = '2026.12.13.3'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.13.3'; Items = @(
+            'Glow now updates in the background after you sign in and once a day, so it is always the newest version when you open it',
+            'When Glow is open it switches to a new version by itself (unless you have changes waiting)',
+            'The Updates card shows which version you have'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.13.2'; Items = @(
             "Transparency not working? (Window effects): checks battery saver, contrast themes, graphics driver, Remote Desktop, activation and TranslucentTB, fixes what it can and says what's left",
             'Copy report: one click copies what Glow found, to send when asking for help',
@@ -2673,6 +2679,42 @@ function Set-AutoUpdate([bool]$On) {
     $p = Get-UpdatePrefs
     $p.auto = $On
     Save-UpdatePrefs $p
+    try { Sync-UpdateTask } catch { }
+}
+
+# Updates in the background too, so Glow is already the newest version when
+# you open it: a few minutes after you sign in, and once a day.
+$script:UpdateTaskName = 'Glow updates'
+function Register-UpdateTask {
+    $launch = Get-GlowLaunch '-Update'
+    $action = New-ScheduledTaskAction -Execute $launch.File -Argument $launch.Arguments
+    $logon = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+    $logon.Delay = 'PT3M'
+    $daily = New-ScheduledTaskTrigger -Daily -At ([datetime]::ParseExact('13:17', 'HH:mm', $null))
+    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -RunOnlyIfNetworkAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+    Register-ScheduledTask -TaskName $script:UpdateTaskName -TaskPath $script:TaskPath -Action $action `
+        -Trigger @($logon, $daily) -Settings $settings -Description 'Keeps Glow up to date. Made by Glow.' -Force | Out-Null
+}
+function Unregister-UpdateTask {
+    Unregister-ScheduledTask -TaskName $script:UpdateTaskName -TaskPath $script:TaskPath -Confirm:$false -ErrorAction SilentlyContinue
+}
+# Remembers which Glow the task runs, so it is only made again when that changes.
+function Get-UpdateTaskMarker { Join-Path $script:DataDir 'update-task' }
+function Sync-UpdateTask {
+    $marker = Get-UpdateTaskMarker
+    $want = (Get-GlowLaunch '-Update').File + '|' + $script:GlowPath
+    if ((Get-UpdatePrefs).auto) {
+        $have = if (Test-Path -LiteralPath $marker) { (Get-Content -LiteralPath $marker -Raw).Trim() } else { '' }
+        if ($have -eq $want) { return }
+        Register-UpdateTask
+        if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+        Set-Content -LiteralPath $marker -Value $want
+    }
+    elseif (Test-Path -LiteralPath $marker) {
+        Unregister-UpdateTask
+        Remove-Item -LiteralPath $marker -Force
+    }
 }
 
 function New-UpdateClient {
@@ -2851,6 +2893,8 @@ function Remove-GlowExtras {
     if (Get-Schedule) { Set-DarkSchedule; 'Turned off the dark mode schedule.' } else { Unregister-GlowTask }
     if (Test-KeepSettings) { Set-KeepSettings $false; 'Turned off Keep my settings.' } else { Unregister-KeepTask }
     if (Test-WeeklyClean) { Set-WeeklyClean $false; 'Turned off the weekly clean-up.' } else { Unregister-CleanTask }
+    Unregister-UpdateTask
+    Remove-Item -LiteralPath (Get-UpdateTaskMarker) -Force -ErrorAction SilentlyContinue
     $folder = Get-ShortcutFolder
     if ($folder -and (Test-Path -LiteralPath $folder)) {
         foreach ($lnk in @(Get-ChildItem -LiteralPath $folder -Filter 'Glow - *.lnk' -ErrorAction SilentlyContinue)) {
@@ -4973,7 +5017,7 @@ function Invoke-ChooseGpuGame {
 
 function New-UpdateCard {
     param($Window)
-    $shell = New-CardShell 'Updates' 'Glow checks GitHub for a newer version when you open it and installs it by itself. The old version is kept next to it as Glow.ps1.bak.'
+    $shell = New-CardShell 'Updates' "Glow updates itself: a few minutes after you sign in, once a day, and when you open it, even if you never open this page. There's nothing to download. The old version is kept next to it as Glow.ps1.bak."
     $script:UpdateText = [Windows.Controls.TextBlock]::new()
     $script:UpdateText.FontSize = 12
     $script:UpdateText.TextWrapping = 'Wrap'
@@ -5004,7 +5048,7 @@ function Update-UpdateCard {
     elseif ($p.result -eq 'failed') { "Couldn't check $($p.lastCheck): $($p.message)" }
     else { 'Not checked yet.' }
     if (-not $p.auto) { $line = "Automatic updates are off. $line" }
-    $script:UpdateText.Text = $line
+    $script:UpdateText.Text = "You have Glow $script:GlowVersion. $line"
     $script:UpdateText.Foreground = ConvertTo-Brush $(if ($script:UpdateReady) { '#5AC98A' } elseif ($p.result -eq 'failed') { '#F2A65A' } else { '#9A9AB0' })
     if ($script:UpdateRestart) { $script:UpdateRestart.Visibility = if ($script:UpdateReady) { 'Visible' } else { 'Collapsed' } }
 }
@@ -5039,7 +5083,15 @@ function Complete-UpdateCheck {
         Save-UpdateCheck $result
         if ($result -eq 'updated') {
             $script:UpdateReady = $true
-            Set-Status 'A new version of Glow is installed. Click Restart to update in the sidebar to use it.'
+            if ((Get-PendingCount) -eq 0) {
+                # Nothing waiting to be applied: switch to the new version by itself.
+                Set-Status 'Updating Glow to the newest version...'
+                $script:UpdateRestartTimer = [Windows.Threading.DispatcherTimer]::new()
+                $script:UpdateRestartTimer.Interval = [TimeSpan]::FromSeconds(2)
+                $script:UpdateRestartTimer.Add_Tick({ $script:UpdateRestartTimer.Stop(); if ((Get-PendingCount) -eq 0) { Restart-Glow } })
+                $script:UpdateRestartTimer.Start()
+            }
+            else { Set-Status 'A new version of Glow is installed. Apply or undo your changes, then click Restart to update in the sidebar.' }
         }
     }
     catch { Save-UpdateCheck 'failed' $_.Exception.Message }
@@ -6288,6 +6340,7 @@ function Initialize-GlowWindow {
     }
     catch { }
     try { Start-UpdateCheck } catch { }
+    try { Sync-UpdateTask } catch { }
 }
 
 # ---------------------------------------------------------------------------

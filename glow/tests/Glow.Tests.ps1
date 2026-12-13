@@ -81,6 +81,8 @@ function Register-KeepTask { $script:Tasks += 'keep on' }
 function Unregister-KeepTask { $script:Tasks += 'keep off' }
 function Register-CleanTask { $script:Tasks += 'clean on' }
 function Unregister-CleanTask { $script:Tasks += 'clean off' }
+function Register-UpdateTask { $script:Tasks += 'update on' }
+function Unregister-UpdateTask { $script:Tasks += 'update off' }
 function Send-ColorChange { }
 
 # A stand-in for powercfg.
@@ -2059,6 +2061,27 @@ Test 'fix transparency: fixes what Glow can' {
     Assert ((Invoke-GlowCommand -FixGlass 6>$null) -eq 1) 'still broken: exit 1'
     function Get-GlassFacts { GlassFacts @{ BatterySaver = $true } }
     Assert ((Invoke-GlowCommand -FixGlass 6>$null) -eq 0) 'only things for you: exit 0'
+}
+
+Test 'updates: a background task keeps Glow current, made once, removed when turned off' {
+    $script:Tasks = @()
+    Sync-UpdateTask
+    Assert (($script:Tasks -join ',') -eq 'update on') "first: $($script:Tasks -join ',')"
+    Sync-UpdateTask
+    Assert (($script:Tasks -join ',') -eq 'update on') 'not made again while nothing changed'
+    $old = $script:GlowPath
+    $script:GlowPath = Join-Path $script:DataDir 'moved\Glow.ps1'
+    Sync-UpdateTask
+    $script:GlowPath = $old
+    Assert (($script:Tasks -join ',') -eq 'update on,update on') 'made again when Glow moved'
+    Set-AutoUpdate $false
+    Assert ($script:Tasks[-1] -eq 'update off') 'turning automatic updates off removes it'
+    Assert (-not (Test-Path -LiteralPath (Get-UpdateTaskMarker))) 'marker gone'
+    Set-AutoUpdate $true
+    Assert ($script:Tasks[-1] -eq 'update on') 'and back on'
+    [void](Remove-GlowExtras)
+    Assert ($script:Tasks[-1] -eq 'update off' -or $script:Tasks -contains 'update off') 'uninstall removes it'
+    Assert (-not (Test-Path -LiteralPath (Get-UpdateTaskMarker))) 'uninstall removes the marker'
 }
 
 Write-Host ""

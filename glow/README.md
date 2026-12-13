@@ -204,9 +204,9 @@ Windows settings can't add much speed to a game that's already limited by your g
 
 ## Updates
 
-Glow updates itself. When you open it, it checks GitHub in the background for a newer version (at most once an hour). If there is one, it makes sure the download is complete and runs, keeps the old version next to it as `Glow.ps1.bak`, and puts the new one in its place. Click **Restart to update** in the sidebar to use it straight away, or it's simply there the next time you open Glow. Your settings, backup and history aren't touched.
+Glow updates itself, even when it isn't open: a background task checks GitHub a few minutes after you sign in and once a day, and Glow also checks when you open it (at most once an hour). If there's a newer version, it makes sure the download is complete and runs, keeps the old version next to it as `Glow.ps1.bak`, and puts the new one in its place. If Glow is open with no changes waiting, it switches to the new version by itself. Otherwise click **Restart to update** in the sidebar once you've applied or undone your changes. Your settings, backup and history aren't touched.
 
-The **Updates** card on the History page shows when Glow last checked, has **Check now**, and can turn automatic updates off. From the command line: `-Update`.
+The **Updates** card on the History page shows which version you have and when Glow last checked, has **Check now**, and can turn automatic updates off. From the command line: `-Update`.
 
 The installed app updates the same way, so you don't need to download Glow-Setup.exe again. Updates come from `glow/Glow.ps1` on the `main` branch of this repository, so anything pushed there reaches your PC. If you edit Glow.ps1 yourself, turn automatic updates off, or your changes will be replaced.
 

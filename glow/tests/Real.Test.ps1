@@ -293,6 +293,24 @@ Show-Screen 'real-4-taskbar-tweaked'
 Restart-Explorer
 Start-Sleep 8
 
+Write-Host 'Updates in the background, for real (last: it may replace Glow.ps1)'
+$updData = Join-Path $env:LOCALAPPDATA 'Glow'
+Remove-Item -LiteralPath (Join-Path $updData 'update-task') -Force -ErrorAction SilentlyContinue
+$script:DataDir = $updData
+Sync-UpdateTask
+$task = Get-ScheduledTask -TaskPath '\Glow\' -TaskName 'Glow updates' -ErrorAction SilentlyContinue
+Check 'the update task is there' ([bool]$task)
+if ($task) {
+    Remove-Item -LiteralPath (Join-Path $updData 'updates.json') -Force -ErrorAction SilentlyContinue
+    Start-ScheduledTask -TaskPath '\Glow\' -TaskName 'Glow updates'
+    Start-Sleep 3
+    for ($i = 0; $i -lt 60 -and (Get-ScheduledTask -TaskPath '\Glow\' -TaskName 'Glow updates').State -eq 'Running'; $i++) { Start-Sleep 2 }
+    $info = Get-ScheduledTaskInfo -TaskPath '\Glow\' -TaskName 'Glow updates'
+    $prefs = Get-Content -LiteralPath (Join-Path $updData 'updates.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+    Check 'the update task runs and checks GitHub' ($info.LastTaskResult -eq 0 -and $prefs -and $prefs.result -in 'current', 'updated') "result $($info.LastTaskResult), check: $($prefs.result) $($prefs.message)"
+    Write-Host "        background check said: $($prefs.result)"
+}
+
 Write-Host ''
 if ($script:Failed) { Write-Host "$script:Failed of $script:Count real checks failed"; exit 1 }
 Write-Host "All $script:Count real checks passed"

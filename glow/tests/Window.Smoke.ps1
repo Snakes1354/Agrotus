@@ -26,6 +26,8 @@ $script:RealRegisterSchedule = ${function:Register-GlowTask}
 $script:RealUnregisterSchedule = ${function:Unregister-GlowTask}
 $script:RealRegisterClean = ${function:Register-CleanTask}
 $script:RealUnregisterClean = ${function:Unregister-CleanTask}
+$script:RealRegisterUpdate = ${function:Register-UpdateTask}
+$script:RealUnregisterUpdate = ${function:Unregister-UpdateTask}
 
 # --- Stand-ins -------------------------------------------------------------------
 $script:FakeReg = @{}
@@ -66,6 +68,8 @@ function Register-KeepTask { }
 function Unregister-KeepTask { }
 function Register-CleanTask { }
 function Unregister-CleanTask { }
+function Register-UpdateTask { }
+function Unregister-UpdateTask { }
 $script:PowerScheme = '381b4222-f694-41f0-9685-ff5bb260df2e'
 function Get-ActivePowerScheme { $script:PowerScheme }
 function Set-ActivePowerScheme([string]$Guid) { $script:PowerScheme = $Guid }
@@ -539,7 +543,14 @@ Step 'Task Scheduler accepts the real tasks' {
     if ($task.Actions[0].Arguments -notlike '*-Clean -KeepRecycleBin*') { throw "clean task runs: $($task.Actions[0].Arguments)" }
     & $script:RealUnregisterClean
     if (Get-ScheduledTask -TaskPath $script:TaskPath -TaskName $script:CleanTaskName -ErrorAction SilentlyContinue) { throw 'clean task not removed' }
-    Note 'Task Scheduler took all three tasks and removed them again.'
+    & $script:RealRegisterUpdate
+    $task = Get-ScheduledTask -TaskPath $script:TaskPath -TaskName $script:UpdateTaskName
+    $kinds = @($task.Triggers | ForEach-Object { $_.CimClass.CimClassName }) -join ','
+    if ($kinds -ne 'MSFT_TaskLogonTrigger,MSFT_TaskDailyTrigger') { throw "update task triggers: $kinds" }
+    if ($task.Actions[0].Arguments -notlike '*-Update*') { throw "update task runs: $($task.Actions[0].Arguments)" }
+    & $script:RealUnregisterUpdate
+    if (Get-ScheduledTask -TaskPath $script:TaskPath -TaskName $script:UpdateTaskName -ErrorAction SilentlyContinue) { throw 'update task not removed' }
+    Note 'Task Scheduler took all four tasks and removed them again.'
 }
 
 Step 'graphics card for a game' {
@@ -564,6 +575,8 @@ Step 'copy check-up results' {
 }
 
 Step 'update check reaches GitHub and checks the download' {
+    # A new version restarts Glow by itself; here it only notes that it would.
+    function script:Restart-Glow { $script:SmokeRestarted = $true }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($script:UpdateTask -and $clock.Elapsed.TotalSeconds -lt 30) { Wait-Ui; Start-Sleep -Milliseconds 200; Complete-UpdateCheck }
     $p = Get-UpdatePrefs
