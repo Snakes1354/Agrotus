@@ -1466,7 +1466,7 @@ Test 'command line: -Glass picks the glass strength on Windows 10' {
 }
 
 Test 'new options turn on and off cleanly' {
-    foreach ($id in 'taskbar-no-show-desktop', 'explorer-no-gallery', 'explorer-no-home', 'alt-tab-windows-only', 'start-no-account-nags', 'drive-letters-first', 'explorer-no-onedrive', 'no-snap-bar', 'faster-previews', 'classic-alt-tab') {
+    foreach ($id in 'taskbar-no-show-desktop', 'explorer-no-gallery', 'explorer-no-home', 'alt-tab-windows-only', 'start-no-account-nags', 'drive-letters-first', 'explorer-no-onedrive', 'no-snap-bar', 'no-shake-minimize', 'faster-previews', 'classic-alt-tab') {
         $t = Tweak $id
         Assert ([bool]$t) "missing $id"
         Assert (-not (Get-TweakState $t)) "$id should start off"

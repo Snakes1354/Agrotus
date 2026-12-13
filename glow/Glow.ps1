@@ -758,6 +758,11 @@ function Get-StaticTweaks {
             -Description "Dragging a window to the top of the screen no longer drops down the snap layouts bar, so you can move windows around freely. Win+Z still shows the layouts." `
             -Settings @(New-Setting $adv 'EnableSnapBar' 0 1)
 
+        New-Tweak -Id 'no-shake-minimize' -Group Handy `
+            -Title 'No shake to minimize' `
+            -Description 'Shaking a window by its title bar while you drag it no longer minimizes every other window, so a quick drag in a hurry never hides your game or work.' `
+            -Settings @(New-Setting $adv 'DisallowShaking' 1 $null)
+
         New-Tweak -Id 'alt-tab-windows-only' -Group Handy `
             -Title 'Alt+Tab shows only windows' `
             -Description 'No Edge browser tabs mixed in when you switch with Alt+Tab, so you get back to your game or app faster.' `

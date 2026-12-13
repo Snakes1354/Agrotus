@@ -110,6 +110,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - Alt+Tab shows only windows, without Edge browser tabs mixed in
 - **Keyboard shortcuts:** a card listing Glow's keys; press **F1** anywhere in Glow to see it
 - No snap bar dropping down when you drag a window to the top of the screen *(11)*
+- No shake to minimize: shaking a window while you drag it no longer minimizes all the others
 - Drive letters first in File Explorer: "C: Windows" instead of "Windows (C:)"
 - **Windows settings:** buttons that open Display, Colors, Taskbar, Sound, Startup apps, Graphics, Game Mode, Storage and Windows Update
 - **Restart the taskbar:** fixes a stuck taskbar or Start menu (also in the taskbar right-click menu, and `-RestartTaskbar`)
