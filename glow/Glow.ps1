@@ -2206,7 +2206,7 @@ function Get-DiskUsage {
     foreach ($place in $Places) {
         foreach ($d in @(Get-ChildItem -LiteralPath $place.Path -Directory -Force -ErrorAction SilentlyContinue)) {
             if ($place.Skip -contains $d.Name -or ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
-            $dirs += $d.FullName
+            $dirs += ($d.FullName -replace '(?<=.)\\{2,}', '\')
         }
     }
     $sizes = @(Get-FolderSizes $dirs)
@@ -5968,7 +5968,7 @@ function Invoke-UpdateTickedApps {
 # --- What's using my disk ---------------------------------------------------------------------
 function New-DiskCard {
     param($Window)
-    $shell = New-CardShell "What's using my disk" 'The biggest folders: your own folders, app data, programs and Steam games. Open shows the folder; delete things there yourself if you no longer need them. Looking takes a minute on a full disk.'
+    $shell = New-CardShell "What's using my disk" 'The biggest folders: your own folders, app data, programs and Steam games. Open shows the folder; delete things there yourself if you no longer need them. Looking can take a few minutes on a full disk; Glow keeps working meanwhile.'
     $find = New-SmallButton $Window 'Look'
     $find.Add_Click({ Invoke-DiskUsage })
     [void]$shell.Panel.Children.Add((New-CardRow @($find)))
@@ -5978,7 +5978,7 @@ function New-DiskCard {
 }
 function Invoke-DiskUsage {
     $script:DiskPanel.Children.Clear()
-    Set-Status 'Adding up folder sizes in the background...'
+    Set-Status 'Adding up folder sizes in the background. This can take a few minutes on a full disk.'
     try {
         Start-GlowJob '-DiskUsage' (Get-JobFile 'disk-usage') {
             param($data, $code)
