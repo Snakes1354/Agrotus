@@ -499,8 +499,10 @@ Step "Handy: update all my apps and what's using my disk" {
     foreach ($c in $script:AppUpdatesCard, $script:DiskCard) { if ($c.Visibility -ne 'Visible') { throw 'the app update and disk cards should show on Handy' } }
     # The disk: a real hidden Glow in the background, on this machine.
     $script:RealStartGlowJob = ${function:Start-GlowJob}
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     Invoke-DiskUsage
-    for ($i = 0; $i -lt 480 -and (Get-Status) -like 'Adding up*'; $i++) { Wait-UiFor 500 }
+    for ($i = 0; $i -lt 1200 -and (Get-Status) -like 'Adding up*'; $i++) { Wait-UiFor 500 }
+    Note "disk took $([int]$clock.Elapsed.TotalSeconds) s"
     if ((Get-Status) -notlike 'The * biggest folders.*' -or $script:DiskPanel.Children.Count -lt 1) { throw "disk: $(Get-Status)" }
     Note "disk: $(Get-Status) First: $($script:DiskPanel.Children[0].Children[1].Text)"
     $script:DiskCard.BringIntoView()

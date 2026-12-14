@@ -2176,6 +2176,11 @@ function Get-FolderSize([string]$Path) {
     foreach ($f in @(Get-JunkFiles -Paths @($Path) -Before ([datetime]::MaxValue))) { $total += $f.Length }
     $total
 }
+function Get-FolderSizes([string[]]$Paths) {
+    if (-not $Paths) { return @() }
+    if ((Initialize-Native) -and ('GlowNative.Win32' -as [type])) { return @([GlowNative.Win32]::FolderSizes($Paths) | ForEach-Object { [double]$_ }) }
+    @($Paths | ForEach-Object { Get-FolderSize $_ })
+}
 # The folders whose contents are worth sizing up, one level down from each.
 function Get-DiskPlaces {
     $u = [string]$env:USERPROFILE
@@ -2197,13 +2202,17 @@ function Get-DiskPlaces {
 # The biggest folders: @{ Path; Bytes }, biggest first.
 function Get-DiskUsage {
     param($Places = @(Get-DiskPlaces), [int]$Top = 20, [double]$AtLeast = 200MB)
-    $rows = @()
+    $dirs = @()
     foreach ($place in $Places) {
         foreach ($d in @(Get-ChildItem -LiteralPath $place.Path -Directory -Force -ErrorAction SilentlyContinue)) {
             if ($place.Skip -contains $d.Name -or ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
-            $size = Get-FolderSize $d.FullName
-            if ($size -ge $AtLeast) { $rows += [pscustomobject]@{ Path = $d.FullName; Bytes = $size } }
+            $dirs += $d.FullName
         }
+    }
+    $sizes = @(Get-FolderSizes $dirs)
+    $rows = @()
+    for ($i = 0; $i -lt $dirs.Count; $i++) {
+        if ($sizes[$i] -ge $AtLeast) { $rows += [pscustomobject]@{ Path = $dirs[$i]; Bytes = $sizes[$i] } }
     }
     $rows | Sort-Object Bytes -Descending | Select-Object -First $Top
 }
@@ -3684,15 +3693,53 @@ namespace GlowNative {
         struct COMPOSITIONDATA { public int Attribute; public IntPtr Data; public int Size; }
         // Bytes in a folder and everything under it. Linked folders are skipped
         // and folders Windows won't open are left out, so it never fails.
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct FINDDATA {
+            public uint Attributes;
+            public uint C1, C2, A1, A2, W1, W2;
+            public uint SizeHigh, SizeLow, R0, R1;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string Alt;
+        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr FindFirstFileExW(string name, int infoLevel, out FINDDATA data, int searchOp, IntPtr filter, int flags);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern bool FindNextFileW(IntPtr handle, out FINDDATA data);
+        [DllImport("kernel32.dll")]
+        static extern bool FindClose(IntPtr handle);
+        // Adds up a folder the fast way (basic info, large fetch), never
+        // following links, so a folder is never counted twice.
         public static long FolderSize(string path) {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) { return SlowFolderSize(path); }
+            long total = 0;
+            System.Collections.Generic.Stack<string> stack = new System.Collections.Generic.Stack<string>();
+            stack.Push(path.StartsWith(@"\\") ? path : @"\\?\" + path);
+            while (stack.Count > 0) {
+                string dir = stack.Pop();
+                FINDDATA d;
+                IntPtr h = FindFirstFileExW(dir + @"\*", 1, out d, 0, IntPtr.Zero, 2);
+                if (h == new IntPtr(-1)) { continue; }
+                try {
+                    do {
+                        if ((d.Attributes & 0x400) != 0) { continue; }
+                        if ((d.Attributes & 0x10) != 0) {
+                            if (d.Name != "." && d.Name != "..") { stack.Push(dir + @"\" + d.Name); }
+                        } else {
+                            total += ((long)d.SizeHigh << 32) | d.SizeLow;
+                        }
+                    } while (FindNextFileW(h, out d));
+                } finally { FindClose(h); }
+            }
+            return total;
+        }
+        static long SlowFolderSize(string path) {
             long total = 0;
             System.Collections.Generic.Stack<string> stack = new System.Collections.Generic.Stack<string>();
             stack.Push(path);
             while (stack.Count > 0) {
                 string dir = stack.Pop();
                 try {
-                    System.IO.DirectoryInfo info = new System.IO.DirectoryInfo(dir);
-                    foreach (System.IO.FileSystemInfo item in info.EnumerateFileSystemInfos()) {
+                    foreach (System.IO.FileSystemInfo item in new System.IO.DirectoryInfo(dir).EnumerateFileSystemInfos()) {
                         if ((item.Attributes & System.IO.FileAttributes.ReparsePoint) != 0) { continue; }
                         System.IO.FileInfo file = item as System.IO.FileInfo;
                         if (file != null) { total += file.Length; } else { stack.Push(item.FullName); }
@@ -3700,6 +3747,14 @@ namespace GlowNative {
                 } catch { }
             }
             return total;
+        }
+        // Several folders at once: disks answer faster with a few asks in flight.
+        public static long[] FolderSizes(string[] paths) {
+            long[] sizes = new long[paths.Length];
+            System.Threading.Tasks.ParallelOptions o = new System.Threading.Tasks.ParallelOptions();
+            o.MaxDegreeOfParallelism = 8;
+            System.Threading.Tasks.Parallel.For(0, paths.Length, o, i => { sizes[i] = FolderSize(paths[i]); });
+            return sizes;
         }
 
         [StructLayout(LayoutKind.Sequential)]
