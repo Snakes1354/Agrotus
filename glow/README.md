@@ -188,6 +188,12 @@ The **Use less memory and CPU** card in Gaming has a live meter: how much memory
 
 Widgets and the telemetry service need **Run as admin**. The meter then shows how it compares with before. Some of the saving only shows after a restart, and memory use always goes up and down with what you have open. **Put it back** (or **Undo all**) switches back on exactly what Use less switched off. Each of these is also an option of its own that you can switch on and off. From the command line: `-UseLess on`, `-UseLess off`, `-UseLess status`.
 
+### What's slowing me down, and in-game overlays
+
+**What's slowing me down** (Gaming) lists the apps using the most memory and CPU right now. All of an app's windows and helpers are counted together (all the Chrome parts as one Chrome). **Close** closes an app the normal way first, so it can save. Parts of Windows that must keep running are never listed.
+
+**In-game overlays** (Gaming) switches the Steam overlay off or on in every Steam account on the PC. Steam closes while it changes and opens again afterwards. The card also switches off the Xbox Game Bar and closes overlay apps that are running, such as MSI Afterburner, RivaTuner and Overwolf. Discord's overlay can only be switched off inside Discord: User Settings > Game Overlay.
+
 ### What to expect from the gaming options
 
 Windows settings can't add much speed to a game that's already limited by your graphics card. They help most when something is taking resources in the background (recording, a moving wallpaper, background apps) or when the PC is saving power. Glow leaves out popular "FPS boost" tweaks that don't work on current Windows or that trade away security.
@@ -201,6 +207,10 @@ Windows settings can't add much speed to a game that's already limited by your g
 - **Right-click** an option to put just that one back the way it was before Glow, or to copy its id for the command line.
 - Glow remembers its size, position and the section you had open.
 - Keyboard shortcuts: **Ctrl+1** to **Ctrl+9** open the sections, **Ctrl+Enter** apply, **Ctrl+S** save setup, **Ctrl+O** load setup, **Ctrl+F** search, **Esc** clears the search.
+
+- **Update all my apps** finds newer versions of the apps on your PC (Discord, Chrome, Steam, 7-Zip and many more) through Windows' own winget, and updates the ones you tick, in the background.
+- **What's using my disk** lists the biggest folders: your own folders, app data, programs and Steam games. **Open** shows a folder.
+- **How fast Windows starts** (Startup) shows how long Windows took to start, the average of the last few starts, and which apps or drivers slowed it down most. It needs **Run as admin**.
 
 ## Updates
 
@@ -255,6 +265,9 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Games` lists the Steam and Epic games Glow finds; `-Play 'steam://rungameid/620'` plays one with Max FPS.
 - `-PauseUpdates 1` to `5` pauses Windows Update for that many weeks; `-PauseUpdates off` resumes (run as administrator).
 - `-WeeklyClean on` / `off` turns the Sunday clean-up on and off.
+- `-Hogs` lists the busiest apps; `-SteamOverlay on|off|status` switches the Steam overlay.
+- `-UpdateApps list` shows apps with a newer version; `-UpdateApps all` (or ids, comma-separated) updates them.
+- `-DiskUsage` lists the biggest folders; `-StartupReport` shows how fast Windows starts (run as administrator).
 - `-Clean` cleans up junk files and prints how much space it freed.
 - `-RemoveApps list` shows the preinstalled apps Glow can remove; `-RemoveApps Clipchamp,News` or `-RemoveApps all` removes them.
 - `-RestorePoint` makes a Windows restore point (run as administrator).

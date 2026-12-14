@@ -2084,6 +2084,124 @@ Test 'updates: a background task keeps Glow current, made once, removed when tur
     Assert (-not (Test-Path -LiteralPath (Get-UpdateTaskMarker))) 'uninstall removes the marker'
 }
 
+Test "what's slowing me down: groups an app's parts, measures CPU, never lists Windows" {
+    $before = @{
+        '1' = [pscustomobject]@{ Name = 'chrome'; Memory = 300MB; Cpu = 10.0; Title = '' }
+        '2' = [pscustomobject]@{ Name = 'chrome'; Memory = 500MB; Cpu = 5.0; Title = 'Tab' }
+        '3' = [pscustomobject]@{ Name = 'Discord'; Memory = 400MB; Cpu = 1.0; Title = '' }
+        '4' = [pscustomobject]@{ Name = 'svchost'; Memory = 900MB; Cpu = 50.0; Title = '' }
+    }
+    $after = @{
+        '1' = [pscustomobject]@{ Name = 'chrome'; Memory = 300MB; Cpu = 11.0; Title = '' }
+        '2' = [pscustomobject]@{ Name = 'chrome'; Memory = 500MB; Cpu = 6.0; Title = 'Tab' }
+        '3' = [pscustomobject]@{ Name = 'Discord'; Memory = 400MB; Cpu = 1.0; Title = '' }
+        '4' = [pscustomobject]@{ Name = 'svchost'; Memory = 900MB; Cpu = 60.0; Title = '' }
+        '5' = [pscustomobject]@{ Name = 'game'; Memory = 100MB; Cpu = 0.0; Title = '' }
+    }
+    $hogs = @(Get-ResourceHogs -Before $before -After $after -Seconds 1 -Cores 4)
+    Assert (($hogs.Name -join ',') -eq 'chrome,Discord,game') "order: $($hogs.Name -join ',')"
+    Assert ($hogs[0].Count -eq 2 -and $hogs[0].Memory -eq 800MB) 'chrome parts together'
+    Assert ($hogs[0].CpuPercent -eq 50) "chrome cpu: $($hogs[0].CpuPercent)"
+    $threw = ''
+    try { [void](Stop-App 'explorer') } catch { $threw = $_.Exception.Message }
+    Assert ($threw -like '*part of Windows*') "message: $threw"
+}
+
+Test 'overlays: Steam overlay read and switched in every account, with Steam closed first' {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $a = Join-Path $script:DataDir 'a.vdf'
+    $b = Join-Path $script:DataDir 'b.vdf'
+    Set-Content -LiteralPath $a -Value "`"UserLocalConfigStore`"`n{`n`t`"system`"`n`t{`n`t`t`"EnableGameOverlay`"`t`t`"1`"`n`t}`n}"
+    Set-Content -LiteralPath $b -Value "`"UserLocalConfigStore`"`n{`n`t`"friends`"`n`t{`n`t}`n}"
+    Assert ((Get-SteamOverlay -Files @($a, $b)) -eq $true) 'on (missing means on)'
+    function Test-SteamRunning { $false }
+    Set-SteamOverlay -On $false -Files @($a, $b)
+    Assert ((Get-SteamOverlay -Files @($a, $b)) -eq $false) 'off in both'
+    Assert ((Get-Content -LiteralPath $b -Raw) -match '"system"\s*\{\s*"EnableGameOverlay"\s+"0"') "added: $(Get-Content -LiteralPath $b -Raw)"
+    Assert (Test-Path -LiteralPath "$a.glow-bak") 'backup kept'
+    Set-SteamOverlay -On $true -Files @($a, $b)
+    Assert ((Get-SteamOverlay -Files @($a, $b)) -eq $true) 'back on'
+    Assert ($null -eq (Get-SteamOverlay -Files @())) 'no Steam'
+    $with = Set-SteamOverlayText "`"x`"`n{`n`t`"system`"`n`t{`n`t}`n}" $false
+    Assert ($with -match '"system"\s*\{\s*"EnableGameOverlay"\s+"0"') "into system: $with"
+}
+
+Test 'update all my apps: reads the winget table' {
+    $out = @(
+        "   - `r   \ `r",
+        'Name                     Id                         Version   Available  Source',
+        '-------------------------------------------------------------------------------',
+        'Discord                  Discord.Discord            1.0.9150  1.0.9170   winget',
+        'Mozilla Firefox (x64 en) Mozilla.Firefox            131.0     133.0.3    winget',
+        '7-Zip 23.01 (x64)        7zip.7zip                  23.01     24.08      winget',
+        '3 upgrades available.',
+        '',
+        'The following packages have an upgrade available, but require explicit targeting for upgrade:',
+        'Name  Id        Version Available',
+        '----------------------------------',
+        'Foo   Foo.Bar   1       2'
+    )
+    $apps = @(ConvertFrom-WingetTable $out)
+    Assert (($apps.Id -join ',') -eq 'Discord.Discord,Mozilla.Firefox,7zip.7zip') "ids: $($apps.Id -join ',')"
+    Assert ($apps[1].Name -eq 'Mozilla Firefox (x64 en)' -and $apps[1].Version -eq '131.0' -and $apps[1].Available -eq '133.0.3') "firefox: $($apps[1] | Out-String)"
+    Assert (@(ConvertFrom-WingetTable @('No installed package found matching input criteria.')).Count -eq 0) 'nothing to update'
+    $script:Calls = @()
+    function Invoke-Winget([string[]]$Arguments) {
+        $script:Calls += ($Arguments -join ' ')
+        if ($Arguments[0] -eq 'upgrade' -and $Arguments.Count -le 3) { return [pscustomobject]@{ Code = 0; Lines = $out } }
+        [pscustomobject]@{ Code = $(if ($Arguments -contains '7zip.7zip') { 5 } else { 0 }); Lines = @() }
+    }
+    $r = Update-Apps -Ids 'all'
+    Assert (($r.Updated -join ',') -eq 'Discord.Discord,Mozilla.Firefox') "updated: $($r.Updated -join ',')"
+    Assert ($r.Failed.Count -eq 1 -and $r.Failed[0] -like '7zip.7zip*') "failed: $($r.Failed -join ',')"
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $file = Join-Path $script:DataDir 'out.json'
+    Assert ((Invoke-GlowCommand -UpdateApps list -OutFile $file 6>$null) -eq 0) '-UpdateApps list'
+    Assert (@((Get-Content -LiteralPath $file -Raw | ConvertFrom-Json).Apps).Count -eq 3) 'list saved for the window'
+}
+
+Test "what's using my disk: the biggest folders first" {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $root = Join-Path $script:DataDir 'disk'
+    foreach ($d in 'Big', 'Small', 'Skipped') { New-Item -ItemType Directory -Path (Join-Path $root $d) -Force | Out-Null }
+    [IO.File]::WriteAllBytes((Join-Path $root 'Big\a.bin'), (New-Object byte[] 3000))
+    [IO.File]::WriteAllBytes((Join-Path $root 'Small\b.bin'), (New-Object byte[] 1000))
+    [IO.File]::WriteAllBytes((Join-Path $root 'Skipped\c.bin'), (New-Object byte[] 9000))
+    $rows = @(Get-DiskUsage -Places @([pscustomobject]@{ Path = $root; Skip = @('Skipped') }) -AtLeast 500)
+    Assert ((($rows | ForEach-Object { Split-Path -Leaf $_.Path }) -join ',') -eq 'Big,Small') "rows: $(($rows | ForEach-Object Path) -join ',')"
+    Assert ($rows[0].Bytes -eq 3000) "size: $($rows[0].Bytes)"
+}
+
+Test 'how fast Windows starts: start times and what slowed it' {
+    $r = Get-StartupReport -IsAdmin $false
+    Assert ($r.Error -like '*Run as admin*') "non-admin: $($r.Error)"
+    function New-BootEvent([datetime]$When, [hashtable]$Data) {
+        $xml = '<Event><EventData>' + (($Data.Keys | ForEach-Object { "<Data Name=`"$_`">$($Data[$_])</Data>" }) -join '') + '</EventData></Event>'
+        $e = [pscustomobject]@{ TimeCreated = $When; Xml = $xml }
+        $e | Add-Member -MemberType ScriptMethod -Name ToXml -Value { $this.Xml }
+        $e
+    }
+    function Get-BootEvents([int[]]$Ids, [int]$Max) {
+        if ($Ids -contains 100) {
+            New-BootEvent (Get-Date '2026-12-14 09:00') @{ BootTime = '45200' }
+            New-BootEvent (Get-Date '2026-12-12 09:00') @{ BootTime = '30800' }
+        }
+        else {
+            New-BootEvent (Get-Date '2026-12-14 09:00') @{ FriendlyName = 'Discord'; DegradationTime = '3100' }
+            New-BootEvent (Get-Date '2026-12-13 09:00') @{ FriendlyName = 'Discord'; DegradationTime = '2000' }
+            New-BootEvent (Get-Date '2026-12-14 09:00') @{ FileName = 'nvlddmkm.sys'; DegradationTime = '1200' }
+            New-BootEvent (Get-Date '2026-11-01 09:00') @{ FriendlyName = 'Old'; DegradationTime = '9000' }
+        }
+    }
+    $r = Get-StartupReport -IsAdmin $true
+    Assert (-not $r.Error -and $r.Starts.Count -eq 2 -and $r.Starts[0].Seconds -eq 45.2) "starts: $($r.Starts | Out-String)"
+    Assert ((($r.Slow | ForEach-Object Name) -join ',') -eq 'Discord,nvlddmkm.sys') "slow: $(($r.Slow | ForEach-Object Name) -join ',')"
+    $text = Format-StartupReport $r 7
+    Assert ($text -like '*45.2 seconds*average of the last 2 starts is 38 seconds*That is normal*Discord (+3.1 s), nvlddmkm.sys (+1.2 s)*7 apps start*') "text: $text"
+    function Get-BootEvents([int[]]$Ids, [int]$Max) { throw 'No events were found' }
+    Assert ((Get-StartupReport -IsAdmin $true).Error -like "*hasn't recorded*") 'no records yet'
+}
+
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green

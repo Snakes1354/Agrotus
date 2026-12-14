@@ -120,6 +120,17 @@ function Save-Picture([string]$Name) {
 
 function Get-Status { [string]$script:StatusText.Text }
 
+# Lets the window run (timers included) for a while.
+function Wait-UiFor([int]$Milliseconds) {
+    $frame = [Windows.Threading.DispatcherFrame]::new()
+    $t = [Windows.Threading.DispatcherTimer]::new()
+    $t.Interval = [TimeSpan]::FromMilliseconds($Milliseconds)
+    $t.Tag = $frame
+    $t.Add_Tick({ param($src, $e) $src.Stop(); $src.Tag.Continue = $false })
+    $t.Start()
+    [Windows.Threading.Dispatcher]::PushFrame($frame)
+}
+
 function Step([string]$Name, [scriptblock]$Body) {
     try { & $Body; Write-Host "  ok    $Name" }
     catch { Problem "$Name failed: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)" }
@@ -445,6 +456,91 @@ Step 'Handy: clean up junk, preinstalled apps, restore point' {
     Invoke-MakeRestorePoint
     $script:IsAdmin = $wasAdmin
     if ((Get-Status) -notlike '*Run as admin*') { throw "status: $(Get-Status)" }
+}
+
+Step "what's slowing me down and in-game overlays" {
+    $script:Window.FindName('NavGaming').IsChecked = $true
+    Wait-Ui
+    foreach ($c in $script:HogsCard, $script:OverlaysCard) { if ($c.Visibility -ne 'Visible') { throw 'the hogs and overlays cards should show on Gaming' } }
+    # Really, on this machine.
+    Invoke-ShowHogs
+    if ($script:HogsPanel.Children.Count -lt 1) { throw "busy apps listed: $($script:HogsPanel.Children.Count) ($(Get-Status))" }
+    $first = [string]$script:HogsPanel.Children[0].Children[1].Text
+    if ($first -notmatch 'memory, [\d.]+% CPU') { throw "line: $first" }
+    if (@($script:HogsPanel.Children | ForEach-Object { $_.Children[1].Text }) -match '^(explorer|svchost|csrss|dwm)\b') { throw 'parts of Windows should never be listed' }
+    $script:HogsCard.BringIntoView()
+    Wait-Ui
+    Save-Picture '11e-slowing-me-down'
+    # Overlays, with Steam stood in.
+    $script:SmokeSteam = $true
+    function script:Get-SteamOverlay { $script:SmokeSteam }
+    function script:Set-SteamOverlay([bool]$On) { $script:SmokeSteam = $On }
+    Update-OverlaysCard
+    $line = $script:OverlaysPanel.Children[0]
+    if ($line.Children[1].Text -ne 'Steam overlay: on') { throw "steam line: $($line.Children[1].Text)" }
+    $line.Children[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    if ($script:SmokeSteam -or $script:OverlaysPanel.Children[0].Children[1].Text -ne 'Steam overlay: off') { throw "after: $(Get-Status)" }
+    $bar = $script:OverlaysPanel.Children[1]
+    if ($bar.Children[1].Text -notlike 'Xbox Game Bar*') { throw "bar line: $($bar.Children[1].Text)" }
+    $wasOff = $bar.Children[1].Text -like '*: off'
+    $bar.Children[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    if ((Get-TweakState (Get-Tweak 'no-xbox-button')) -eq $wasOff) { throw "the Game Bar switch didn't change: $(Get-Status)" }
+    $script:OverlaysCard.BringIntoView()
+    Wait-Ui
+    Save-Picture '11f-overlays'
+    $script:OverlaysPanel.Children[1].Children[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    if ((Get-TweakState (Get-Tweak 'no-xbox-button')) -ne $wasOff) { throw 'the Game Bar switch should go back' }
+    Remove-Item function:script:Get-SteamOverlay, function:script:Set-SteamOverlay
+}
+
+Step "Handy: update all my apps and what's using my disk" {
+    $script:Window.FindName('NavHandy').IsChecked = $true
+    Wait-Ui
+    foreach ($c in $script:AppUpdatesCard, $script:DiskCard) { if ($c.Visibility -ne 'Visible') { throw 'the app update and disk cards should show on Handy' } }
+    # The disk: a real hidden Glow in the background, on this machine.
+    $script:RealStartGlowJob = ${function:Start-GlowJob}
+    Invoke-DiskUsage
+    for ($i = 0; $i -lt 480 -and (Get-Status) -like 'Adding up*'; $i++) { Wait-UiFor 500 }
+    if ((Get-Status) -notlike 'The * biggest folders.*' -or $script:DiskPanel.Children.Count -lt 1) { throw "disk: $(Get-Status)" }
+    Note "disk: $(Get-Status) First: $($script:DiskPanel.Children[0].Children[1].Text)"
+    $script:DiskCard.BringIntoView()
+    Wait-Ui
+    Save-Picture '12d-disk'
+    # Apps: winget stood in, so nothing really updates here.
+    $script:SmokeJobs = @()
+    function script:Start-GlowJob([string]$Arguments, [string]$OutFile, [scriptblock]$OnDone) {
+        $script:SmokeJobs += $Arguments
+        if ($Arguments -eq '-UpdateApps list') {
+            $data = [pscustomobject]@{ Apps = @(
+                    [pscustomobject]@{ Name = 'Discord'; Id = 'Discord.Discord'; Version = '1.0.9150'; Available = '1.0.9170' }
+                    [pscustomobject]@{ Name = '7-Zip 23.01 (x64)'; Id = '7zip.7zip'; Version = '23.01'; Available = '24.08' }) }
+            & $OnDone $data 0
+        }
+        else { & $OnDone ([pscustomobject]@{ Updated = @('7zip.7zip'); Failed = @() }) 0 }
+    }
+    Invoke-FindAppUpdates
+    if ($script:AppUpdatesPanel.Children.Count -ne 2 -or -not $script:AppUpdateButton.IsEnabled) { throw "apps: $(Get-Status)" }
+    $script:AppUpdatesPanel.Children[0].IsChecked = $false
+    $script:AppUpdatesCard.BringIntoView()
+    Wait-Ui
+    Save-Picture '12e-update-apps'
+    Invoke-UpdateTickedApps
+    if ($script:SmokeJobs[1] -ne '-UpdateApps 7zip.7zip') { throw "jobs: $($script:SmokeJobs -join ' | ')" }
+    if ((Get-Status) -ne 'Updated 1 apps.') { throw "status: $(Get-Status)" }
+    Remove-Item function:script:Start-GlowJob
+}
+
+Step 'how fast Windows starts' {
+    $script:Window.FindName('NavStartup').IsChecked = $true
+    Wait-Ui
+    if ($script:StartupReportCard.Visibility -ne 'Visible') { throw 'the startup speed card should show on Startup' }
+    Invoke-StartupReport
+    $text = $script:StartupReportText.Text
+    if ($text -notlike 'Windows took *' -and $text -notlike '*admin*' -and $text -notlike "*hasn't recorded*") { throw "report: $text" }
+    Note "startup: $text"
+    $script:StartupReportCard.BringIntoView()
+    Wait-Ui
+    Save-Picture '13b-startup-speed'
 }
 
 Step 'share a setup code and paste it back' {

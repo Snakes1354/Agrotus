@@ -116,6 +116,19 @@
 .PARAMETER FixGlass
     Checks everything that can stop transparency and the see-through taskbar
     from showing, fixes what Glow can, and prints a report.
+.PARAMETER Hogs
+    Lists the apps using the most memory and CPU right now.
+.PARAMETER SteamOverlay
+    'on', 'off' or 'status' for Steam's in-game overlay (Steam restarts).
+.PARAMETER UpdateApps
+    'list' shows apps with a newer version (winget); ids (comma-separated)
+    or 'all' updates them.
+.PARAMETER DiskUsage
+    Lists the biggest folders.
+.PARAMETER StartupReport
+    How long Windows took to start and what slowed it (needs administrator).
+.PARAMETER OutFile
+    With -UpdateApps or -DiskUsage: also writes the result as JSON here.
 .PARAMETER NoRestart
     With -Recommended, -Load or -Undo: don't restart the taskbar afterwards.
 
@@ -161,6 +174,12 @@ param(
     [string]$PauseUpdates,
     [switch]$Games,
     [switch]$FixGlass,
+    [switch]$Hogs,
+    [string]$SteamOverlay,
+    [string]$UpdateApps,
+    [switch]$DiskUsage,
+    [switch]$StartupReport,
+    [string]$OutFile,
     [switch]$NoRestart,
     [switch]$NoGui
 )
@@ -1300,8 +1319,17 @@ function Set-DarkSchedule {
 
 # What changed in each version, newest first. Shown on the History page,
 # and once after Glow updates itself.
-$script:GlowVersion = '2026.12.13.3'
+$script:GlowVersion = '2026.12.14.1'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.14.1'; Items = @(
+            "What's slowing me down (Gaming): the busiest apps right now, with Close",
+            'In-game overlays (Gaming): Steam overlay and Xbox Game Bar on or off, and close running overlay apps',
+            'Update all my apps (Handy): newer versions of your apps, updated with one click',
+            "What's using my disk (Handy): the biggest folders, with Open",
+            'How fast Windows starts (Startup): start time and what slowed it down',
+            'Command line: -Hogs, -SteamOverlay, -UpdateApps, -DiskUsage, -StartupReport'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.13.3'; Items = @(
             'Glow now updates in the background after you sign in and once a day, so it is always the newest version when you open it',
             'When Glow is open it switches to a new version by itself (unless you have changes waiting)',
@@ -1973,6 +2001,277 @@ function Format-GlassReport($Facts, $Problems) {
         $lines += "$mark $($p.Text)"
     }
     $lines -join "`r`n"
+}
+
+# --- What's slowing me down: the apps using the most memory and CPU ------------
+# Parts of Windows that must keep running: never listed, never closed.
+$script:ProtectedProcesses = @('Idle', 'System', 'Registry', 'smss', 'csrss', 'wininit', 'winlogon', 'services', 'lsass', 'lsaiso',
+    'svchost', 'dwm', 'explorer', 'fontdrvhost', 'sihost', 'ctfmon', 'Memory Compression', 'MemCompression', 'audiodg', 'conhost',
+    'RuntimeBroker', 'StartMenuExperienceHost', 'ShellExperienceHost', 'SearchHost', 'TextInputHost', 'SecurityHealthService',
+    'MsMpEng', 'NisSrv', 'spoolsv', 'WmiPrvSE', 'dllhost', 'taskhostw', 'SystemSettings', 'LockApp', 'smartscreen', 'Secure System',
+    'vmmem', 'vmmemWSL', 'wudfhost', 'WUDFHost', 'dasHost', 'SgrmBroker', 'MpDefenderCoreService', 'TranslucentTB')
+function Get-ProcessSample {
+    $sample = @{}
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+        $cpu = 0.0
+        try { $cpu = [double]$p.TotalProcessorTime.TotalSeconds } catch { }
+        $sample[[string]$p.Id] = [pscustomobject]@{ Name = $p.ProcessName; Memory = [double]$p.WorkingSet64; Cpu = $cpu; Title = $p.MainWindowTitle }
+    }
+    $sample
+}
+# One row per app (all its processes together), busiest first:
+# @{ Name; Memory; CpuPercent; Count }. CPU is measured between two samples.
+function Get-ResourceHogs {
+    param($Before, $After, [double]$Seconds, [int]$Top = 12, [int]$Cores = [Environment]::ProcessorCount)
+    $apps = @{}
+    foreach ($id in $After.Keys) {
+        $a = $After[$id]
+        if ($script:ProtectedProcesses -contains $a.Name -or $id -eq [string]$PID) { continue }
+        if (-not $apps.ContainsKey($a.Name)) { $apps[$a.Name] = [pscustomobject]@{ Name = $a.Name; Memory = 0.0; CpuSeconds = 0.0; Count = 0 } }
+        $row = $apps[$a.Name]
+        $row.Memory += $a.Memory
+        $row.Count++
+        if ($Before -and $Before.ContainsKey($id) -and $Before[$id].Name -eq $a.Name) { $row.CpuSeconds += [math]::Max(0, $a.Cpu - $Before[$id].Cpu) }
+    }
+    $apps.Values | ForEach-Object {
+        $pct = if ($Seconds -gt 0 -and $Cores -gt 0) { [math]::Round($_.CpuSeconds / $Seconds / $Cores * 100, 1) } else { 0 }
+        [pscustomobject]@{ Name = $_.Name; Memory = $_.Memory; CpuPercent = $pct; Count = $_.Count }
+    } | Sort-Object @{ Expression = { $_.CpuPercent * 1GB / 10 + $_.Memory } } -Descending | Select-Object -First $Top
+}
+# Closes an app: asks its windows to close first (so it can save), then
+# ends whatever is left. Never touches the protected parts of Windows.
+function Stop-App {
+    param([string]$Name, [int]$WaitSeconds = 3)
+    if ($script:ProtectedProcesses -contains $Name) { throw "$Name is part of Windows and has to keep running." }
+    $procs = @(Get-Process -Name $Name -ErrorAction SilentlyContinue)
+    if (-not $procs) { return 0 }
+    foreach ($p in $procs) { try { if ($p.MainWindowHandle -ne [IntPtr]::Zero) { [void]$p.CloseMainWindow() } } catch { } }
+    for ($i = 0; $i -lt $WaitSeconds * 5 -and @(Get-Process -Name $Name -ErrorAction SilentlyContinue).Count; $i++) { Start-Sleep -Milliseconds 200 }
+    Get-Process -Name $Name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Add-HistoryEntry -Source 'Slowing me down' -Items @("Closed $Name")
+    $procs.Count
+}
+
+# --- Overlays: the in-game overlays that can cost FPS ---------------------------
+# Steam's overlay is a setting in each Steam account's localconfig.vdf.
+function Get-SteamConfigFiles {
+    param([string]$SteamPath = (Get-SteamPath))
+    if (-not $SteamPath) { return }
+    $users = Join-Path $SteamPath 'userdata'
+    if (-not (Test-Path -LiteralPath $users)) { return }
+    foreach ($u in @(Get-ChildItem -LiteralPath $users -Directory -ErrorAction SilentlyContinue)) {
+        $f = Join-Path $u.FullName 'config\localconfig.vdf'
+        if (Test-Path -LiteralPath $f) { $f }
+    }
+}
+# $true/$false, or $null without Steam.
+function Get-SteamOverlay {
+    param([string[]]$Files = @(Get-SteamConfigFiles))
+    if (-not $Files) { return $null }
+    foreach ($f in $Files) {
+        $m = [regex]::Match([IO.File]::ReadAllText($f), '"EnableGameOverlay"\s+"(\d)"')
+        if (-not $m.Success -or $m.Groups[1].Value -ne '0') { return $true }
+    }
+    $false
+}
+function Set-SteamOverlayText([string]$Text, [bool]$On) {
+    $v = if ($On) { '1' } else { '0' }
+    if ($Text -match '"EnableGameOverlay"\s+"\d"') { return [regex]::Replace($Text, '("EnableGameOverlay"\s+")\d(")', "`${1}$v`${2}") }
+    $m = [regex]::Match($Text, '"system"\s*\{')
+    if ($m.Success) { return $Text.Insert($m.Index + $m.Length, "`n`t`t`"EnableGameOverlay`"`t`t`"$v`"") }
+    $last = $Text.LastIndexOf('}')
+    if ($last -lt 0) { throw "Steam's settings file isn't the shape Glow expects." }
+    $Text.Insert($last, "`t`"system`"`n`t{`n`t`t`"EnableGameOverlay`"`t`t`"$v`"`n`t}`n")
+}
+function Test-SteamRunning { [bool](Get-Process -Name 'steam' -ErrorAction SilentlyContinue) }
+# Steam rewrites its settings when it closes, so it is closed first (the
+# way its own Exit does) and started again afterwards.
+function Set-SteamOverlay {
+    param([bool]$On, [string[]]$Files = @(Get-SteamConfigFiles))
+    if (-not $Files) { throw "Glow can't find Steam's settings. Is Steam installed and have you signed in once?" }
+    $wasRunning = Test-SteamRunning
+    if ($wasRunning) {
+        Start-Process 'steam://exit'
+        for ($i = 0; $i -lt 60 -and (Test-SteamRunning); $i++) { Start-Sleep -Milliseconds 500 }
+        if (Test-SteamRunning) { throw "Steam didn't close. Close Steam (right-click its icon by the clock > Exit) and try again." }
+    }
+    foreach ($f in $Files) {
+        $text = [IO.File]::ReadAllText($f)
+        Copy-Item -LiteralPath $f -Destination "$f.glow-bak" -Force
+        [IO.File]::WriteAllText($f, (Set-SteamOverlayText $text $On), [Text.UTF8Encoding]::new($false))
+    }
+    Add-HistoryEntry -Source 'Overlays' -Items @("Steam overlay $(if ($On) { 'on' } else { 'off' })")
+    if ($wasRunning) { try { Start-Process 'steam://open/main' } catch { } }
+}
+# Overlay apps running now that can simply be closed: @{ Process; Name }.
+function Get-OverlayProcesses {
+    $names = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object ProcessName | Select-Object -Unique)
+    foreach ($k in $script:OverlayApps.Keys) { if ($names -contains $k) { [pscustomobject]@{ Process = $k; Name = $script:OverlayApps[$k] } } }
+}
+
+# --- Update all my apps (winget) --------------------------------------------------
+# Reads winget's table of apps with a newer version: @{ Name; Id; Version; Available }.
+function ConvertFrom-WingetTable([string[]]$Lines) {
+    $lines = @($Lines | ForEach-Object { ([string]$_ -split "`r") | Select-Object -Last 1 })
+    $dash = -1
+    for ($i = 1; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^-{10,}\s*$') { $dash = $i; break } }
+    if ($dash -lt 1) { return }
+    $header = $lines[$dash - 1]
+    $starts = @([regex]::Matches($header, '(?<=^|\s)\S') | ForEach-Object Index)
+    if ($starts.Count -lt 4) { return }
+    for ($i = $dash + 1; $i -lt $lines.Count; $i++) {
+        $line = $lines[$i]
+        if (-not $line.Trim()) { break }
+        if ($line.Length -le $starts[2]) { break }
+        $cut = {
+            param($n)
+            $from = $starts[$n]
+            if ($from -ge $line.Length) { return '' }
+            $to = if ($n + 1 -lt $starts.Count) { [math]::Min($starts[$n + 1], $line.Length) } else { $line.Length }
+            $line.Substring($from, $to - $from).Trim()
+        }
+        $id = & $cut 1
+        if (-not $id -or $id -match '\s') { continue }
+        [pscustomobject]@{ Name = (& $cut 0); Id = $id; Version = (& $cut 2); Available = (& $cut 3) }
+    }
+}
+function Get-WingetPath {
+    $w = Get-Command winget.exe -ErrorAction SilentlyContinue
+    if ($w) { $w.Source } else { '' }
+}
+function Invoke-Winget([string[]]$Arguments) {
+    $winget = Get-WingetPath
+    if (-not $winget) { throw "winget (App Installer) isn't on this PC. Get App Installer from the Microsoft Store." }
+    $old = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [Text.Encoding]::UTF8
+        $out = & $winget @Arguments 2>&1 | ForEach-Object { [string]$_ }
+        [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($out) }
+    }
+    finally { [Console]::OutputEncoding = $old }
+}
+function Get-AppUpdates {
+    $r = Invoke-Winget @('upgrade', '--accept-source-agreements', '--disable-interactivity')
+    @(ConvertFrom-WingetTable $r.Lines)
+}
+# Updates the apps by id ('all' for every one). Returns @{ Updated; Failed }.
+function Update-Apps {
+    param([string[]]$Ids)
+    $ids = @($Ids | ForEach-Object { "$_".Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($ids -contains 'all') { $ids = @(Get-AppUpdates | ForEach-Object Id) }
+    $updated = @()
+    $failed = @()
+    foreach ($id in $ids) {
+        $r = Invoke-Winget @('upgrade', '--id', $id, '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+        if ($r.Code -eq 0) { $updated += $id } else { $failed += "$id (winget code $($r.Code))" }
+    }
+    if ($updated) { Add-HistoryEntry -Source 'App updates' -Items @($updated | ForEach-Object { "Updated $_" }) }
+    [pscustomobject]@{ Updated = $updated; Failed = $failed }
+}
+
+# --- What's using my disk -----------------------------------------------------------
+function Get-FolderSize([string]$Path) {
+    if ((Initialize-Native) -and ('GlowNative.Win32' -as [type])) { return [double][GlowNative.Win32]::FolderSize($Path) }
+    $total = 0.0
+    foreach ($f in @(Get-JunkFiles -Paths @($Path) -Before ([datetime]::MaxValue))) { $total += $f.Length }
+    $total
+}
+# The folders whose contents are worth sizing up, one level down from each.
+function Get-DiskPlaces {
+    $u = [string]$env:USERPROFILE
+    $roots = @()
+    if ($u) {
+        $roots += [pscustomobject]@{ Path = $u; Skip = @('AppData') }
+        $roots += [pscustomobject]@{ Path = (Join-Path $u 'AppData\Local'); Skip = @() }
+        $roots += [pscustomobject]@{ Path = (Join-Path $u 'AppData\Roaming'); Skip = @() }
+    }
+    foreach ($v in 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData') {
+        $p = [Environment]::GetEnvironmentVariable($v)
+        if ($p) { $roots += [pscustomobject]@{ Path = $p; Skip = @() } }
+    }
+    $steam = Get-SteamPath
+    $libs = @(Get-SteamGames | ForEach-Object { Split-Path -Parent $_.Folder } | Select-Object -Unique)
+    foreach ($l in $libs) { if ($l -and -not ($roots | Where-Object { $l.StartsWith($_.Path + '\', [StringComparison]::OrdinalIgnoreCase) })) { $roots += [pscustomobject]@{ Path = $l; Skip = @() } } }
+    $roots | Where-Object { Test-Path -LiteralPath $_.Path }
+}
+# The biggest folders: @{ Path; Bytes }, biggest first.
+function Get-DiskUsage {
+    param($Places = @(Get-DiskPlaces), [int]$Top = 20, [double]$AtLeast = 200MB)
+    $rows = @()
+    foreach ($place in $Places) {
+        foreach ($d in @(Get-ChildItem -LiteralPath $place.Path -Directory -Force -ErrorAction SilentlyContinue)) {
+            if ($place.Skip -contains $d.Name -or ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            $size = Get-FolderSize $d.FullName
+            if ($size -ge $AtLeast) { $rows += [pscustomobject]@{ Path = $d.FullName; Bytes = $size } }
+        }
+    }
+    $rows | Sort-Object Bytes -Descending | Select-Object -First $Top
+}
+
+# --- Startup speed report ---------------------------------------------------------------
+# Windows writes how long each start took (event 100) and what slowed it
+# (events 101 to 110) to its Diagnostics-Performance log, which needs
+# administrator to read.
+function Get-BootEvents([int[]]$Ids, [int]$Max = 50) {
+    Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Diagnostics-Performance/Operational'; Id = $Ids } -MaxEvents $Max -ErrorAction Stop
+}
+function Get-EventData($Event) {
+    $data = @{}
+    try {
+        $xml = [xml]$Event.ToXml()
+        foreach ($d in @($xml.Event.EventData.Data)) { $data[[string]$d.Name] = [string]$d.'#text' }
+    }
+    catch { }
+    $data
+}
+# @{ Starts (latest first: @{ When; Seconds }); Slow (@{ Name; Seconds }); Error }.
+function Get-StartupReport {
+    param([bool]$IsAdmin)
+    if (-not $IsAdmin) { return [pscustomobject]@{ Starts = @(); Slow = @(); Error = "Windows only shows how long it took to start to administrators. Click Run as admin first." } }
+    $starts = @()
+    $slow = @()
+    try {
+        foreach ($e in @(Get-BootEvents -Ids 100 -Max 10)) {
+            $d = Get-EventData $e
+            $ms = 0.0
+            if ($d.ContainsKey('BootTime') -and [double]::TryParse($d['BootTime'], [ref]$ms) -and $ms -gt 0) {
+                $starts += [pscustomobject]@{ When = $e.TimeCreated; Seconds = [math]::Round($ms / 1000, 1) }
+            }
+        }
+        $since = if ($starts) { ($starts | Select-Object -Last 1).When.AddMinutes(-5) } else { (Get-Date).AddDays(-30) }
+        $byName = @{}
+        foreach ($e in @(Get-BootEvents -Ids (101..110) -Max 100)) {
+            if ($e.TimeCreated -lt $since) { continue }
+            $d = Get-EventData $e
+            $name = @('FriendlyName', 'Name', 'FileName') | Where-Object { $d.ContainsKey($_) -and $d[$_] } | Select-Object -First 1
+            if (-not $name) { continue }
+            $label = $d[$name]
+            $ms = 0.0
+            if (-not ($d.ContainsKey('DegradationTime') -and [double]::TryParse($d['DegradationTime'], [ref]$ms))) { continue }
+            if (-not $byName.ContainsKey($label) -or $byName[$label] -lt $ms) { $byName[$label] = $ms }
+        }
+        $slow = @($byName.Keys | ForEach-Object { [pscustomobject]@{ Name = $_; Seconds = [math]::Round($byName[$_] / 1000, 1) } } | Sort-Object Seconds -Descending | Select-Object -First 8)
+    }
+    catch {
+        if (-not $starts) { return [pscustomobject]@{ Starts = @(); Slow = @(); Error = "Windows hasn't recorded a start yet. Restart the PC (not shut down) and look again." } }
+    }
+    if (-not $starts) { return [pscustomobject]@{ Starts = @(); Slow = @(); Error = "Windows hasn't recorded a start yet. Restart the PC (not shut down) and look again." } }
+    [pscustomobject]@{ Starts = $starts; Slow = $slow; Error = '' }
+}
+function Format-StartupReport($Report, [int]$StartupApps = -1) {
+    if ($Report.Error) { return $Report.Error }
+    $latest = $Report.Starts[0]
+    $avg = [math]::Round((($Report.Starts | Measure-Object Seconds -Average).Average), 1)
+    $lines = @("Windows took $($latest.Seconds) seconds to start last time ($($latest.When.ToString('d MMM HH:mm'))); the average of the last $(@($Report.Starts).Count) starts is $avg seconds.")
+    if ($latest.Seconds -le 30) { $lines += 'That is quick.' }
+    elseif ($latest.Seconds -le 60) { $lines += 'That is normal.' }
+    else { $lines += 'That is slow: turning off startup apps you do not need below helps most.' }
+    if ($Report.Slow) {
+        $lines += 'What slowed it down most: ' + (($Report.Slow | ForEach-Object { "$($_.Name) (+$($_.Seconds) s)" }) -join ', ') + '.'
+    }
+    if ($StartupApps -ge 0) { $lines += "$StartupApps apps start with Windows (switch them off below)." }
+    $lines += 'Times are for full restarts; with Fast startup on, a shutdown and power on is not counted.'
+    $lines -join "`n"
 }
 
 # Why a tweak can't be used on this PC, or '' when it can.
@@ -2916,7 +3215,8 @@ function Invoke-GlowCommand {
         [string]$Schedule, [switch]$ApplySchedule, [string]$GameSession, [switch]$Checkup,
         [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Share, [string]$SaveLook, [string]$Play, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart,
         [switch]$Clean, [string]$RemoveApps, [switch]$RestorePoint, [string]$UseLess,
-        [switch]$KeepRecycleBin, [string]$WeeklyClean, [string]$PauseUpdates, [switch]$Games, [switch]$FixGlass
+        [switch]$KeepRecycleBin, [string]$WeeklyClean, [string]$PauseUpdates, [switch]$Games, [switch]$FixGlass,
+        [switch]$Hogs, [string]$SteamOverlay, [string]$UpdateApps, [switch]$DiskUsage, [switch]$StartupReport, [string]$OutFile
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -2945,6 +3245,74 @@ function Invoke-GlowCommand {
         }
         Write-Host (Format-UpdatePause)
         return 0
+    }
+
+    # Results for the window, when it runs this in the background.
+    $saveOut = {
+        param($Data)
+        if ($OutFile) { ConvertTo-Json -InputObject $Data -Depth 5 | Set-Content -LiteralPath $OutFile -Encoding UTF8 }
+    }
+
+    if ($Hogs) {
+        $before = Get-ProcessSample
+        Start-Sleep -Seconds 1
+        foreach ($h in @(Get-ResourceHogs -Before $before -After (Get-ProcessSample) -Seconds 1)) {
+            Write-Host ('{0,-32} {1,10} {2,6}% CPU' -f $h.Name, (Format-Size $h.Memory), $h.CpuPercent)
+        }
+        return 0
+    }
+
+    if ($SteamOverlay) {
+        try {
+            if ($SteamOverlay -in 'on', 'off') { Set-SteamOverlay -On ($SteamOverlay -eq 'on') }
+            elseif ($SteamOverlay -ne 'status') { Write-Warning 'Use -SteamOverlay on, off or status.'; return 1 }
+            $state = Get-SteamOverlay
+            Write-Host $(if ($null -eq $state) { 'Steam is not installed.' } elseif ($state) { 'Steam overlay is on.' } else { 'Steam overlay is off.' })
+            return 0
+        }
+        catch { Write-Warning $_.Exception.Message; return 1 }
+    }
+
+    if ($UpdateApps) {
+        try {
+            if ($UpdateApps -eq 'list') {
+                $apps = @(Get-AppUpdates)
+                & $saveOut ([ordered]@{ Apps = $apps })
+                if (-not $apps) { Write-Host 'All your apps are up to date.' }
+                foreach ($a in $apps) { Write-Host ('{0,-36} {1,-40} {2} > {3}' -f $a.Name, $a.Id, $a.Version, $a.Available) }
+                return 0
+            }
+            $r = Update-Apps -Ids $UpdateApps
+            & $saveOut ([ordered]@{ Updated = @($r.Updated); Failed = @($r.Failed) })
+            foreach ($u in $r.Updated) { Write-Host "Updated $u" }
+            foreach ($f in $r.Failed) { Write-Warning "Couldn't update $f" }
+            return $(if ($r.Failed) { 1 } else { 0 })
+        }
+        catch {
+            & $saveOut ([ordered]@{ Error = $_.Exception.Message; Apps = @() })
+            Write-Warning $_.Exception.Message
+            return 1
+        }
+    }
+
+    if ($DiskUsage) {
+        $folders = @(Get-DiskUsage)
+        $free = ''
+        try {
+            $drive = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'" -ErrorAction Stop
+            $free = "$(Format-Size $drive.FreeSpace) free of $(Format-Size $drive.Size) on $env:SystemDrive."
+        }
+        catch { }
+        & $saveOut ([ordered]@{ Folders = @($folders); Free = $free })
+        foreach ($f in $folders) { Write-Host ('{0,10}  {1}' -f (Format-Size $f.Bytes), $f.Path) }
+        if ($free) { Write-Host $free }
+        return 0
+    }
+
+    if ($StartupReport) {
+        $report = Get-StartupReport -IsAdmin $isAdmin
+        Write-Host (Format-StartupReport $report)
+        return $(if ($report.Error) { 1 } else { 0 })
     }
 
     if ($FixGlass) {
@@ -3314,6 +3682,26 @@ namespace GlowNative {
         struct ACCENTPOLICY { public int State, Flags, Color, Animation; }
         [StructLayout(LayoutKind.Sequential)]
         struct COMPOSITIONDATA { public int Attribute; public IntPtr Data; public int Size; }
+        // Bytes in a folder and everything under it. Linked folders are skipped
+        // and folders Windows won't open are left out, so it never fails.
+        public static long FolderSize(string path) {
+            long total = 0;
+            System.Collections.Generic.Stack<string> stack = new System.Collections.Generic.Stack<string>();
+            stack.Push(path);
+            while (stack.Count > 0) {
+                string dir = stack.Pop();
+                try {
+                    System.IO.DirectoryInfo info = new System.IO.DirectoryInfo(dir);
+                    foreach (System.IO.FileSystemInfo item in info.EnumerateFileSystemInfos()) {
+                        if ((item.Attributes & System.IO.FileAttributes.ReparsePoint) != 0) { continue; }
+                        System.IO.FileInfo file = item as System.IO.FileInfo;
+                        if (file != null) { total += file.Length; } else { stack.Push(item.FullName); }
+                    }
+                } catch { }
+            }
+            return total;
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         struct POWERSTATUS { public byte ACLineStatus, BatteryFlag, BatteryLifePercent, SystemStatusFlag; public int BatteryLifeTime, BatteryFullLifeTime; }
         [DllImport("kernel32.dll")]
@@ -5316,6 +5704,268 @@ function Invoke-FixGlass {
     catch { Set-Status "Couldn't check transparency: $($_.Exception.Message)" }
 }
 
+# --- Small helpers for list cards ------------------------------------------------------
+function New-ListLine([string]$Text, [string]$ButtonText, $Tag, [scriptblock]$OnClick) {
+    $line = [Windows.Controls.DockPanel]::new()
+    $line.Margin = '0,0,0,6'
+    if ($ButtonText) {
+        $b = New-SmallButton $script:Window $ButtonText
+        $b.Tag = $Tag
+        $b.Margin = '8,0,0,0'
+        $b.Add_Click($OnClick)
+        [Windows.Controls.DockPanel]::SetDock($b, 'Right')
+        [void]$line.Children.Add($b)
+    }
+    $label = [Windows.Controls.TextBlock]::new()
+    $label.Text = $Text
+    $label.Foreground = ConvertTo-Brush '#E6E6F0'
+    $label.VerticalAlignment = 'Center'
+    $label.TextTrimming = 'CharacterEllipsis'
+    [void]$line.Children.Add($label)
+    $line
+}
+function New-CardRow([object[]]$Buttons) {
+    $row = [Windows.Controls.WrapPanel]::new()
+    foreach ($b in $Buttons) { $b.Margin = '0,0,8,6'; [void]$row.Children.Add($b) }
+    $row
+}
+function New-ListPanel {
+    $panel = [Windows.Controls.StackPanel]::new()
+    $panel.Margin = '0,8,0,0'
+    $panel
+}
+
+# --- What's slowing me down ---------------------------------------------------------------
+function New-HogsCard {
+    param($Window)
+    $shell = New-CardShell "What's slowing me down" 'The apps using the most memory and CPU right now, all of an app''s windows and helpers together. Close closes the app the normal way first, so it can save. Parts of Windows that must keep running are never listed.'
+    $find = New-SmallButton $Window 'Show what is busy'
+    $find.Add_Click({ Invoke-ShowHogs })
+    [void]$shell.Panel.Children.Add((New-CardRow @($find)))
+    $script:HogsPanel = New-ListPanel
+    [void]$shell.Panel.Children.Add($script:HogsPanel)
+    $shell.Card
+}
+function Invoke-ShowHogs {
+    try {
+        $before = Get-ProcessSample
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        Start-Sleep -Milliseconds 700
+        $after = Get-ProcessSample
+        $hogs = @(Get-ResourceHogs -Before $before -After $after -Seconds $clock.Elapsed.TotalSeconds)
+        $script:HogsPanel.Children.Clear()
+        foreach ($h in $hogs) {
+            $count = if ($h.Count -gt 1) { " ($($h.Count) parts)" } else { '' }
+            $text = "{0}{1}:  {2} memory, {3}% CPU" -f $h.Name, $count, (Format-Size $h.Memory), $h.CpuPercent
+            [void]$script:HogsPanel.Children.Add((New-ListLine $text 'Close' $h.Name {
+                        param($src, $e)
+                        try {
+                            [void](Stop-App ([string]$src.Tag))
+                            $src.Content = 'Closed'
+                            $src.IsEnabled = $false
+                            Set-Status "Closed $($src.Tag)."
+                        }
+                        catch { Set-Status "Couldn't close $($src.Tag): $($_.Exception.Message)" }
+                    }))
+        }
+        Set-Status "The $($hogs.Count) busiest apps right now. Close any you aren't using."
+    }
+    catch { Set-Status "Couldn't look: $($_.Exception.Message)" }
+}
+
+# --- Overlays ---------------------------------------------------------------------------------
+function New-OverlaysCard {
+    param($Window)
+    $shell = New-CardShell 'In-game overlays' "Overlays draw on top of your game and can cost FPS or cause stutter. Switch off the ones you don't use. Discord's overlay can only be switched off inside Discord: User Settings > Game Overlay > Enable in-game overlay."
+    $script:OverlaysPanel = New-ListPanel
+    $script:OverlaysPanel.Margin = '0,0,0,0'
+    [void]$shell.Panel.Children.Add($script:OverlaysPanel)
+    Update-OverlaysCard
+    $shell.Card
+}
+function Update-OverlaysCard {
+    $script:OverlaysPanel.Children.Clear()
+    $steam = $null
+    try { $steam = Get-SteamOverlay } catch { }
+    if ($null -ne $steam) {
+        $text = "Steam overlay: $(if ($steam) { 'on' } else { 'off' })"
+        [void]$script:OverlaysPanel.Children.Add((New-ListLine $text $(if ($steam) { 'Switch off' } else { 'Switch on' }) (-not $steam) {
+                    param($src, $e)
+                    try {
+                        Set-Status 'Changing the Steam overlay (Steam closes and opens again)...'
+                        Set-SteamOverlay -On ([bool]$src.Tag)
+                        Update-OverlaysCard
+                        Set-Status "Steam overlay $(if ($src.Tag) { 'on' } else { 'off' })."
+                    }
+                    catch { Set-Status $_.Exception.Message }
+                }))
+    }
+    $bar = Get-TweakState (Get-Tweak 'no-xbox-button')
+    $text = "Xbox Game Bar (Windows key + G): $(if ($bar) { 'off' } else { 'on' })"
+    [void]$script:OverlaysPanel.Children.Add((New-ListLine $text $(if ($bar) { 'Switch on' } else { 'Switch off' }) (-not $bar) {
+                param($src, $e)
+                try {
+                    [void](Invoke-Changes -Desired @{ 'no-xbox-button' = [bool]$src.Tag; 'no-game-recording' = [bool]$src.Tag } -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin -Source 'Overlays')
+                    foreach ($row in $script:Rows) { $row.Tweak = Get-Tweak $row.Tweak.Id }
+                    Update-RowsKeepingChoices
+                    Update-OverlaysCard
+                    Set-Status "Xbox Game Bar $(if ($src.Tag) { 'off' } else { 'on' })."
+                }
+                catch { Set-Status $_.Exception.Message }
+            }))
+    foreach ($o in @(Get-OverlayProcesses)) {
+        [void]$script:OverlaysPanel.Children.Add((New-ListLine "$($o.Name): running" 'Close' $o.Process {
+                    param($src, $e)
+                    try { [void](Stop-App ([string]$src.Tag)); Update-OverlaysCard; Set-Status "Closed $($src.Tag) until it next starts." }
+                    catch { Set-Status $_.Exception.Message }
+                }))
+    }
+    if ([bool](Get-Process -Name 'Discord' -ErrorAction SilentlyContinue)) {
+        [void]$script:OverlaysPanel.Children.Add((New-ListLine "Discord: running (switch its overlay off in Discord's User Settings > Game Overlay)" '' $null {}))
+    }
+}
+
+# --- Update all my apps ---------------------------------------------------------------------
+function New-AppUpdatesCard {
+    param($Window)
+    $shell = New-CardShell 'Update all my apps' "Finds newer versions of the apps on your PC (Discord, Chrome, Steam, 7-Zip and many more, through Windows' own winget) and updates the ones you tick. Some apps ask for permission while they update. Close an app before updating it."
+    $find = New-SmallButton $Window 'Find updates'
+    $find.Add_Click({ Invoke-FindAppUpdates })
+    $script:AppUpdateButton = New-SmallButton $Window 'Update the ticked apps'
+    $script:AppUpdateButton.IsEnabled = $false
+    $script:AppUpdateButton.Add_Click({ Invoke-UpdateTickedApps })
+    [void]$shell.Panel.Children.Add((New-CardRow @($find, $script:AppUpdateButton)))
+    $script:AppUpdatesPanel = New-ListPanel
+    [void]$shell.Panel.Children.Add($script:AppUpdatesPanel)
+    $shell.Card
+}
+# winget can take a while, so it runs as a hidden Glow in the background and
+# a timer picks up the result.
+function Start-GlowJob([string]$Arguments, [string]$OutFile, [scriptblock]$OnDone) {
+    Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+    $launch = Get-GlowLaunch "$Arguments -OutFile `"$OutFile`""
+    $proc = Start-Process -FilePath $launch.File -ArgumentList $launch.Arguments -WindowStyle Hidden -PassThru
+    $timer = [Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval = [TimeSpan]::FromSeconds(1)
+    $timer.Tag = @{ Process = $proc; OutFile = $OutFile; OnDone = $OnDone }
+    $timer.Add_Tick({
+            param($src, $e)
+            $job = $src.Tag
+            if (-not $job.Process.HasExited) { return }
+            $src.Stop()
+            $data = $null
+            try { if (Test-Path -LiteralPath $job.OutFile) { $data = Get-Content -LiteralPath $job.OutFile -Raw | ConvertFrom-Json } } catch { }
+            & $job.OnDone $data $job.Process.ExitCode
+        })
+    $timer.Start()
+}
+function Get-JobFile([string]$Name) {
+    if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+    Join-Path $script:DataDir "$Name.json"
+}
+function Invoke-FindAppUpdates {
+    $script:AppUpdatesPanel.Children.Clear()
+    $script:AppUpdateButton.IsEnabled = $false
+    Set-Status 'Looking for app updates. This takes up to a minute.'
+    try {
+        Start-GlowJob '-UpdateApps list' (Get-JobFile 'app-updates') {
+            param($data, $code)
+            Show-AppUpdates $data $code
+        }
+    }
+    catch { Set-Status "Couldn't look for updates: $($_.Exception.Message)" }
+}
+function Show-AppUpdates($Data, [int]$Code) {
+    $script:AppUpdatesPanel.Children.Clear()
+    if ($Code -ne 0 -or -not $Data) { Set-Status $(if ($Data -and $Data.Error) { $Data.Error } else { "Couldn't look for updates (winget code $Code)." }); return }
+    $apps = @($Data.Apps)
+    foreach ($a in $apps) {
+        $c = [Windows.Controls.CheckBox]::new()
+        $c.Content = "$($a.Name)   $($a.Version) > $($a.Available)"
+        $c.Tag = $a.Id
+        $c.IsChecked = $true
+        $c.Foreground = ConvertTo-Brush '#E6E6F0'
+        $c.Margin = '0,0,0,6'
+        [void]$script:AppUpdatesPanel.Children.Add($c)
+    }
+    $script:AppUpdateButton.IsEnabled = [bool]$apps
+    Set-Status $(if ($apps) { "$($apps.Count) apps have a newer version. Untick any to leave as they are." } else { 'All your apps are up to date.' })
+}
+function Invoke-UpdateTickedApps {
+    $ids = @($script:AppUpdatesPanel.Children | Where-Object { $_ -is [Windows.Controls.CheckBox] -and $_.IsChecked } | ForEach-Object { [string]$_.Tag })
+    if (-not $ids) { Set-Status 'Tick the apps to update first.'; return }
+    $script:AppUpdateButton.IsEnabled = $false
+    $script:AppUpdateButton.Content = 'Updating...'
+    Set-Status "Updating $($ids.Count) apps in the background. Glow keeps working meanwhile."
+    try {
+        Start-GlowJob "-UpdateApps $($ids -join ',')" (Get-JobFile 'app-updates-done') {
+            param($data, $code)
+            $script:AppUpdateButton.Content = 'Update the ticked apps'
+            $msg = if ($data -and @($data.Updated)) { "Updated $(@($data.Updated).Count) apps." } else { 'No apps were updated.' }
+            if ($data -and @($data.Failed)) { $msg += " Couldn't update: $(@($data.Failed) -join ', ')." }
+            Invoke-FindAppUpdates
+            Set-Status $msg
+        }
+    }
+    catch { $script:AppUpdateButton.Content = 'Update the ticked apps'; Set-Status "Couldn't start: $($_.Exception.Message)" }
+}
+
+# --- What's using my disk ---------------------------------------------------------------------
+function New-DiskCard {
+    param($Window)
+    $shell = New-CardShell "What's using my disk" 'The biggest folders: your own folders, app data, programs and Steam games. Open shows the folder; delete things there yourself if you no longer need them. Looking takes a minute on a full disk.'
+    $find = New-SmallButton $Window 'Look'
+    $find.Add_Click({ Invoke-DiskUsage })
+    [void]$shell.Panel.Children.Add((New-CardRow @($find)))
+    $script:DiskPanel = New-ListPanel
+    [void]$shell.Panel.Children.Add($script:DiskPanel)
+    $shell.Card
+}
+function Invoke-DiskUsage {
+    $script:DiskPanel.Children.Clear()
+    Set-Status 'Adding up folder sizes in the background...'
+    try {
+        Start-GlowJob '-DiskUsage' (Get-JobFile 'disk-usage') {
+            param($data, $code)
+            $script:DiskPanel.Children.Clear()
+            if (-not $data) { Set-Status "Couldn't add up the folders."; return }
+            foreach ($f in @($data.Folders)) {
+                [void]$script:DiskPanel.Children.Add((New-ListLine "$(Format-Size $f.Bytes)   $($f.Path)" 'Open' $f.Path {
+                            param($src, $e)
+                            try { Start-Process explorer.exe -ArgumentList "`"$($src.Tag)`"" } catch { Set-Status $_.Exception.Message }
+                        }))
+            }
+            Set-Status "The $(@($data.Folders).Count) biggest folders. $($data.Free)"
+        }
+    }
+    catch { Set-Status "Couldn't look: $($_.Exception.Message)" }
+}
+
+# --- Startup speed report -------------------------------------------------------------------
+function New-StartupReportCard {
+    param($Window)
+    $shell = New-CardShell 'How fast Windows starts' "How long Windows took to start, the average of the last few starts, and which apps or drivers slowed it down most, from Windows' own records. Needs Run as admin."
+    $script:StartupReportText = [Windows.Controls.TextBlock]::new()
+    $script:StartupReportText.Foreground = ConvertTo-Brush '#C8C8DA'
+    $script:StartupReportText.TextWrapping = 'Wrap'
+    $script:StartupReportText.Margin = '0,0,0,8'
+    $script:StartupReportText.Visibility = 'Collapsed'
+    [void]$shell.Panel.Children.Add($script:StartupReportText)
+    $show = New-SmallButton $Window 'Show'
+    $show.Add_Click({ Invoke-StartupReport })
+    [void]$shell.Panel.Children.Add((New-CardRow @($show)))
+    $shell.Card
+}
+function Invoke-StartupReport {
+    try {
+        $apps = @($script:Rows | Where-Object { $_.Tweak.Group -eq 'Startup' -and (Get-TweakState $_.Tweak) }).Count
+        $script:StartupReportText.Text = Format-StartupReport (Get-StartupReport -IsAdmin $script:IsAdmin) $apps
+        $script:StartupReportText.Visibility = 'Visible'
+        Set-Status 'Startup speed shown.'
+    }
+    catch { Set-Status "Couldn't read the startup times: $($_.Exception.Message)" }
+}
+
 function New-CleanCard {
     param($Window)
     $shell = New-CardShell 'Clean up junk files' 'Temporary files, old Windows Update downloads, crash dumps and the Recycle Bin. Only files older than a day go, and files in use stay. Your documents, downloads and games are never touched.'
@@ -6166,6 +6816,12 @@ function Initialize-GlowWindow {
             Add-ExtraCard $checkup 'Gaming' 'FPS check-up check up driver battery memory wallpaper engine slow games'
             $script:UseLessCard = New-UseLessCard -Window $script:Window
             [void]$list.Children.Add($script:UseLessCard)
+            $script:HogsCard = New-HogsCard -Window $script:Window
+            [void]$list.Children.Add($script:HogsCard)
+            Add-ExtraCard $script:HogsCard 'Gaming' "What's slowing me down busy apps memory cpu close task manager hogs"
+            $script:OverlaysCard = New-OverlaysCard -Window $script:Window
+            [void]$list.Children.Add($script:OverlaysCard)
+            Add-ExtraCard $script:OverlaysCard 'Gaming' 'In-game overlays steam discord nvidia xbox game bar afterburner rtss overwolf fps stutter'
             Add-ExtraCard $script:UseLessCard 'Gaming' 'Use less memory ram cpu background edge widgets copilot telemetry faster lighter meter'
             $session = New-SessionCard -Window $script:Window
             [void]$list.Children.Add($session)
@@ -6234,12 +6890,22 @@ function Initialize-GlowWindow {
     Add-ExtraCard $script:AppsCard 'Handy' 'Remove preinstalled apps bloatware debloat candy crush clipchamp news uninstall'
     $script:RestorePointCard = New-RestorePointCard -Window $script:Window
     [void]$list.Children.Add($script:RestorePointCard)
+    $script:AppUpdatesCard = New-AppUpdatesCard -Window $script:Window
+    [void]$list.Children.Add($script:AppUpdatesCard)
+    Add-ExtraCard $script:AppUpdatesCard 'Handy' 'Update all my apps winget upgrade discord chrome steam new version'
+    $script:DiskCard = New-DiskCard -Window $script:Window
+    [void]$list.Children.Add($script:DiskCard)
+    Add-ExtraCard $script:DiskCard 'Handy' "What's using my disk space biggest folders storage full drive"
     Add-ExtraCard $script:RestorePointCard 'Handy' 'Restore point system restore safety backup undo whole pc'
 
     $script:AddStartupCard = New-AddStartupCard -Window $script:Window
     [void]$list.Children.Add($script:AddStartupCard)
     Add-ExtraCard $script:AddStartupCard 'Startup' 'Add an app to startup sign in launch discord steam'
 
+    $script:StartupReportCard = New-StartupReportCard -Window $script:Window
+    if ($script:FirstStartupCard) { $list.Children.Insert($list.Children.IndexOf($script:FirstStartupCard), $script:StartupReportCard) }
+    else { [void]$list.Children.Add($script:StartupReportCard) }
+    Add-ExtraCard $script:StartupReportCard 'Startup' 'How fast Windows starts boot time slow startup speed report'
     foreach ($info in Get-InfoCards | Where-Object Group -eq 'Startup') {
         $card = New-InfoCard -Title $info.Title -Lines $info.Lines
         $card.Tag = $info
@@ -6356,12 +7022,14 @@ if ($env:OS -ne 'Windows_NT') {
 
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
     $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Play -or $Undo -or $Cleanup -or
-    $Clean -or $RemoveApps -or $RestorePoint -or $UseLess -or $WeeklyClean -or $PauseUpdates -or $Games -or $FixGlass) {
+    $Clean -or $RemoveApps -or $RestorePoint -or $UseLess -or $WeeklyClean -or $PauseUpdates -or $Games -or $FixGlass -or
+    $Hogs -or $SteamOverlay -or $UpdateApps -or $DiskUsage -or $StartupReport) {
     $cliOut = @(Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
             -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Play $Play -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart `
             -Clean:$Clean -RemoveApps $RemoveApps -RestorePoint:$RestorePoint -UseLess $UseLess `
-            -KeepRecycleBin:$KeepRecycleBin -WeeklyClean $WeeklyClean -PauseUpdates $PauseUpdates -Games:$Games -FixGlass:$FixGlass)
+            -KeepRecycleBin:$KeepRecycleBin -WeeklyClean $WeeklyClean -PauseUpdates $PauseUpdates -Games:$Games -FixGlass:$FixGlass `
+            -Hogs:$Hogs -SteamOverlay $SteamOverlay -UpdateApps $UpdateApps -DiskUsage:$DiskUsage -StartupReport:$StartupReport -OutFile $OutFile)
     # Anything a command writes (like the -Share code) is printed; the last item is the exit code.
     if ($cliOut.Count -gt 1) { $cliOut[0..($cliOut.Count - 2)] | ForEach-Object { Write-Host $_ } }
     exit $(if ($cliOut.Count) { [int]$cliOut[-1] } else { 0 })

@@ -293,6 +293,28 @@ Show-Screen 'real-4-taskbar-tweaked'
 Restart-Explorer
 Start-Sleep 8
 
+Write-Host "What's slowing me down, overlays, app updates, disk and startup speed, for real"
+$r = Invoke-Glow @('-Hogs')
+Check '-Hogs lists busy apps' ($r.Code -eq 0 -and $r.Text -match '% CPU' -and $r.Text -notmatch '(?m)^(svchost|csrss|dwm|explorer)\s') $r.Text
+$r = Invoke-Glow @('-SteamOverlay', 'status')
+Check '-SteamOverlay status' ($r.Code -eq 0 -and $r.Text -match 'Steam (is not installed|overlay is (on|off))') $r.Text
+$jf = Join-Path $env:TEMP 'glow-real-apps.json'
+$r = Invoke-Glow @('-UpdateApps', 'list', '-OutFile', $jf)
+$apps = $null
+try { $apps = Get-Content -LiteralPath $jf -Raw | ConvertFrom-Json } catch { }
+Check '-UpdateApps list reads winget' ($r.Code -eq 0 -and $apps -and $null -ne $apps.PSObject.Properties['Apps']) "$($r.Text)"
+Write-Host "        winget: $(@($apps.Apps).Count) apps with a newer version"
+$jf = Join-Path $env:TEMP 'glow-real-disk.json'
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$r = Invoke-Glow @('-DiskUsage', '-OutFile', $jf)
+$disk = $null
+try { $disk = Get-Content -LiteralPath $jf -Raw | ConvertFrom-Json } catch { }
+Check '-DiskUsage finds the biggest folders' ($r.Code -eq 0 -and @($disk.Folders).Count -gt 0 -and $disk.Free -like '* free of *') $r.Text
+Write-Host "        disk took $([int]$clock.Elapsed.TotalSeconds) s; biggest: $(@($disk.Folders)[0].Path)"
+$r = Invoke-Glow @('-StartupReport')
+Check '-StartupReport (admin)' (($r.Code -eq 0 -and $r.Text -match 'Windows took [\d.]+ seconds') -or ($r.Code -eq 1 -and $r.Text -match "hasn't recorded")) $r.Text
+Write-Host "        $($r.Text.Trim())"
+
 Write-Host 'Updates in the background, for real (last: it may replace Glow.ps1)'
 $updData = Join-Path $env:LOCALAPPDATA 'Glow'
 Remove-Item -LiteralPath (Join-Path $updData 'update-task') -Force -ErrorAction SilentlyContinue
