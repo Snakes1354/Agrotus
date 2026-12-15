@@ -6195,6 +6195,661 @@ function New-ThemeCard {
 # === Widget: glass dock (Home) ==========================================
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
+# The glass dock: a floating glass bar with your favourite apps, along the
+# bottom of the screen. It runs as its own hidden Glow process
+# (-Dock start); Glow's Home tile and Looks card switch it on and off.
+# On uninstall remove: the Run value 'Glow glass dock' (HKCU ...\Run), the
+# process started with '-Dock start' (signal the 'Glow.Dock.Quit' event) and
+# the file dock.json in Glow's data folder.
+$script:DockRunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$script:DockRunName = 'Glow glass dock'
+$script:DockUi = $null
+$script:DockTile = $null
+$script:DockPinPanel = $null
+$script:DockQuit = $null
+$script:DockTick = 0
+$script:DockIconCache = @{}
+$script:DockAppList = @()
+
+function Get-DockPath { Join-Path $script:DataDir 'dock.json' }
+
+# What dock.json holds: @{ On; Pins } where Pins is $null until the user (or
+# the first start) has decided on the pins.
+function Read-DockSettings {
+    $result = @{ On = $false; Pins = $null }
+    $path = Get-DockPath
+    if (-not (Test-Path -LiteralPath $path)) { return $result }
+    try {
+        $j = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        if ($j.PSObject.Properties['on']) { $result.On = [bool]$j.on }
+        if ($j.PSObject.Properties['pins'] -and $null -ne $j.pins) {
+            $result.Pins = @(@($j.pins) | Where-Object { $_ -and $_.PSObject.Properties['name'] } | ForEach-Object {
+                    @{
+                        Name  = [string]$_.name
+                        AppId = $(if ($_.PSObject.Properties['appId']) { [string]$_.appId } else { '' })
+                        Exe   = $(if ($_.PSObject.Properties['exe']) { [string]$_.exe } else { '' })
+                    }
+                })
+        }
+    }
+    catch { }
+    $result
+}
+
+function Save-DockSettings([bool]$On, $Pins) {
+    if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+    $data = [ordered]@{ on = $On }
+    # No pins key until they're decided, so the defaults can still be found.
+    if ($null -ne $Pins) {
+        $data.pins = @(@($Pins) | Where-Object { $_ } | ForEach-Object { [ordered]@{ name = $_.Name; appId = $_.AppId; exe = $_.Exe } })
+    }
+    ConvertTo-Json -InputObject $data -Depth 4 | Set-Content -LiteralPath (Get-DockPath) -Encoding UTF8
+}
+
+# The Start menu's apps: @{ Name; AppId } sorted by name. Nothing when
+# Windows can't list them.
+function Get-DockStartApps {
+    try {
+        @(Get-StartApps | Where-Object { $_.Name -and $_.AppID } |
+                ForEach-Object { @{ Name = [string]$_.Name; AppId = [string]$_.AppID } } |
+                Sort-Object { $_.Name })
+    }
+    catch { @() }
+}
+
+# The pins a new dock starts with: File Explorer, a browser, Discord, Spotify
+# and Steam, when they're installed. Exe is the process name, used to show
+# the white "running" dot.
+function Get-DockDefaultPins($Apps) {
+    $Apps = @($Apps)
+    $wanted = @(
+        @{ Match = @('File Explorer'); Exe = 'explorer' }
+        @{ Match = @('Microsoft Edge', 'Google Chrome', 'Firefox', 'Opera'); Exe = '' }
+        @{ Match = @('Discord'); Exe = 'Discord' }
+        @{ Match = @('Spotify'); Exe = 'Spotify' }
+        @{ Match = @('Steam'); Exe = 'steam' }
+    )
+    $exeOf = @{ 'Microsoft Edge' = 'msedge'; 'Google Chrome' = 'chrome'; 'Firefox' = 'firefox'; 'Opera' = 'opera' }
+    $pins = @()
+    foreach ($w in $wanted) {
+        foreach ($name in $w.Match) {
+            $app = $Apps | Where-Object { $_.Name -eq $name } | Select-Object -First 1
+            if (-not $app -and $name -eq 'File Explorer') { $app = @{ Name = 'File Explorer'; AppId = 'Microsoft.Windows.Explorer' } }
+            if ($app) {
+                $exe = if ($w.Exe) { $w.Exe } else { $exeOf[$name] }
+                $pins += @{ Name = $app.Name; AppId = $app.AppId; Exe = $exe }
+                break
+            }
+        }
+    }
+    $pins
+}
+
+function Get-DockPins {
+    $saved = (Read-DockSettings).Pins
+    if ($null -ne $saved) { return @($saved) }
+    @(Get-DockDefaultPins (Get-DockStartApps))
+}
+
+# Where the dock window goes: centred along the bottom of the work area
+# (the screen without the taskbar), $Gap above it. $Pad is the window's
+# transparent margin that holds the shadow.
+function Get-DockPosition {
+    param($WorkArea, [double]$Width, [double]$Height, [double]$Gap = 8, [double]$Pad = 0)
+    @{
+        Left = [Math]::Round($WorkArea.X + ($WorkArea.Width - $Width) / 2)
+        Top  = [Math]::Round($WorkArea.Y + $WorkArea.Height - $Height + $Pad - $Gap)
+    }
+}
+
+# Which pins have a window open: name -> $true. $Processes have Name and
+# MainWindowTitle (what Get-Process gives for programs with a window).
+function Get-DockRunningMap($Pins, $Processes) {
+    $map = @{}
+    $procs = @($Processes)
+    foreach ($pin in @($Pins)) {
+        $plain = ($pin.Name -replace '\s', '')
+        $found = $false
+        foreach ($p in $procs) {
+            if (($pin.Exe -and $p.Name -eq $pin.Exe) -or (-not $pin.Exe -and $p.Name -eq $plain)) { $found = $true; break }
+        }
+        $map[$pin.Name] = $found
+    }
+    $map
+}
+
+# Programs with a window, as @{ Name; Id; MainWindowTitle }. Behind a
+# function so tests and the smoke test can stand in.
+function Get-DockRunning {
+    try {
+        @(Get-Process | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } |
+                ForEach-Object { @{ Name = $_.ProcessName; Id = $_.Id; MainWindowTitle = $_.MainWindowTitle } })
+    }
+    catch { @() }
+}
+
+# The program and arguments that open a pin.
+function Get-DockLaunch($Pin) {
+    @{ File = 'explorer.exe'; Arguments = "shell:AppsFolder\$($Pin.AppId)" }
+}
+
+function Show-DockWindowOf([int]$ProcessId) {
+    if (-not ('GlowDock.Win' -as [type])) {
+        Add-Type -Namespace GlowDock -Name Win -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int cmd);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);
+'@
+    }
+    $h = (Get-Process -Id $ProcessId -ErrorAction Stop).MainWindowHandle
+    if ([GlowDock.Win]::IsIconic($h)) { [void][GlowDock.Win]::ShowWindow($h, 9) }
+    [void][GlowDock.Win]::SetForegroundWindow($h)
+}
+
+# Click on a pin: bring its window forward when it's open, else start it.
+function Start-DockApp {
+    param($Pin, $Running)
+    $proc = $null
+    if ($Pin.Exe) { $proc = @($Running) | Where-Object { $_.Name -eq $Pin.Exe } | Select-Object -First 1 }
+    if ($proc) {
+        try { Show-DockWindowOf ([int]$proc.Id); return } catch { }
+    }
+    $l = Get-DockLaunch $Pin
+    Start-Process -FilePath $l.File -ArgumentList $l.Arguments
+}
+
+function Test-DockRunning {
+    try {
+        $m = $null
+        if ([Threading.Mutex]::TryOpenExisting('Glow.Dock', [ref]$m)) { $m.Dispose(); return $true }
+    }
+    catch { }
+    $false
+}
+
+function Set-DockAtSignIn([bool]$On) {
+    if ($On) {
+        $launch = Get-GlowLaunch '-Dock start'
+        Set-RegValue $script:DockRunKey $script:DockRunName ("`"$($launch.File)`" $($launch.Arguments)") 'String'
+    }
+    else { Remove-RegValue $script:DockRunKey $script:DockRunName '' }
+}
+
+function Start-DockProcess {
+    $launch = Get-GlowLaunch '-Dock start'
+    Start-Process -FilePath $launch.File -ArgumentList $launch.Arguments -WindowStyle Hidden
+}
+
+# Asks the dock to close (it checks a named event every second) and, if it
+# is still there after a few seconds, stops the process.
+function Stop-DockProcess {
+    try {
+        $quit = [Threading.EventWaitHandle]::OpenExisting('Glow.Dock.Quit')
+        [void]$quit.Set()
+        $quit.Dispose()
+    }
+    catch { }
+    for ($i = 0; $i -lt 6 -and (Test-DockRunning); $i++) { Start-Sleep -Milliseconds 500 }
+    if (Test-DockRunning) {
+        try {
+            Get-CimInstance Win32_Process |
+                Where-Object { $_.CommandLine -like '*-Dock start*' -and $_.ProcessId -ne $PID } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        }
+        catch { }
+    }
+}
+
+# Switches the dock on or off for good: remembers it, sets or removes the
+# start at sign-in, and starts or closes it now.
+function Set-DockOn([bool]$On) {
+    $pins = (Read-DockSettings).Pins
+    if ($On -and $null -eq $pins) { $pins = @(Get-DockPins) }
+    Save-DockSettings $On $pins
+    if ($On) {
+        Set-DockAtSignIn $true
+        if (-not (Test-DockRunning)) { Start-DockProcess }
+    }
+    else {
+        Set-DockAtSignIn $false
+        Stop-DockProcess
+    }
+}
+
+function Get-DockStatusText {
+    $on = (Read-DockSettings).On
+    $running = Test-DockRunning
+    "The glass dock is $(if ($on) { 'on' } else { 'off' }) ($(if ($running) { 'running' } else { 'not running' }))."
+}
+
+function Invoke-DockCommand {
+    param([string]$Action)
+    switch ($Action) {
+        'on' { Set-DockOn $true; Write-Host 'The glass dock is on. It starts when you sign in.' }
+        'off' { Set-DockOn $false; Write-Host 'The glass dock is off.' }
+        'status' { Write-Host (Get-DockStatusText) }
+        'start' { return (Invoke-DockRun) }
+        default { Write-Warning 'Use -Dock on, off, start or status.'; return 1 }
+    }
+    return 0
+}
+
+# --- The dock window -------------------------------------------------------------
+
+# The app's own icon from its Start menu shortcut, or $null (then the dock
+# shows the first letter).
+function Get-DockIcon($Pin) {
+    if ($script:DockIconCache.ContainsKey($Pin.Name)) { return $script:DockIconCache[$Pin.Name] }
+    $source = $null
+    try {
+        Add-Type -AssemblyName System.Drawing
+        $target = ''
+        if ($Pin.Exe -eq 'explorer') { $target = Join-Path $env:SystemRoot 'explorer.exe' }
+        else {
+            $folders = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'))
+            foreach ($f in $folders) {
+                if (-not $f -or -not (Test-Path -LiteralPath $f)) { continue }
+                $lnk = Get-ChildItem -LiteralPath $f -Filter "$($Pin.Name).lnk" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($lnk) {
+                    $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk.FullName).TargetPath
+                    break
+                }
+            }
+        }
+        if ($target -and (Test-Path -LiteralPath $target)) {
+            $icon = [Drawing.Icon]::ExtractAssociatedIcon($target)
+            $source = [Windows.Interop.Imaging]::CreateBitmapSourceFromHIcon($icon.Handle, [Windows.Int32Rect]::Empty,
+                [Windows.Media.Imaging.BitmapSizeOptions]::FromEmptyOptions())
+            $source.Freeze()
+        }
+    }
+    catch { $source = $null }
+    $script:DockIconCache[$Pin.Name] = $source
+    $source
+}
+
+function New-DockGlyphButton([string]$Glyph, [string]$Tip) {
+    $b = [Windows.Controls.Border]::new()
+    $b.Width = 40
+    $b.Height = 40
+    $b.CornerRadius = 12
+    $b.Margin = '2,0'
+    $b.Background = [Windows.Media.Brushes]::Transparent
+    $b.Cursor = 'Hand'
+    $b.ToolTip = $Tip
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Glyph
+    $t.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $t.FontSize = 18
+    $t.Foreground = ConvertTo-Brush '#FFFFFF'
+    $t.HorizontalAlignment = 'Center'
+    $t.VerticalAlignment = 'Center'
+    $b.Child = $t
+    $b.Add_MouseEnter({ param($s, $e) $s.Background = ConvertTo-Brush '#26FFFFFF' })
+    $b.Add_MouseLeave({ param($s, $e) $s.Background = [Windows.Media.Brushes]::Transparent })
+    $b
+}
+
+function Set-DockIconScale($Cell, [double]$To) {
+    $transform = $Cell.Children[0].RenderTransform
+    foreach ($prop in @([Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty)) {
+        $a = [Windows.Media.Animation.DoubleAnimation]::new($To, [TimeSpan]::FromMilliseconds(120))
+        $transform.BeginAnimation($prop, $a)
+    }
+}
+
+function New-DockPinButton($Pin) {
+    $cell = [Windows.Controls.Grid]::new()
+    $cell.Width = 52
+    $cell.Height = 56
+    $cell.Cursor = 'Hand'
+    $cell.Background = [Windows.Media.Brushes]::Transparent
+    $cell.ToolTip = $Pin.Name
+    $cell.Tag = $Pin
+    $holder = [Windows.Controls.Grid]::new()
+    $holder.Width = 44
+    $holder.Height = 44
+    $holder.VerticalAlignment = 'Top'
+    $holder.Margin = '0,3,0,0'
+    $holder.RenderTransformOrigin = [Windows.Point]::new(0.5, 0.5)
+    $holder.RenderTransform = [Windows.Media.ScaleTransform]::new(1, 1)
+    $icon = Get-DockIcon $Pin
+    if ($icon) {
+        $img = [Windows.Controls.Image]::new()
+        $img.Source = $icon
+        $img.Stretch = 'Uniform'
+        $img.Width = 40
+        $img.Height = 40
+        [void]$holder.Children.Add($img)
+    }
+    else {
+        $circle = [Windows.Controls.Border]::new()
+        $circle.CornerRadius = 22
+        $circle.Background = ConvertTo-Brush '#26FFFFFF'
+        $letter = [Windows.Controls.TextBlock]::new()
+        $letter.Text = $Pin.Name.Substring(0, 1).ToUpper()
+        $letter.FontSize = 20
+        $letter.FontWeight = 'SemiBold'
+        $letter.Foreground = ConvertTo-Brush '#FFFFFF'
+        $letter.HorizontalAlignment = 'Center'
+        $letter.VerticalAlignment = 'Center'
+        $circle.Child = $letter
+        [void]$holder.Children.Add($circle)
+    }
+    [void]$cell.Children.Add($holder)
+    $dot = [Windows.Shapes.Ellipse]::new()
+    $dot.Width = 5
+    $dot.Height = 5
+    $dot.Fill = ConvertTo-Brush '#FFFFFF'
+    $dot.VerticalAlignment = 'Bottom'
+    $dot.HorizontalAlignment = 'Center'
+    $dot.Margin = '0,0,0,1'
+    $dot.Visibility = 'Hidden'
+    $dot.Name = 'RunningDot'
+    [void]$cell.Children.Add($dot)
+    $cell.Add_MouseEnter({ param($s, $e) Set-DockIconScale $s 1.15 })
+    $cell.Add_MouseLeave({ param($s, $e) Set-DockIconScale $s 1 })
+    $cell.Add_MouseLeftButtonUp({
+            param($s, $e)
+            try { Start-DockApp $s.Tag (Get-DockRunning) } catch { }
+        })
+    $menu = [Windows.Controls.ContextMenu]::new()
+    $remove = [Windows.Controls.MenuItem]::new()
+    $remove.Header = 'Remove from dock'
+    $remove.Tag = $Pin
+    $remove.Add_Click({
+            param($s, $e)
+            try { Remove-DockPin $s.Tag.Name } catch { }
+        })
+    [void]$menu.Items.Add($remove)
+    $cell.ContextMenu = $menu
+    $cell
+}
+
+# Builds the dock window (not shown yet). Returns the window; $script:DockUi
+# holds the parts the timers update.
+function New-DockWindow {
+    $w = [Windows.Window]::new()
+    $w.WindowStyle = 'None'
+    $w.AllowsTransparency = $true
+    $w.Background = [Windows.Media.Brushes]::Transparent
+    $w.Topmost = $true
+    $w.ShowInTaskbar = $false
+    $w.ShowActivated = $false
+    $w.ResizeMode = 'NoResize'
+    $w.SizeToContent = 'WidthAndHeight'
+    $w.Title = 'Glow dock'
+    $w.FontFamily = 'Segoe UI Variable Text, Segoe UI'
+    $w.Foreground = ConvertTo-Brush '#FFFFFF'
+
+    $outer = [Windows.Controls.Grid]::new()
+    $outer.Margin = 16
+    $bar = [Windows.Controls.Border]::new()
+    $bar.CornerRadius = 24
+    $bar.Padding = '10,6'
+    $bar.Background = ConvertTo-Brush '#730E0E15'
+    $bar.BorderBrush = ConvertTo-Brush '#33FFFFFF'
+    $bar.BorderThickness = 1
+    $shadow = [Windows.Media.Effects.DropShadowEffect]::new()
+    $shadow.BlurRadius = 24
+    $shadow.ShadowDepth = 4
+    $shadow.Opacity = 0.4
+    $shadow.Color = [Windows.Media.Colors]::Black
+    $bar.Effect = $shadow
+    [void]$outer.Children.Add($bar)
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $bar.Child = $row
+
+    $apps = New-DockGlyphButton ([string][char]0xE8A9) 'Open Glow'
+    $apps.Add_MouseLeftButtonUp({ param($s, $e) try { Start-Glow } catch { } })
+    [void]$row.Children.Add($apps)
+    $pinPanel = [Windows.Controls.StackPanel]::new()
+    $pinPanel.Orientation = 'Horizontal'
+    $pinPanel.Margin = '4,0,0,0'
+    [void]$row.Children.Add($pinPanel)
+    $sep = [Windows.Controls.Border]::new()
+    $sep.Width = 1
+    $sep.Height = 30
+    $sep.Margin = '8,0'
+    $sep.Background = ConvertTo-Brush '#33FFFFFF'
+    [void]$row.Children.Add($sep)
+    $wifi = New-DockGlyphButton ([string][char]0xE701) 'Wi-Fi'
+    $wifi.Add_MouseLeftButtonUp({ param($s, $e) try { Start-Process 'ms-availablenetworks:' } catch { } })
+    [void]$row.Children.Add($wifi)
+    $vol = New-DockGlyphButton ([string][char]0xE767) 'Sound'
+    $vol.Add_MouseLeftButtonUp({ param($s, $e) try { Start-Process 'ms-settings:sound' } catch { } })
+    [void]$row.Children.Add($vol)
+    $clock = [Windows.Controls.StackPanel]::new()
+    $clock.Margin = '10,0,6,0'
+    $clock.VerticalAlignment = 'Center'
+    $timeText = [Windows.Controls.TextBlock]::new()
+    $timeText.FontSize = 13
+    $timeText.FontWeight = 'SemiBold'
+    $timeText.HorizontalAlignment = 'Right'
+    $dateText = [Windows.Controls.TextBlock]::new()
+    $dateText.FontSize = 11
+    $dateText.Foreground = ConvertTo-Brush '#9A9AB0'
+    $dateText.HorizontalAlignment = 'Right'
+    [void]$clock.Children.Add($timeText)
+    [void]$clock.Children.Add($dateText)
+    [void]$row.Children.Add($clock)
+    $w.Content = $outer
+
+    $script:DockUi = [pscustomobject]@{
+        Window = $w; PinPanel = $pinPanel; Time = $timeText; Date = $dateText
+        Pins = @(); Running = @(); Stamp = $null
+    }
+    $w.Add_SizeChanged({ param($s, $e) Set-DockWindowPosition })
+    Update-DockWindow -Pins @(Get-DockPins)
+    Update-DockClock
+    $w
+}
+
+function Set-DockWindowPosition {
+    $ui = $script:DockUi
+    if (-not $ui -or $ui.Window.ActualWidth -le 0) { return }
+    $wa = [Windows.SystemParameters]::WorkArea
+    $pos = Get-DockPosition -WorkArea @{ X = $wa.Left; Y = $wa.Top; Width = $wa.Width; Height = $wa.Height } `
+        -Width $ui.Window.ActualWidth -Height $ui.Window.ActualHeight -Gap 8 -Pad 16
+    $ui.Window.Left = $pos.Left
+    $ui.Window.Top = $pos.Top
+}
+
+# Fills the pin icons (when $Pins is given) and the running dots.
+function Update-DockWindow {
+    param($Pins)
+    $ui = $script:DockUi
+    if (-not $ui) { return }
+    if ($PSBoundParameters.ContainsKey('Pins')) {
+        $ui.Pins = @($Pins)
+        $ui.PinPanel.Children.Clear()
+        foreach ($pin in $ui.Pins) { [void]$ui.PinPanel.Children.Add((New-DockPinButton $pin)) }
+    }
+    $ui.Running = @(Get-DockRunning)
+    $map = Get-DockRunningMap $ui.Pins $ui.Running
+    foreach ($cell in $ui.PinPanel.Children) {
+        $on = $map.ContainsKey($cell.Tag.Name) -and $map[$cell.Tag.Name]
+        foreach ($c in $cell.Children) { if ($c.Name -eq 'RunningDot') { $c.Visibility = $(if ($on) { 'Visible' } else { 'Hidden' }) } }
+    }
+}
+
+function Update-DockClock {
+    $ui = $script:DockUi
+    if (-not $ui) { return }
+    $now = Get-Date
+    $ui.Time.Text = $now.ToString('t')
+    $ui.Date.Text = $now.ToString('d')
+}
+
+function Remove-DockPin([string]$Name) {
+    $s = Read-DockSettings
+    $pins = @(Get-DockPins | Where-Object { $_.Name -ne $Name })
+    Save-DockSettings $s.On $pins
+    if ($script:DockUi) { Update-DockWindow -Pins $pins }
+}
+
+function Add-DockPin($App) {
+    $s = Read-DockSettings
+    $pins = @(Get-DockPins)
+    if ($pins | Where-Object { $_.Name -eq $App.Name }) { return $false }
+    $pins += @{ Name = $App.Name; AppId = $App.AppId; Exe = '' }
+    Save-DockSettings $s.On $pins
+    $true
+}
+
+# Runs the dock until it is told to quit. One at a time (named mutex).
+function Invoke-DockRun {
+    if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+        Start-Glow '-Dock start'
+        return 0
+    }
+    $created = $false
+    $mutex = New-Object Threading.Mutex($true, 'Glow.Dock', [ref]$created)
+    if (-not $created) { Write-Host 'The glass dock is already running.'; $mutex.Dispose(); return 0 }
+    try {
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+        $script:DockQuit = New-Object Threading.EventWaitHandle($false, [Threading.EventResetMode]::ManualReset, 'Glow.Dock.Quit')
+        [void]$script:DockQuit.Reset()
+        $w = New-DockWindow
+        $w.Show()
+        $script:DockTick = 0
+        $timer = [Windows.Threading.DispatcherTimer]::new()
+        $timer.Interval = [TimeSpan]::FromSeconds(1)
+        $timer.Add_Tick({
+                if ($script:DockQuit.WaitOne(0)) {
+                    $script:DockUi.Window.Close()
+                    [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown()
+                    return
+                }
+                $script:DockTick++
+                # A change made in Glow (add or remove an app) shows up here.
+                $stamp = ''
+                if (Test-Path -LiteralPath (Get-DockPath)) { $stamp = [string](Get-Item -LiteralPath (Get-DockPath)).LastWriteTimeUtc.Ticks }
+                if ($stamp -ne [string]$script:DockUi.Stamp) {
+                    $script:DockUi.Stamp = $stamp
+                    Update-DockWindow -Pins @(Get-DockPins)
+                }
+                elseif ($script:DockTick % 5 -eq 0) { Update-DockWindow }
+                if ($script:DockTick % 15 -eq 0) { Update-DockClock }
+            })
+        $timer.Start()
+        [Windows.Threading.Dispatcher]::Run()
+        $timer.Stop()
+    }
+    catch { Write-Warning "The glass dock stopped: $($_.Exception.Message)"; return 1 }
+    finally {
+        try { $mutex.ReleaseMutex() } catch { }
+        $mutex.Dispose()
+    }
+    return 0
+}
+
+# --- Home tile and card ----------------------------------------------------------
+
+function New-DockTile {
+    $script:DockTile = New-Tile ([string][char]0xE8A9) 'Glass dock' 'Off' {
+        param($tile)
+        $on = -not (Read-DockSettings).On
+        try { Set-DockOn $on } catch { Set-Status "Couldn't switch the dock: $($_.Exception.Message)" }
+        Update-DockTile
+    }
+    Update-DockTile
+    $script:DockTile
+}
+
+function Update-DockTile {
+    if (-not $script:DockTile) { return }
+    $on = (Read-DockSettings).On
+    Set-TileOn $script:DockTile $on $(if ($on) { 'On' } else { 'Off' })
+}
+
+function Update-DockCardList {
+    $panel = $script:DockPinPanel
+    if (-not $panel) { return }
+    $panel.Children.Clear()
+    $pins = @(Get-DockPins)
+    if (-not $pins.Count) {
+        $none = [Windows.Controls.TextBlock]::new()
+        $none.Text = 'No apps pinned yet.'
+        $none.Foreground = ConvertTo-Brush '#9A9AB0'
+        [void]$panel.Children.Add($none)
+    }
+    foreach ($pin in $pins) {
+        $line = [Windows.Controls.DockPanel]::new()
+        $line.Margin = '0,2'
+        $rm = New-SmallButton $script:Window 'Remove'
+        $rm.Margin = '0'
+        $rm.Tag = $pin.Name
+        $rm.Add_Click({
+                param($s, $e)
+                try { Remove-DockPin $s.Tag; Update-DockCardList } catch { Set-Status $_.Exception.Message }
+            })
+        [Windows.Controls.DockPanel]::SetDock($rm, 'Right')
+        [void]$line.Children.Add($rm)
+        $name = [Windows.Controls.TextBlock]::new()
+        $name.Text = $pin.Name
+        $name.VerticalAlignment = 'Center'
+        [void]$line.Children.Add($name)
+        [void]$panel.Children.Add($line)
+    }
+}
+
+function New-DockCards {
+    $shell = New-CardShell 'Glass dock' 'A floating glass bar along the bottom of your screen with your favourite apps, Wi-Fi, sound and the time. Tip: switch on Hide taskbar on Home to use it instead of the taskbar.'
+    $btn = New-SmallButton $script:Window 'Switch on'
+    $btn.HorizontalAlignment = 'Left'
+    $btn.Margin = '0,0,0,10'
+    $btn.Add_Click({
+            param($s, $e)
+            try {
+                $on = -not (Read-DockSettings).On
+                Set-DockOn $on
+                $s.Content = $(if ($on) { 'Switch off' } else { 'Switch on' })
+                Set-Status $(if ($on) { 'The glass dock is on.' } else { 'The glass dock is off.' })
+                Update-DockTile
+            }
+            catch { Set-Status "Couldn't switch the dock: $($_.Exception.Message)" }
+        })
+    if ((Read-DockSettings).On) { $btn.Content = 'Switch off' }
+    [void]$shell.Panel.Children.Add($btn)
+    $script:DockPinPanel = [Windows.Controls.StackPanel]::new()
+    [void]$shell.Panel.Children.Add($script:DockPinPanel)
+    Update-DockCardList
+    $add = [Windows.Controls.DockPanel]::new()
+    $add.Margin = '0,10,0,0'
+    $addButton = New-SmallButton $script:Window 'Add'
+    $addButton.Margin = '8,0,0,0'
+    [Windows.Controls.DockPanel]::SetDock($addButton, 'Right')
+    [void]$add.Children.Add($addButton)
+    $combo = [Windows.Controls.ComboBox]::new()
+    $combo.ToolTip = 'Add an app'
+    [void]$combo.Items.Add('Add an app...')
+    $combo.SelectedIndex = 0
+    $combo.Tag = $false
+    # The app list takes a moment, so it's loaded when the list is first opened.
+    $combo.Add_DropDownOpened({
+            param($s, $e)
+            if ($s.Tag) { return }
+            $s.Tag = $true
+            $script:DockAppList = @(Get-DockStartApps)
+            $s.Items.Clear()
+            foreach ($a in $script:DockAppList) { [void]$s.Items.Add($a.Name) }
+        })
+    [void]$add.Children.Add($combo)
+    $addButton.Add_Click({
+            try {
+                $pick = [string]$combo.SelectedItem
+                $app = @($script:DockAppList) | Where-Object { $_.Name -eq $pick } | Select-Object -First 1
+                if (-not $app) { Set-Status 'Pick an app in the list first.'; return }
+                if (Add-DockPin $app) { Set-Status "Added $($app.Name) to the dock." } else { Set-Status "$($app.Name) is already on the dock." }
+                Update-DockCardList
+            }
+            catch { Set-Status "Couldn't add the app: $($_.Exception.Message)" }
+        }.GetNewClosure())
+    [void]$shell.Panel.Children.Add($add)
+    @{ Card = $shell.Card; Group = 'Looks'; Keywords = 'glass dock floating bar apps taskbar launcher' }
+}
 
 # === End widget: glass dock =============================================
 #
