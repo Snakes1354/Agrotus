@@ -579,6 +579,57 @@ Step 'glass bubbles' {
 #
 #
 # === Smoke: quick search ===
+Step 'Quick search: tile, card and pop-up' {
+    $tile = @($script:HomeTiles | Where-Object { $_.Tag.Title.Text -eq 'Quick search' })[0]
+    if (-not $tile) { throw 'no Quick search tile on Home' }
+    if (-not $script:QuickSearchCard) { throw 'no Quick search card' }
+    if ($script:QuickSearchCard.Parent -eq $null) { throw 'the Quick search card is not in the page' }
+    # No real processes or sign-in entries while testing.
+    $real = @{}
+    foreach ($n in 'Stop-QuickSearchProcess', 'Start-QuickSearchProcess', 'Set-QuickSearchAtSignIn') { $real[$n] = (Get-Item "function:$n").ScriptBlock }
+    function script:Stop-QuickSearchProcess { }
+    function script:Start-QuickSearchProcess { }
+    function script:Set-QuickSearchAtSignIn([bool]$On) { }
+    try {
+        Save-QuickSearchState @{ On = $false; Key = 'ctrl+alt+space'; Error = ''; Counts = @{} }
+        Update-QuickSearchTile
+        if ($tile.Tag.Sub.Text -ne 'Off') { throw "tile should say Off: $($tile.Tag.Sub.Text)" }
+        Invoke-TileClick $tile
+        if (-not (Read-QuickSearchState).On -or $tile.Tag.Sub.Text -ne 'Ctrl+Alt+Space') { throw "the tile didn't switch it on: $($tile.Tag.Sub.Text) $(Get-Status)" }
+        Invoke-TileClick $tile
+        if ((Read-QuickSearchState).On -or $tile.Tag.Sub.Text -ne 'Off') { throw "the tile didn't switch it off: $($tile.Tag.Sub.Text)" }
+    }
+    finally { foreach ($n in $real.Keys) { Set-Item "function:script:$n" $real[$n] } }
+
+    # The pop-up, with stand-in apps.
+    $apps = @('Microsoft Edge', 'Discord', 'Microsoft Sports', 'Spotify') | ForEach-Object { [pscustomobject]@{ Name = $_; Kind = 'App'; Launch = "shell:AppsFolder\$_" } }
+    $script:QsOpened = @()
+    $p = New-QuickSearchPopup -GetApps { $apps }.GetNewClosure() -OnOpen { param($item) $script:QsOpened += $item.Name }
+    Show-QuickSearchPopup
+    $p.Box.Text = 'spo'
+    Wait-Ui
+    if ($p.Results.Count -lt 2 -or $p.Results[0].Name -ne 'Spotify' -or $p.Index -ne 0) { throw "results for 'spo': $(($p.Results | ForEach-Object Name) -join ', ')" }
+    if ($p.List.Children.Count -ne $p.Results.Count) { throw 'the list should show every result' }
+    # The pop-up may lose focus at once on a build machine, so draw it directly.
+    $card = $p.Card
+    $card.Measure([Windows.Size]::new(560, 600))
+    $card.Arrange([Windows.Rect]::new(0, 0, $card.DesiredSize.Width, $card.DesiredSize.Height))
+    $card.UpdateLayout()
+    $bmp = [Windows.Media.Imaging.RenderTargetBitmap]::new([int][Math]::Max(1, $card.DesiredSize.Width), [int][Math]::Max(1, $card.DesiredSize.Height), 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
+    $bmp.Render($card)
+    $png = [Windows.Media.Imaging.PngBitmapEncoder]::new()
+    $png.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+    $stream = [IO.File]::Create((Join-Path $OutDir '0n-quick-search.png'))
+    try { $png.Save($stream) } finally { $stream.Dispose() }
+    Note 'Saved 0n-quick-search.png'
+    Move-QuickSearchSelection 1
+    if ($p.Index -ne 1) { throw "Down should select the second result (index $($p.Index))" }
+    Move-QuickSearchSelection -1
+    Invoke-QuickSearchSelected
+    if ($script:QsOpened -join ',' -ne 'Spotify') { throw "Enter should open Spotify: $($script:QsOpened -join ',')" }
+    if ($p.Window.IsVisible) { throw 'the pop-up should hide after Enter' }
+    $script:QuickSearchPopup = $null
+}
 
 # === End smoke: quick search ===
 #
