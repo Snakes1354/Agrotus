@@ -11004,6 +11004,7 @@ function Invoke-DockRun {
         $script:IsAdmin = Test-IsAdmin
         $w = New-DockWindow
         $w.Show()
+        try { if (Get-Command Restore-DockLyrics -ErrorAction SilentlyContinue) { Restore-DockLyrics } } catch { }
         $script:DockTick = 0
         $timer = [Windows.Threading.DispatcherTimer]::new()
         $timer.Interval = [TimeSpan]::FromSeconds(1)
