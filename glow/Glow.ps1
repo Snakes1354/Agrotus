@@ -6171,6 +6171,137 @@ function New-ThemeCard {
 # === Widget: network and bluetooth (Home) ==========================================
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
+# Wi-Fi, Bluetooth and Settings tiles for Home, and the -Bluetooth command.
+
+# Reads the output of "netsh wlan show interfaces". Pure, so it can be tested
+# anywhere. Returns Present (is there a Wi-Fi adapter), Connected, Ssid, Signal.
+function ConvertFrom-NetworkNetsh([string]$Text) {
+    $r = [pscustomobject]@{ Present = $false; Connected = $false; Ssid = ''; Signal = 0 }
+    if (-not $Text -or $Text -match 'no wireless interface') { return $r }
+    $r.Present = $true
+    foreach ($line in ($Text -split "`r?`n")) {
+        # "SSID" lines only; "BSSID" is the access point's address.
+        if ($line -match '^\s*SSID\s*:\s*(.*?)\s*$') { $r.Ssid = $Matches[1] }
+        elseif ($line -match '^\s*Signal\s*:\s*(\d+)\s*%') { $r.Signal = [int]$Matches[1] }
+        elseif ($line -match '^\s*State\s*:\s*(.*?)\s*$') { $r.Connected = ($Matches[1] -eq 'connected') }
+    }
+    if (-not $r.Connected) { $r.Ssid = ''; $r.Signal = 0 }
+    $r
+}
+function Get-NetworkWifi {
+    try {
+        if (-not (Get-Command netsh.exe -ErrorAction SilentlyContinue)) { return (ConvertFrom-NetworkNetsh '') }
+        ConvertFrom-NetworkNetsh ((& netsh.exe wlan show interfaces 2>&1) | Out-String)
+    } catch { ConvertFrom-NetworkNetsh '' }
+}
+# Is a cable (or any non Wi-Fi adapter) connected?
+function Get-NetworkWired {
+    try {
+        $up = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' -and $_.PhysicalMediaType -notlike '*802.11*' -and $_.PhysicalMediaType -notlike '*Native 802*' -and $_.PhysicalMediaType -notlike '*Bluetooth*' })
+        $up.Count -gt 0
+    } catch { $false }
+}
+function Get-NetworkWinRtTask($Operation, [Type]$ResultType) {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $asTask = @([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+    $task = $asTask.MakeGenericMethod($ResultType).Invoke($null, @($Operation))
+    if (-not $task.Wait(5000)) { throw 'Windows took too long to answer.' }
+    $task.Result
+}
+function Get-NetworkBluetoothRadio {
+    [void][Windows.Devices.Radios.Radio, Windows.System.Devices, ContentType = WindowsRuntime]
+    $radios = Get-NetworkWinRtTask ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
+    @($radios | Where-Object { [string]$_.Kind -eq 'Bluetooth' })[0]
+}
+# 'on', 'off' or 'none' (no Bluetooth on this PC).
+function Get-NetworkBluetooth {
+    try {
+        if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) { return 'none' }
+        $radio = Get-NetworkBluetoothRadio
+        if (-not $radio) { return 'none' }
+        if ([string]$radio.State -eq 'On') { 'on' } else { 'off' }
+    } catch { 'none' }
+}
+# Returns $true when it worked.
+function Set-NetworkBluetooth([bool]$On) {
+    try {
+        $radio = Get-NetworkBluetoothRadio
+        if (-not $radio) { return $false }
+        $state = if ($On) { [Windows.Devices.Radios.RadioState]::On } else { [Windows.Devices.Radios.RadioState]::Off }
+        $res = Get-NetworkWinRtTask ($radio.SetStateAsync($state)) ([Windows.Devices.Radios.RadioAccessStatus])
+        [string]$res -eq 'Allowed'
+    } catch { $false }
+}
+
+# What the Wi-Fi tile says: Lit, Title, Sub.
+function Get-NetworkWifiText($Wifi, [bool]$Wired) {
+    if ($Wifi.Connected) {
+        $title = if ($Wifi.Ssid) { $Wifi.Ssid } else { 'Wi-Fi' }
+        return @{ Lit = $true; Glyph = [string][char]0xE701; Title = $title; Sub = ('Wi-Fi - {0}%' -f $Wifi.Signal) }
+    }
+    if ($Wired) { return @{ Lit = $true; Glyph = [string][char]0xE839; Title = 'Ethernet'; Sub = 'Connected' } }
+    @{ Lit = $false; Glyph = [string][char]0xE701; Title = 'Wi-Fi'; Sub = 'Not connected' }
+}
+function Get-NetworkBluetoothText([string]$State) {
+    switch ($State) {
+        'on' { @{ Lit = $true; Sub = 'On' } }
+        'off' { @{ Lit = $false; Sub = 'Off' } }
+        default { @{ Lit = $false; Sub = 'Not on this PC' } }
+    }
+}
+function Open-NetworkSettings([string]$Uri, [string]$Fallback) {
+    try { Start-Process $Uri } catch {
+        if ($Fallback) { try { Start-Process $Fallback } catch { Set-Status "Couldn't open Windows settings: $($_.Exception.Message)" } }
+        else { Set-Status "Couldn't open Windows settings: $($_.Exception.Message)" }
+    }
+}
+
+function New-NetworkTiles {
+    $script:NetworkWifiTile = New-Tile ([string][char]0xE701) 'Wi-Fi' 'Checking...' {
+        Open-NetworkSettings 'ms-availablenetworks:' 'ms-settings:network-wifi'
+    }
+    $script:NetworkBluetoothTile = New-Tile ([string][char]0xE702) 'Bluetooth' 'Checking...' {
+        param($tile)
+        $now = Get-NetworkBluetooth
+        if ($now -eq 'none' -or -not (Set-NetworkBluetooth ($now -ne 'on'))) {
+            Open-NetworkSettings 'ms-settings:bluetooth' ''
+        }
+        Update-NetworkTiles
+    }
+    $settings = New-Tile ([string][char]0xE713) 'Settings' 'Windows settings' { Open-NetworkSettings 'ms-settings:' '' }
+    $script:NetworkSettingsTile = $settings
+    Update-NetworkTiles
+    @($script:NetworkWifiTile, $script:NetworkBluetoothTile, $settings)
+}
+function Update-NetworkTiles {
+    if (-not (Get-Variable NetworkWifiTile -Scope Script -ErrorAction SilentlyContinue) -or -not $script:NetworkWifiTile) { return }
+    $w = Get-NetworkWifiText (Get-NetworkWifi) (Get-NetworkWired)
+    $script:NetworkWifiTile.Tag.Icon.Child.Text = $w.Glyph
+    $script:NetworkWifiTile.Tag.Title.Text = $w.Title
+    Set-TileOn $script:NetworkWifiTile $w.Lit $w.Sub
+    $b = Get-NetworkBluetoothText (Get-NetworkBluetooth)
+    Set-TileOn $script:NetworkBluetoothTile $b.Lit $b.Sub
+}
+
+# -Bluetooth on|off|status: also says which Wi-Fi network is in use.
+function Invoke-NetworkCommand([string]$Bluetooth) {
+    try {
+        $what = $Bluetooth.Trim().ToLower()
+        if ($what -notin 'on', 'off', 'status') { Write-Warning "Say -Bluetooth on, off or status (not '$Bluetooth')."; return 1 }
+        $code = 0
+        if ($what -ne 'status') {
+            if ((Get-NetworkBluetooth) -eq 'none') { Write-Warning 'There is no Bluetooth on this PC.'; $code = 1 }
+            elseif (-not (Set-NetworkBluetooth ($what -eq 'on'))) { Write-Warning "Couldn't switch Bluetooth $what. Try it in Windows settings."; $code = 1 }
+        }
+        $wifi = Get-NetworkWifi
+        if ($wifi.Connected) { Write-Host ('Wi-Fi: {0} ({1}%)' -f $(if ($wifi.Ssid) { $wifi.Ssid } else { 'connected' }), $wifi.Signal) }
+        else { Write-Host 'Wi-Fi: not connected' }
+        $bt = Get-NetworkBluetooth
+        Write-Host ('Bluetooth: ' + $(if ($bt -eq 'none') { 'not on this PC' } else { $bt }))
+        $code
+    } catch { Write-Warning "Network: $($_.Exception.Message)"; 1 }
+}
 
 # === End widget: network and bluetooth =============================================
 #
