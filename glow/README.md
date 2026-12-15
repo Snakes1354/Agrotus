@@ -118,6 +118,7 @@ A look only changes the options it's about and leaves the rest as they are. Each
 - **Keyboard shortcuts:** a card listing Glow's keys; press **F1** anywhere in Glow to see it
 - No snap bar dropping down when you drag a window to the top of the screen *(11)*
 - Drive letters first in File Explorer: "C: Windows" instead of "Windows (C:)"
+- File Explorer shows where you are: the left side opens up to the folder you're in
 - **Windows settings:** buttons that open Display, Colors, Taskbar, Sound, Startup apps, Graphics, Game Mode, Storage and Windows Update
 - **Restart the taskbar:** fixes a stuck taskbar or Start menu (also in the taskbar right-click menu, and `-RestartTaskbar`)
 - **Clean up junk files:** click **Find junk** to see how much space temporary files, old Windows Update downloads, crash dumps, error reports and the Recycle Bin take, then **Clean up**. Only files older than a day go, files in use stay, and your documents, downloads and games are never touched. Windows' own folders need **Run as admin**. Tick **Clean up by itself every Sunday** and Glow does it weekly (temporary files and crash dumps, never the Recycle Bin). Also `-Clean`, `-Clean -KeepRecycleBin` and `-WeeklyClean on` / `off`.
