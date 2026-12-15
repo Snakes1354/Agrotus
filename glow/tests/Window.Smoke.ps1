@@ -745,6 +745,27 @@ Step 'dock panels: a panel opens above the dock and closes again' {
 #
 #
 # === Smoke: dock panel: apps ===
+Step 'dock apps: typing filters the grid and Spotify comes first' {
+    $realApps = ${function:Get-LauncherApps}; $realIcon = ${function:Get-LauncherIconImage}; $realStart = ${function:Start-LauncherApp}
+    function script:Get-LauncherApps { @([pscustomobject]@{ Name = 'Notepad'; Id = 'n'; Kind = 'app'; Launch = ''; Folder = '' }, [pscustomobject]@{ Name = 'Spotify'; Id = 's'; Kind = 'app'; Launch = ''; Folder = '' }, [pscustomobject]@{ Name = 'Calculator'; Id = 'c'; Kind = 'app'; Launch = ''; Folder = '' }) }
+    function script:Get-LauncherIconImage($App) { $false }
+    function script:Start-LauncherApp($App) { }
+    $script:DockAppsList = $null
+    $script:DockPanelKeepOpen = $true
+    try {
+        if (-not (Show-DockPanel 'apps')) { throw 'Show-DockPanel said no' }
+        Wait-Ui
+        if ($script:DockAppsGrid.Children.Count -ne 3) { throw "apps shown: $($script:DockAppsGrid.Children.Count)" }
+        $script:DockAppsBox.Text = 'spo'
+        Wait-Ui
+        if ($script:DockAppsGrid.Children.Count -ne 1 -or $script:DockAppsShown[0].Name -ne 'Spotify') { throw 'Spotify should be the only match' }
+        Save-Picture '0r-panel-apps' $script:DockPanelHost.Window
+    }
+    finally {
+        $script:DockPanelKeepOpen = $false; Hide-DockPanel; $script:DockAppsList = $null
+        Set-Item function:script:Get-LauncherApps $realApps; Set-Item function:script:Get-LauncherIconImage $realIcon; Set-Item function:script:Start-LauncherApp $realStart
+    }
+}
 # === End smoke: dock panel: apps ===
 #
 #
