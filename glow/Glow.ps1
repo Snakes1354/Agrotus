@@ -1358,8 +1358,17 @@ function Set-DarkSchedule {
 
 # What changed in each version, newest first. Shown on the History page,
 # and once after Glow updates itself.
-$script:GlowVersion = '2026.12.15.1'
+$script:GlowVersion = '2026.12.16.1'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.16.1'; Items = @(
+            'Home widgets like the video: volume and brightness sliders, now playing, calendar and timer, app launcher',
+            'More tiles: Wi-Fi and Bluetooth, microphone, battery, storage, night light, focus, quick actions',
+            'Quick search: press Ctrl+Alt+Space anywhere to open apps and games',
+            'Glass dock for your favourite apps, and glass bubbles on the tiles',
+            'Make Home yours: right-click a tile to move or hide it',
+            'New command line options: -Volume -Brightness -Media -ListApps -Launch -Bluetooth -Power -Mic -Dock -NightLight -Focus -QuickSearch'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.15.1'; Items = @(
             'New look: Sunset glass, warm amber glass over your own wallpaper (Night, the old look, is a click away in Looks)',
             'Home: big tiles for dark mode, transparency, Use less, memory, clean-up, app updates and more',
@@ -3265,6 +3274,14 @@ function Remove-GlowExtras {
     if ((Get-RegValue $script:TtbRunKey $script:TtbRunName).Exists) {
         Set-TranslucentTBAtSignIn $false
         'TranslucentTB no longer starts through Glow when you sign in.'
+    }
+    $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    foreach ($pair in @(@('Glow quick search', 'Stop-QuickSearchProcess', 'Quick search'), @('Glow glass dock', 'Stop-DockProcess', 'The glass dock'))) {
+        if (Get-Command $pair[1] -ErrorAction SilentlyContinue) { try { & $pair[1] | Out-Null } catch { Write-Verbose $_.Exception.Message } }
+        if ((Get-RegValue $runKey $pair[0]).Exists) {
+            Remove-ItemProperty -Path $runKey -Name $pair[0] -ErrorAction SilentlyContinue
+            "$($pair[2]) no longer starts when you sign in."
+        }
     }
     'Glow has tidied up. Your settings are as you left them.'
 }

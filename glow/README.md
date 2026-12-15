@@ -42,6 +42,17 @@ Glow opens on **Home**: big tiles for what you use most. Dark mode, Transparency
 
 Glow's own window is frosted glass too, on every Windows 10 and 11: you see your wallpaper blurred behind it, and its cards have bright glassy edges. Windows 11 2022 Update or newer with transparency effects on gets the richer acrylic glass; everything else gets a clean blur.
 
+**Widgets on Home** (like the glass control centre in the video):
+
+- **Volume and brightness**: two tall glass sliders. Drag them, or scroll on them; click the speaker to mute. Screens that don't let Windows change brightness say so.
+- **Now playing**: the song from Spotify, your browser or any player that shows in Windows' media controls, with play, pause, next and previous.
+- **Calendar and timer**: this month with today marked, and a timer with 1 to 60 minute buttons that rings and flashes Glow when it's done.
+- **App launcher**: all your apps and games with their icons. Type to find one, Enter opens it. The ones you open most come first.
+- **Wi-Fi and Bluetooth**, **microphone** (mute), **battery** (on laptops), **storage**, **night light**, **focus** (do not disturb for a while) and **quick actions** (screenshot, lock, sleep, restart, shut down).
+- **Quick search**: switch it on and press **Ctrl+Alt+Space** anywhere to open apps and games.
+- **Glass dock**: your favourite apps in a glass bar at the bottom of the screen.
+- **Make Home yours**: right-click a tile to move it or hide it. Show hidden tiles, or put Home back as it was, from the card at the bottom of Home.
+
 **Make your own look:** set things up the way you like, type a name at the bottom of the Looks page and click **Save as my look**. It appears with the other looks, with a **Delete** button. From the command line: `-SaveLook 'My look'`, then `-Look 'My look'`.
 
 A look only changes the options it's about and leaves the rest as they are. Each look says how many things it would change on your PC.
@@ -290,6 +301,13 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Schedule 19:00-07:00` turns on the dark mode schedule (dark from, light from); `-Schedule off` turns it off.
 - `-Look` applies a look: `clean`, `midnight`, `wallpaper`, `sunrise`, `max-fps` or `classic`.
 - `-Accent` sets the accent color. It can be combined with `-Recommended` or `-Load`, and wins over the color in a setup file or look.
+- `-Volume 0..100|mute|unmute|status` and `-Brightness 0..100|status` set or show the volume and screen brightness.
+- `-Media playpause|play|pause|next|previous|status` controls whatever is playing.
+- `-ListApps` lists your apps and games; `-Launch spotify` opens the best match.
+- `-Bluetooth on|off|status` switches Bluetooth (and shows your Wi-Fi network); `-Mic mute|unmute|toggle|status` or a level 0 to 100 for the microphone.
+- `-Power screenshot|lock|sleep|restart|shutdown`.
+- `-NightLight on|off|status`; `-Focus on|off|status` or a number of minutes of do not disturb.
+- `-QuickSearch on|off|status` switches quick search (Ctrl+Alt+Space); `-Dock on|off|status` switches the glass dock.
 - Add `-NoRestart` to skip restarting the taskbar.
 
 ## Undo
