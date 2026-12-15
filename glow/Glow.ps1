@@ -6481,6 +6481,187 @@ function New-QuickActionsTile {
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
 
+# Do not disturb: turns notification banners off (the same switch as Windows'
+# Settings > Notifications) and remembers what it was, so "off" puts it back.
+$script:FocusRegPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings'
+$script:FocusRegName = 'NOC_GLOBAL_SETTING_TOASTS_ENABLED'
+$script:FocusTile = $null
+
+function Get-FocusNow { [datetime]::Now }
+function Get-FocusFile { Join-Path $script:DataDir 'focus.json' }
+
+# What Glow remembered: the value from before, and when a timed one ends.
+function Read-FocusData {
+    $r = [pscustomobject]@{ HadValue = $false; Value = 1; End = $null }
+    try {
+        $file = Get-FocusFile
+        if (-not (Test-Path -LiteralPath $file)) { return $r }
+        $j = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+        if ($j.PSObject.Properties['HadValue']) { $r.HadValue = [bool]$j.HadValue }
+        if ($j.PSObject.Properties['Value'] -and $null -ne $j.Value) { $r.Value = [int]$j.Value }
+        if ($j.PSObject.Properties['End'] -and $j.End) {
+            $r.End = [datetime]::Parse([string]$j.End, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+        }
+    }
+    catch { Write-Verbose "focus.json: $($_.Exception.Message)" }
+    $r
+}
+
+function Write-FocusData($Data) {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $end = $null
+    if ($Data.End) { $end = ([datetime]$Data.End).ToString('o') }
+    [pscustomobject]@{ HadValue = [bool]$Data.HadValue; Value = [int]$Data.Value; End = $end } |
+        ConvertTo-Json | Set-Content -LiteralPath (Get-FocusFile) -Encoding UTF8
+}
+
+function Get-FocusOn {
+    $v = Get-RegValue $script:FocusRegPath $script:FocusRegName
+    [bool]($v.Exists -and $null -ne $v.Value -and [int]$v.Value -eq 0)
+}
+
+# Turns it on. $Minutes 0 = until it is switched off.
+function Set-FocusOn([int]$Minutes = 0) {
+    $data = Read-FocusData
+    if (-not (Get-FocusOn)) {
+        # Remember the old value (a missing one stays missing) - but only
+        # when it isn't already ours from an earlier switch-on.
+        $cur = Get-RegValue $script:FocusRegPath $script:FocusRegName
+        $data.HadValue = [bool]$cur.Exists
+        $data.Value = if ($cur.Exists -and $null -ne $cur.Value) { [int]$cur.Value } else { 1 }
+    }
+    $data.End = $null
+    if ($Minutes -gt 0) { $data.End = (Get-FocusNow).AddMinutes($Minutes) }
+    Write-FocusData $data
+    Set-RegValue $script:FocusRegPath $script:FocusRegName 0 'DWord'
+}
+
+function Set-FocusOff {
+    $data = Read-FocusData
+    if ($data.HadValue -and $data.Value -ne 0) {
+        Set-RegValue $script:FocusRegPath $script:FocusRegName $data.Value 'DWord'
+    }
+    else {
+        Remove-RegValue $script:FocusRegPath $script:FocusRegName
+    }
+    $file = Get-FocusFile
+    if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+}
+
+# True when a timed one has run out.
+function Test-FocusExpired {
+    if (-not (Get-FocusOn)) { return $false }
+    $data = Read-FocusData
+    [bool]($data.End -and $data.End -le (Get-FocusNow))
+}
+
+# Switches a timed one off when its time is up. Returns true if it did.
+function Invoke-FocusExpiry {
+    if (-not (Test-FocusExpired)) { return $false }
+    Set-FocusOff
+    $true
+}
+
+function Get-FocusSub {
+    if (-not (Get-FocusOn)) { return 'Off' }
+    $data = Read-FocusData
+    if (-not $data.End) { return 'On' }
+    $mins = [int][Math]::Ceiling(($data.End - (Get-FocusNow)).TotalMinutes)
+    if ($mins -lt 1) { $mins = 1 }
+    if ($mins -ge 120) { return "On for $([int][Math]::Ceiling($mins / 60.0)) h" }
+    "On for $mins min"
+}
+
+# "on", "off", "status" or a number of minutes -> @{ Kind; Minutes }, or $null.
+function ConvertFrom-FocusAction([string]$Action) {
+    $a = "$Action".Trim().ToLowerInvariant()
+    if ($a -in 'on', 'off', 'status') { return [pscustomobject]@{ Kind = $a; Minutes = 0 } }
+    if ($a -match '^\d{1,4}$') {
+        $m = [int]$a
+        if ($m -ge 1 -and $m -le 1440) { return [pscustomobject]@{ Kind = 'on'; Minutes = $m } }
+    }
+    $null
+}
+
+function Invoke-FocusCommand {
+    param([string]$Action)
+    $do = ConvertFrom-FocusAction $Action
+    if (-not $do) {
+        Write-Warning "Use -Focus on, off, status, or a number of minutes (1 to 1440). Not '$Action'."
+        return 1
+    }
+    try {
+        [void](Invoke-FocusExpiry)
+        switch ($do.Kind) {
+            'on' {
+                Set-FocusOn $do.Minutes
+                if ($do.Minutes -gt 0) {
+                    Write-Host "Do not disturb is on for $($do.Minutes) minutes (Glow switches it off when it's open; otherwise run -Focus off)."
+                }
+                else { Write-Host 'Do not disturb is on. Run -Focus off to switch it off.' }
+            }
+            'off' { Set-FocusOff; Write-Host 'Do not disturb is off.' }
+            'status' {
+                if (Get-FocusOn) {
+                    $data = Read-FocusData
+                    if ($data.End) { Write-Host "Do not disturb: on (until $($data.End.ToString('HH:mm')))" }
+                    else { Write-Host 'Do not disturb: on' }
+                }
+                else { Write-Host 'Do not disturb: off' }
+            }
+        }
+    }
+    catch {
+        Write-Warning "Couldn't change Do not disturb: $($_.Exception.Message)"
+        return 1
+    }
+    0
+}
+
+function Set-FocusFromTile([int]$Minutes) {
+    try {
+        Set-FocusOn $Minutes
+        Update-FocusTile
+        Set-Status $(if ($Minutes -gt 0) { "Do not disturb is on for $Minutes minutes." } else { 'Do not disturb is on.' })
+    }
+    catch { Set-Status "Couldn't switch on Do not disturb: $($_.Exception.Message)" }
+}
+
+function New-FocusTile {
+    $tile = New-Tile ([string][char]0xE7ED) 'Do not disturb' 'Off' {
+        param($tile)
+        if (Get-FocusOn) {
+            Set-FocusOff
+            Update-FocusTile
+            Set-Status 'Do not disturb is off.'
+        }
+        else { Set-FocusFromTile 0 }
+    }
+    $menu = [Windows.Controls.ContextMenu]::new()
+    foreach ($opt in @(@('For 30 minutes', 30), @('For 1 hour', 60), @('Until I switch it off', 0))) {
+        $item = [Windows.Controls.MenuItem]::new()
+        $item.Header = $opt[0]
+        $item.Tag = $opt[1]
+        $item.Add_Click({ param($src, $e) Set-FocusFromTile ([int]$src.Tag) })
+        [void]$menu.Items.Add($item)
+    }
+    $tile.ContextMenu = $menu
+    $script:FocusTile = $tile
+    Update-FocusTile
+    $tile
+}
+
+function Update-FocusTile {
+    try { [void](Invoke-FocusExpiry) } catch { Write-Verbose "focus expiry: $($_.Exception.Message)" }
+    if (-not $script:FocusTile) { return }
+    Set-TileOn $script:FocusTile (Get-FocusOn) (Get-FocusSub)
+}
+
+# Once at start: a timed one that ran out while Glow was closed ends now.
+function Register-FocusWindow($Window) {
+    Update-FocusTile
+}
+
 # === End widget: focus =============================================
 #
 #
