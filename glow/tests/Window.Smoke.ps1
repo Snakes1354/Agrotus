@@ -775,6 +775,23 @@ Step 'dock panels: a panel opens above the dock and closes again' {
 #
 #
 # === Smoke: dock panel: phone ===
+Step 'dock panel: phone' {
+    $r1 = ${function:Test-DockPhoneRunning}; $r2 = ${function:Get-DockPhoneRecentFiles}
+    function script:Test-DockPhoneRunning { $true }
+    function script:Get-DockPhoneRecentFiles { @([pscustomobject]@{ Name = 'IMG_20241201.jpg'; FullName = 'C:\x\IMG_20241201.jpg'; When = (Get-Date).AddHours(-2) }, [pscustomobject]@{ Name = 'Screenshot_1.png'; FullName = 'C:\x\Screenshot_1.png'; When = (Get-Date).AddMinutes(-5) }) }
+    $script:DockPanelKeepOpen = $true
+    try {
+        if (-not (Show-DockPanel 'phone')) { throw 'Show-DockPanel said no' }
+        Wait-Ui
+        if ($script:DockPhoneSub.Text -ne 'Phone Link is running') { throw "status: $($script:DockPhoneSub.Text)" }
+        if ($script:DockPhoneList.Children.Count -ne 2) { throw "rows: $($script:DockPhoneList.Children.Count)" }
+        Save-Picture '0r-panel-phone' $script:DockPanelHost.Window
+    }
+    finally {
+        Hide-DockPanel; $script:DockPanelKeepOpen = $false
+        Set-Item function:script:Test-DockPhoneRunning $r1; Set-Item function:script:Get-DockPhoneRecentFiles $r2
+    }
+}
 # === End smoke: dock panel: phone ===
 #
 #

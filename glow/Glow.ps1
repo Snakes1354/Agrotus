@@ -9979,6 +9979,225 @@ function New-DockPanelHeading([string]$Text) {
 #
 # === Dock panel: phone =================================================
 # Code for this panel goes between this line and its End line.
+$script:DockPhoneAppId = 'Microsoft.YourPhone_8wekyb3d8bbwe!App'
+$script:DockPhoneStoreUrl = 'ms-windows-store://pdp/?productid=9NMPJ99VJBWV'
+$script:DockPhoneRows = $null
+$script:DockPhoneRing = $null
+$script:DockPhoneSub = $null
+$script:DockPhoneDot = $null
+$script:DockPhoneSetUp = $null
+$script:DockPhoneList = $null
+$script:DockPhoneLastKey = ''
+
+# Does a file name look like something from a phone (photo, screenshot, video)?
+function Test-DockPhoneFileName([string]$Name) {
+    [bool]($Name -match '^(IMG|PXL|VID|Screenshot)[_-]')
+}
+
+# "just now", "5 min ago", "2 h ago", "3 d ago".
+function Get-DockPhoneAgoText($When, $Now = $null) {
+    if (-not $Now) { $Now = Get-Date }
+    $mins = [Math]::Floor(($Now - $When).TotalMinutes)
+    if ($mins -lt 1) { return 'just now' }
+    if ($mins -lt 60) { return "$mins min ago" }
+    if ($mins -lt 1440) { return "$([Math]::Floor($mins / 60)) h ago" }
+    "$([Math]::Floor($mins / 1440)) d ago"
+}
+
+function Get-DockPhoneStatusText([bool]$Running, [bool]$Installed = $true) {
+    if ($Running) { return 'Phone Link is running' }
+    if (-not $Installed) { return 'Phone Link is not installed' }
+    'Not linked yet'
+}
+
+function Test-DockPhoneRunning {
+    try { [bool](Get-Process -Name PhoneExperienceHost -ErrorAction SilentlyContinue) } catch { $false }
+}
+
+function Test-DockPhoneInstalled {
+    try { [bool](Get-AppxPackage -Name Microsoft.YourPhone -ErrorAction SilentlyContinue) } catch { $false }
+}
+
+# Opens Phone Link, or its Store page when it is not installed.
+function Start-DockPhoneApp {
+    try {
+        if (Test-DockPhoneInstalled) {
+            Start-Process explorer.exe "shell:AppsFolder\$script:DockPhoneAppId"
+            Set-Status 'Opening Phone Link...'
+        }
+        else {
+            Start-Process $script:DockPhoneStoreUrl
+            Set-Status 'Phone Link is not installed. Opening the Store...'
+        }
+    }
+    catch { Set-Status "Couldn't open Phone Link: $($_.Exception.Message)" }
+}
+
+# Newest phone-looking files in Downloads: objects with Name, FullName, When.
+function Get-DockPhoneRecentFiles([int]$Count = 3) {
+    try {
+        $dir = Join-Path $env:USERPROFILE 'Downloads'
+        if (-not (Test-Path $dir)) { return @() }
+        @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
+            Where-Object { Test-DockPhoneFileName $_.Name } |
+            Sort-Object LastWriteTime -Descending | Select-Object -First $Count |
+            ForEach-Object { [pscustomobject]@{ Name = $_.Name; FullName = $_.FullName; When = $_.LastWriteTime } })
+    }
+    catch { @() }
+}
+
+function Open-DockPhoneFiles {
+    try {
+        $dir = Join-Path $env:USERPROFILE 'Downloads'
+        if (Test-Path $dir) { Start-Process explorer.exe $dir; Set-Status 'Opening your Downloads folder...' }
+        else { Start-DockPhoneApp }
+    }
+    catch { Set-Status $_.Exception.Message }
+}
+
+function New-DockPhonePanel {
+    $root = [Windows.Controls.StackPanel]::new()
+    $root.Width = 380
+    $top = [Windows.Controls.StackPanel]::new()
+    $top.Orientation = 'Horizontal'
+    $top.Margin = '4,0,0,16'
+    $grid = [Windows.Controls.Grid]::new()
+    $grid.Width = 64
+    $grid.Height = 64
+    $ring = [Windows.Shapes.Ellipse]::new()
+    $ring.StrokeThickness = 3
+    $ring.Stroke = ConvertTo-Brush '#66FFFFFF'
+    [void]$grid.Children.Add($ring)
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = [string][char]0xE8EA
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = 26
+    $g.HorizontalAlignment = 'Center'
+    $g.VerticalAlignment = 'Center'
+    $g.Foreground = ConvertTo-Brush '#F0F0F7'
+    [void]$grid.Children.Add($g)
+    [void]$top.Children.Add($grid)
+    $info = [Windows.Controls.StackPanel]::new()
+    $info.Margin = '14,6,0,0'
+    $name = [Windows.Controls.TextBlock]::new()
+    $name.Text = 'My phone'
+    $name.FontSize = 20
+    $name.FontWeight = 'Bold'
+    $name.Foreground = ConvertTo-Brush '#F0F0F7'
+    [void]$info.Children.Add($name)
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $row.Margin = '0,4,0,0'
+    $dot = [Windows.Shapes.Ellipse]::new()
+    $dot.Width = 8
+    $dot.Height = 8
+    $dot.Margin = '0,0,6,0'
+    $dot.VerticalAlignment = 'Center'
+    $dot.Fill = ConvertTo-Brush '#2FBF71'
+    [void]$row.Children.Add($dot)
+    $sub = [Windows.Controls.TextBlock]::new()
+    $sub.FontSize = 12
+    $sub.VerticalAlignment = 'Center'
+    $sub.Foreground = ConvertTo-Brush '#C8C8DA'
+    [void]$row.Children.Add($sub)
+    $setUp = [Windows.Controls.Border]::new()
+    $setUp.CornerRadius = 10
+    $setUp.Padding = '10,2'
+    $setUp.Margin = '8,0,0,0'
+    $setUp.Cursor = 'Hand'
+    $setUp.Background = ConvertTo-Brush '#40FFFFFF'
+    $st = [Windows.Controls.TextBlock]::new()
+    $st.Text = 'Set up'
+    $st.FontSize = 11
+    $st.Foreground = ConvertTo-Brush '#F0F0F7'
+    $setUp.Child = $st
+    $setUp.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; Start-DockPhoneApp })
+    [void]$row.Children.Add($setUp)
+    [void]$info.Children.Add($row)
+    [void]$top.Children.Add($info)
+    [void]$root.Children.Add($top)
+
+    $btns = [Windows.Controls.WrapPanel]::new()
+    $btns.Margin = '0,0,0,6'
+    foreach ($b in @(@(0xE8BD, 'Messages'), @(0xE717, 'Calls'), @(0xEB9F, 'Photos'), @(0xE8B7, 'Files'))) {
+        $files = ($b[1] -eq 'Files')
+        $click = if ($files) { { Open-DockPhoneFiles } } else { { Start-DockPhoneApp } }
+        [void]$btns.Children.Add((New-DockPanelButton ([string][char]$b[0]) $b[1] $click -Size 56))
+    }
+    [void]$root.Children.Add($btns)
+    [void]$root.Children.Add((New-DockPanelHeading 'Recent'))
+    $list = [Windows.Controls.StackPanel]::new()
+    [void]$root.Children.Add($list)
+
+    $script:DockPhoneRing = $ring
+    $script:DockPhoneSub = $sub
+    $script:DockPhoneDot = $dot
+    $script:DockPhoneSetUp = $setUp
+    $script:DockPhoneList = $list
+    $script:DockPhoneLastKey = ''
+    Update-DockPhonePanel
+    $root
+}
+
+function Update-DockPhonePanel {
+    try {
+        if (-not $script:DockPhoneList) { return }
+        $running = [bool](Test-DockPhoneRunning)
+        $installed = if ($running) { $true } else { [bool](Test-DockPhoneInstalled) }
+        $script:DockPhoneSub.Text = Get-DockPhoneStatusText $running $installed
+        $script:DockPhoneDot.Visibility = if ($running) { 'Visible' } else { 'Collapsed' }
+        $script:DockPhoneSetUp.Visibility = if ($running) { 'Collapsed' } else { 'Visible' }
+        $script:DockPhoneRing.Stroke = if ($running) { ConvertTo-Brush '#2FBF71' } else { ConvertTo-Brush '#66FFFFFF' }
+        $files = @(Get-DockPhoneRecentFiles 3)
+        $key = ($files | ForEach-Object { $_.FullName }) -join '|'
+        if ($key -eq $script:DockPhoneLastKey -and $script:DockPhoneList.Children.Count -gt 0) { return }
+        $script:DockPhoneLastKey = $key
+        $script:DockPhoneList.Children.Clear()
+        if ($files.Count -eq 0) {
+            $t = [Windows.Controls.TextBlock]::new()
+            $t.Text = 'Nothing from your phone yet'
+            $t.FontSize = 12
+            $t.Margin = '4,0,0,6'
+            $t.Foreground = ConvertTo-Brush '#9A9AB0'
+            [void]$script:DockPhoneList.Children.Add($t)
+            return
+        }
+        foreach ($f in $files) {
+            $r = New-DockPanelBlock -Width 360 -Padding '12,8'
+            $r.Margin = '0,0,0,6'
+            $r.Cursor = 'Hand'
+            $r.Tag = $f.FullName
+            $g = [Windows.Controls.Grid]::new()
+            $c1 = [Windows.Controls.ColumnDefinition]::new()
+            $c2 = [Windows.Controls.ColumnDefinition]::new()
+            $c2.Width = [Windows.GridLength]::Auto
+            [void]$g.ColumnDefinitions.Add($c1)
+            [void]$g.ColumnDefinitions.Add($c2)
+            $n = [Windows.Controls.TextBlock]::new()
+            $n.Text = $f.Name
+            $n.FontSize = 13
+            $n.TextTrimming = 'CharacterEllipsis'
+            $n.Foreground = ConvertTo-Brush '#F0F0F7'
+            [void]$g.Children.Add($n)
+            $a = [Windows.Controls.TextBlock]::new()
+            $a.Text = Get-DockPhoneAgoText $f.When
+            $a.FontSize = 12
+            $a.Margin = '10,0,0,0'
+            $a.Foreground = ConvertTo-Brush '#9A9AB0'
+            [Windows.Controls.Grid]::SetColumn($a, 1)
+            [void]$g.Children.Add($a)
+            $r.Child = $g
+            $r.Add_MouseLeftButtonUp({ param($s, $e)
+                $e.Handled = $true
+                try { Start-Process -FilePath $s.Tag } catch { Set-Status "Couldn't open it: $($_.Exception.Message)" }
+            })
+            [void]$script:DockPhoneList.Children.Add($r)
+        }
+    }
+    catch { try { Set-Status $_.Exception.Message } catch { } }
+}
+
+Register-DockPanel 'phone' 'New-DockPhonePanel' 'Update-DockPhonePanel'
 # === End dock panel: phone =============================================
 #
 #

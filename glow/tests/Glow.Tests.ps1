@@ -3190,6 +3190,20 @@ Test 'dock panels: only registered panels with a maker can open' {
 #
 #
 # === Tests: dock panel: phone ===
+Test 'phone panel: file name filter' {
+    foreach ($n in 'IMG_2024.jpg', 'PXL_2024_1.jpg', 'Screenshot_2024.png', 'VID_1.mp4') { if (-not (Test-DockPhoneFileName $n)) { throw "should match $n" } }
+    foreach ($n in 'report.pdf', 'myIMG_1.jpg', 'setup.exe') { if (Test-DockPhoneFileName $n) { throw "should not match $n" } }
+}
+Test 'phone panel: ago text' {
+    $now = Get-Date
+    $cases = @(@(0, 'just now'), @(5, '5 min ago'), @(120, '2 h ago'), @(3000, '2 d ago'))
+    foreach ($c in $cases) { $r = Get-DockPhoneAgoText $now.AddMinutes(-$c[0]) $now; if ($r -ne $c[1]) { throw "$($c[0]) -> $r" } }
+}
+Test 'phone panel: status text' {
+    if ((Get-DockPhoneStatusText $true $true) -ne 'Phone Link is running') { throw 'running' }
+    if ((Get-DockPhoneStatusText $false $true) -ne 'Not linked yet') { throw 'not linked' }
+    if ((Get-DockPhoneStatusText $false $false) -ne 'Phone Link is not installed') { throw 'not installed' }
+}
 # === End tests: dock panel: phone ===
 #
 #
