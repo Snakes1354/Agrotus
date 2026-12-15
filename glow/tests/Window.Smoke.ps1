@@ -237,6 +237,42 @@ Step 'Home: big tiles' {
 #
 #
 #
+# === Smoke: status tiles ===
+
+# === End smoke: status tiles ===
+#
+#
+#
+# === Smoke: focus ===
+
+# === End smoke: focus ===
+#
+#
+#
+# === Smoke: lighter glow ===
+
+# === End smoke: lighter glow ===
+#
+#
+#
+# === Smoke: glass bubbles ===
+
+# === End smoke: glass bubbles ===
+#
+#
+#
+# === Smoke: quick search ===
+
+# === End smoke: quick search ===
+#
+#
+#
+# === Smoke: home layout ===
+
+# === End smoke: home layout ===
+#
+#
+#
 Step "Glow's theme switch" {
     $night = @($script:ThemeButtons | Where-Object Tag -eq 'night')[0]
     if (-not $night.IsEnabled -or ($script:ThemeButtons | Where-Object Tag -eq 'sunset').IsEnabled) { throw 'only the other theme can be picked' }

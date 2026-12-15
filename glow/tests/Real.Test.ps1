@@ -374,6 +374,42 @@ Write-Host "        $($r.Text.Trim())"
 #
 #
 #
+# === Real: status tiles ===
+
+# === End real: status tiles ===
+#
+#
+#
+# === Real: focus ===
+
+# === End real: focus ===
+#
+#
+#
+# === Real: lighter glow ===
+
+# === End real: lighter glow ===
+#
+#
+#
+# === Real: glass bubbles ===
+
+# === End real: glass bubbles ===
+#
+#
+#
+# === Real: quick search ===
+
+# === End real: quick search ===
+#
+#
+#
+# === Real: home layout ===
+
+# === End real: home layout ===
+#
+#
+#
 Write-Host 'Updates in the background, for real (last: it may replace Glow.ps1)'
 $updData = Join-Path $env:LOCALAPPDATA 'Glow'
 Remove-Item -LiteralPath (Join-Path $updData 'update-task') -Force -ErrorAction SilentlyContinue

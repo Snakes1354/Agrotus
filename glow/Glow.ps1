@@ -149,6 +149,12 @@
     Microphone: 'mute', 'unmute', 'toggle', 0 to 100 or 'status'.
 .PARAMETER Dock
     The glass dock: 'on', 'off', 'start' or 'status'.
+.PARAMETER NightLight
+    'on', 'off' or 'status' for Windows' night light (warmer screen at night).
+.PARAMETER Focus
+    'on', 'off' or 'status' for do not disturb (no notification pop-ups).
+.PARAMETER QuickSearch
+    The quick search key: 'on', 'off', 'start' or 'status'.
 .PARAMETER NoRestart
     With -Recommended, -Load or -Undo: don't restart the taskbar afterwards.
 
@@ -210,6 +216,9 @@ param(
     [string]$Power,
     [string]$Mic,
     [string]$Dock,
+    [string]$NightLight,
+    [string]$Focus,
+    [string]$QuickSearch,
     [switch]$NoRestart,
     [switch]$NoGui
 )
@@ -3270,7 +3279,8 @@ function Invoke-GlowCommand {
         [switch]$KeepRecycleBin, [string]$WeeklyClean, [string]$PauseUpdates, [switch]$Games, [switch]$FixGlass,
         [switch]$Hogs, [string]$SteamOverlay, [string]$UpdateApps, [switch]$DiskUsage, [switch]$StartupReport, [string]$OutFile, [string]$Theme,
         [string]$Volume, [string]$Brightness, [string]$Media, [switch]$ListApps, [string]$Launch,
-        [string]$Bluetooth, [string]$Power, [string]$Mic, [string]$Dock
+        [string]$Bluetooth, [string]$Power, [string]$Mic, [string]$Dock,
+        [string]$NightLight, [string]$Focus, [string]$QuickSearch
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -3315,6 +3325,9 @@ function Invoke-GlowCommand {
     if ($Power) { return (Invoke-PowerCommand -Action $Power) }
     if ($Mic) { return (Invoke-MicCommand -Mic $Mic) }
     if ($Dock) { return (Invoke-DockCommand -Action $Dock) }
+    if ($NightLight) { return (Invoke-StatusCommand -NightLight $NightLight) }
+    if ($Focus) { return (Invoke-FocusCommand -Action $Focus) }
+    if ($QuickSearch) { return (Invoke-QuickSearchCommand -Action $QuickSearch) }
 
     if ($Theme) {
         try { Set-GlowTheme $Theme }
@@ -4562,7 +4575,7 @@ function Get-WindowXaml {
     </Border>
 
     <!-- Page -->
-    <Grid Grid.Column="1">
+    <Grid x:Name="PageGrid" Grid.Column="1">
       <Grid.Background>
         <LinearGradientBrush StartPoint="0,0" EndPoint="0.6,1">
           <GradientStop Color="#16132A" Offset="0"/>
@@ -5897,8 +5910,16 @@ function Invoke-FixGlass {
 
 # Home widgets: each tile maker returns one or more tiles; each updater
 # runs every few seconds while Home is showing.
-$script:WidgetTileMakers = @('New-NetworkTiles', 'New-NowPlayingTile', 'New-SoundTiles', 'New-MicTile', 'New-CalendarTiles', 'New-QuickActionsTile', 'New-DockTile', 'New-LauncherTile')
-$script:WidgetUpdaters = @('Update-NetworkTiles', 'Update-NowPlayingTile', 'Update-SoundTiles', 'Update-MicTile', 'Update-CalendarTiles', 'Update-QuickActionsTile', 'Update-DockTile', 'Update-LauncherTile')
+$script:WidgetTileMakers = @('New-NetworkTiles', 'New-NowPlayingTile', 'New-SoundTiles', 'New-MicTile', 'New-StatusTiles', 'New-FocusTile',
+    'New-CalendarTiles', 'New-QuickActionsTile', 'New-GlowMemoryTile', 'New-DockTile', 'New-QuickSearchTile', 'New-LauncherTile')
+$script:WidgetUpdaters = @('Update-NetworkTiles', 'Update-NowPlayingTile', 'Update-SoundTiles', 'Update-MicTile', 'Update-StatusTiles', 'Update-FocusTile',
+    'Update-CalendarTiles', 'Update-QuickActionsTile', 'Update-GlowMemoryTile', 'Update-DockTile', 'Update-QuickSearchTile', 'Update-LauncherTile')
+# Widgets' own cards for the sections (each returns @{ Card; Group; Keywords }),
+# and hooks run once the whole window is built (each gets the window).
+$script:WidgetWords = @('Network', 'QuickActions', 'Mic', 'Dock', 'Status', 'Focus', 'GlowMemory', 'Bubbles', 'QuickSearch', 'HomeLayout',
+    'Sound', 'NowPlaying', 'Calendar', 'Launcher')
+$script:WidgetCardMakers = @($script:WidgetWords | ForEach-Object { "New-$($_)Cards" })
+$script:WidgetWindowHooks = @($script:WidgetWords | ForEach-Object { "Register-$($_)Window" })
 
 # --- Home: big tiles for what you use most --------------------------------------------
 function Get-TileBrush([bool]$Hover) {
@@ -6176,6 +6197,54 @@ function New-ThemeCard {
 # (Keep these marker lines: they let widgets be built side by side.)
 
 # === End widget: glass dock =============================================
+#
+#
+#
+# === Widget: status tiles ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: status tiles =============================================
+#
+#
+#
+# === Widget: focus ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: focus =============================================
+#
+#
+#
+# === Widget: lighter glow ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: lighter glow =============================================
+#
+#
+#
+# === Widget: glass bubbles ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: glass bubbles =============================================
+#
+#
+#
+# === Widget: quick search ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: quick search =============================================
+#
+#
+#
+# === Widget: home layout ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: home layout =============================================
 #
 #
 #
@@ -7477,6 +7546,16 @@ function Initialize-GlowWindow {
     $script:HomeCard = New-HomeCard
     $list.Children.Insert(0, $script:HomeCard)
     Add-ExtraCard $script:HomeCard 'Home' 'Home tiles dark mode transparency use less memory clean update busy check-up restart taskbar game mode clock'
+    foreach ($maker in $script:WidgetCardMakers) {
+        if (-not (Get-Command $maker -ErrorAction SilentlyContinue)) { continue }
+        try {
+            foreach ($c in @(& $maker)) { [void]$list.Children.Add($c.Card); Add-ExtraCard $c.Card $c.Group $c.Keywords }
+        }
+        catch { Write-Verbose "$maker failed: $($_.Exception.Message)" }
+    }
+    foreach ($hook in $script:WidgetWindowHooks) {
+        if (Get-Command $hook -ErrorAction SilentlyContinue) { try { & $hook $script:Window } catch { Write-Verbose "$hook failed: $($_.Exception.Message)" } }
+    }
     $script:CurrentGroup = 'Home'
     Update-Rows
     Show-Group 'Home'
@@ -7509,7 +7588,8 @@ if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or
     $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Play -or $Undo -or $Cleanup -or
     $Clean -or $RemoveApps -or $RestorePoint -or $UseLess -or $WeeklyClean -or $PauseUpdates -or $Games -or $FixGlass -or
     $Hogs -or $SteamOverlay -or $UpdateApps -or $DiskUsage -or $StartupReport -or $Theme -or
-    $Volume -or $Brightness -or $Media -or $ListApps -or $Launch -or $Bluetooth -or $Power -or $Mic -or $Dock) {
+    $Volume -or $Brightness -or $Media -or $ListApps -or $Launch -or $Bluetooth -or $Power -or $Mic -or $Dock -or
+    $NightLight -or $Focus -or $QuickSearch) {
     $cliOut = @(Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
             -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Play $Play -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart `
@@ -7517,7 +7597,8 @@ if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or
             -KeepRecycleBin:$KeepRecycleBin -WeeklyClean $WeeklyClean -PauseUpdates $PauseUpdates -Games:$Games -FixGlass:$FixGlass `
             -Hogs:$Hogs -SteamOverlay $SteamOverlay -UpdateApps $UpdateApps -DiskUsage:$DiskUsage -StartupReport:$StartupReport -OutFile $OutFile -Theme $Theme `
             -Volume $Volume -Brightness $Brightness -Media $Media -ListApps:$ListApps -Launch $Launch `
-            -Bluetooth $Bluetooth -Power $Power -Mic $Mic -Dock $Dock)
+            -Bluetooth $Bluetooth -Power $Power -Mic $Mic -Dock $Dock `
+            -NightLight $NightLight -Focus $Focus -QuickSearch $QuickSearch)
     # Anything a command writes (like the -Share code) is printed; the last item is the exit code.
     if ($cliOut.Count -gt 1) { $cliOut[0..($cliOut.Count - 2)] | ForEach-Object { Write-Host $_ } }
     exit $(if ($cliOut.Count) { [int]$cliOut[-1] } else { 0 })

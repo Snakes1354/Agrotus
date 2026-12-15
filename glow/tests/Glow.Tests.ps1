@@ -2297,6 +2297,42 @@ Test "Glow's own variables never share a name with a command-line option" {
 #
 #
 #
+# === Tests: status tiles ===
+
+# === End tests: status tiles ===
+#
+#
+#
+# === Tests: focus ===
+
+# === End tests: focus ===
+#
+#
+#
+# === Tests: lighter glow ===
+
+# === End tests: lighter glow ===
+#
+#
+#
+# === Tests: glass bubbles ===
+
+# === End tests: glass bubbles ===
+#
+#
+#
+# === Tests: quick search ===
+
+# === End tests: quick search ===
+#
+#
+#
+# === Tests: home layout ===
+
+# === End tests: home layout ===
+#
+#
+#
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green
