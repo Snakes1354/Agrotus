@@ -6119,6 +6119,514 @@ function New-HomeCard {
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
 
+# Volume and brightness: two tall slider tiles on Home, and -Volume / -Brightness
+# on the command line. Volume talks to Windows' Core Audio, brightness to the
+# laptop panel (WMI) or an outside monitor (DDC/CI). The native calls sit in
+# Get-/Set-Sound* so tests can stand in for them.
+
+$script:SoundSource = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+namespace GlowSound
+{
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+    public class MMDeviceEnumeratorCom { }
+
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IMMDeviceEnumerator
+    {
+        int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+        int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
+    }
+
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IMMDevice
+    {
+        int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+    }
+
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IAudioEndpointVolume
+    {
+        int RegisterControlChangeNotify(IntPtr notify);
+        int UnregisterControlChangeNotify(IntPtr notify);
+        int GetChannelCount(out uint count);
+        int SetMasterVolumeLevel(float level, ref Guid context);
+        int SetMasterVolumeLevelScalar(float level, ref Guid context);
+        int GetMasterVolumeLevel(out float level);
+        int GetMasterVolumeLevelScalar(out float level);
+        int SetChannelVolumeLevel(uint channel, float level, ref Guid context);
+        int SetChannelVolumeLevelScalar(uint channel, float level, ref Guid context);
+        int GetChannelVolumeLevel(uint channel, out float level);
+        int GetChannelVolumeLevelScalar(uint channel, out float level);
+        int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid context);
+        int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+    }
+
+    public static class Volume
+    {
+        static IAudioEndpointVolume Open()
+        {
+            IMMDeviceEnumerator en = (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom());
+            IMMDevice dev;
+            if (en.GetDefaultAudioEndpoint(0, 1, out dev) != 0 || dev == null) return null;
+            Guid iid = typeof(IAudioEndpointVolume).GUID;
+            object o;
+            if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) return null;
+            return (IAudioEndpointVolume)o;
+        }
+        // Returns false when there is no sound device.
+        public static bool Get(out float level, out bool muted)
+        {
+            level = 0; muted = false;
+            try
+            {
+                IAudioEndpointVolume v = Open();
+                if (v == null) return false;
+                v.GetMasterVolumeLevelScalar(out level);
+                v.GetMute(out muted);
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+        public static bool SetLevel(float level)
+        {
+            try
+            {
+                IAudioEndpointVolume v = Open();
+                if (v == null) return false;
+                Guid ctx = Guid.Empty;
+                return v.SetMasterVolumeLevelScalar(level, ref ctx) == 0;
+            }
+            catch (Exception) { return false; }
+        }
+        public static bool SetMute(bool mute)
+        {
+            try
+            {
+                IAudioEndpointVolume v = Open();
+                if (v == null) return false;
+                Guid ctx = Guid.Empty;
+                return v.SetMute(mute, ref ctx) == 0;
+            }
+            catch (Exception) { return false; }
+        }
+    }
+
+    // Outside monitors: brightness over the monitor cable (DDC/CI).
+    public static class Ddc
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct PHYSICAL_MONITOR
+        {
+            public IntPtr hPhysicalMonitor;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string szPhysicalMonitorDescription;
+        }
+        delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdc, IntPtr rect, IntPtr data);
+        [DllImport("user32.dll")]
+        static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc proc, IntPtr data);
+        [DllImport("dxva2.dll")]
+        static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr h, out uint count);
+        [DllImport("dxva2.dll")]
+        static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr h, uint count, [Out] PHYSICAL_MONITOR[] monitors);
+        [DllImport("dxva2.dll")]
+        static extern bool GetMonitorBrightness(IntPtr h, out uint min, out uint cur, out uint max);
+        [DllImport("dxva2.dll")]
+        static extern bool SetMonitorBrightness(IntPtr h, uint value);
+        [DllImport("dxva2.dll")]
+        static extern bool DestroyPhysicalMonitors(uint count, PHYSICAL_MONITOR[] monitors);
+
+        // Calls the action on every physical monitor handle.
+        static void Each(Func<IntPtr, bool> act)
+        {
+            MonitorEnumProc proc = delegate(IntPtr h, IntPtr hdc, IntPtr rect, IntPtr data)
+            {
+                uint n;
+                if (!GetNumberOfPhysicalMonitorsFromHMONITOR(h, out n) || n == 0) return true;
+                PHYSICAL_MONITOR[] mons = new PHYSICAL_MONITOR[n];
+                if (GetPhysicalMonitorsFromHMONITOR(h, n, mons))
+                {
+                    foreach (PHYSICAL_MONITOR m in mons) { act(m.hPhysicalMonitor); }
+                    DestroyPhysicalMonitors(n, mons);
+                }
+                return true;
+            };
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, proc, IntPtr.Zero);
+            GC.KeepAlive(proc);
+        }
+        // Percent of the first monitor that answers, or -1.
+        public static int Get()
+        {
+            int found = -1;
+            try
+            {
+                Each(delegate(IntPtr h)
+                {
+                    if (found >= 0) return true;
+                    uint min, cur, max;
+                    if (GetMonitorBrightness(h, out min, out cur, out max) && max > min)
+                        found = (int)Math.Round(100.0 * (cur - min) / (max - min));
+                    return true;
+                });
+            }
+            catch (Exception) { }
+            return found;
+        }
+        public static bool Set(int percent)
+        {
+            bool any = false;
+            try
+            {
+                Each(delegate(IntPtr h)
+                {
+                    uint min, cur, max;
+                    if (GetMonitorBrightness(h, out min, out cur, out max) && max > min)
+                    {
+                        uint v = (uint)Math.Round(min + (max - min) * percent / 100.0);
+                        if (SetMonitorBrightness(h, v)) any = true;
+                    }
+                    return true;
+                });
+            }
+            catch (Exception) { }
+            return any;
+        }
+    }
+}
+'@
+
+# Compiles the sound code once and keeps the DLL, like Initialize-Native.
+function Initialize-SoundNative {
+    if ('GlowSound.Volume' -as [type]) { return $true }
+    if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) { return $false }
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:SoundSource))[0..5] | ForEach-Object { $_.ToString('x2') })
+        $dll = Join-Path $script:DataDir "GlowSound-$hash.dll"
+        if (-not (Test-Path -LiteralPath $dll)) {
+            if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+            Add-Type -TypeDefinition $script:SoundSource -OutputAssembly $dll -OutputType Library
+        }
+        if (-not ('GlowSound.Volume' -as [type])) { Add-Type -Path $dll }
+        return $true
+    }
+    catch {
+        try { Add-Type -TypeDefinition $script:SoundSource; return $true } catch { return $false }
+    }
+}
+
+# --- Pure helpers (tested) ---------------------------------------------------------
+# Where you pressed on a vertical slider (0 = top) to a level 0..100.
+function Get-SoundLevelFromY([double]$Y, [double]$Height) {
+    if ($Height -le 0) { return 0 }
+    $v = [int][Math]::Round((1 - $Y / $Height) * 100)
+    [Math]::Max(0, [Math]::Min(100, $v))
+}
+# A monitor's own scale (min..max) to 0..100 and back.
+function ConvertFrom-SoundDdc([double]$Raw, [double]$Min, [double]$Max) {
+    if ($Max -le $Min) { return 0 }
+    [Math]::Max(0, [Math]::Min(100, [int][Math]::Round(100 * ($Raw - $Min) / ($Max - $Min))))
+}
+function ConvertTo-SoundDdc([int]$Percent, [double]$Min, [double]$Max) {
+    [int][Math]::Round($Min + ($Max - $Min) * [Math]::Max(0, [Math]::Min(100, $Percent)) / 100)
+}
+# Reads what was typed after -Volume: a level, mute, unmute or status.
+function ConvertFrom-SoundVolumeArg([string]$Text) {
+    $t = "$Text".Trim().ToLowerInvariant().TrimEnd('%').Trim()
+    if ($t -in @('mute', 'unmute', 'status')) { return @{ Kind = $t } }
+    $n = 0
+    if ([int]::TryParse($t, [ref]$n) -and $n -ge 0 -and $n -le 100) { return @{ Kind = 'set'; Level = $n } }
+    $null
+}
+function ConvertFrom-SoundBrightnessArg([string]$Text) {
+    $t = "$Text".Trim().ToLowerInvariant().TrimEnd('%').Trim()
+    if ($t -eq 'status') { return @{ Kind = 'status' } }
+    $n = 0
+    if ([int]::TryParse($t, [ref]$n) -and $n -ge 0 -and $n -le 100) { return @{ Kind = 'set'; Level = $n } }
+    $null
+}
+function Format-SoundVolume($State) {
+    if ($State.Muted) { "Volume: muted ($($State.Level)%)" } else { "Volume: $($State.Level)%" }
+}
+
+# --- Native (stubbable) ------------------------------------------------------------
+# Volume: @{ Level = 0..100; Muted = bool }, or $null without a sound device.
+function Get-SoundVolume {
+    if (-not (Initialize-SoundNative)) { return $null }
+    $level = [single]0
+    $muted = $false
+    if (-not [GlowSound.Volume]::Get([ref]$level, [ref]$muted)) { return $null }
+    @{ Level = [int][Math]::Round($level * 100); Muted = [bool]$muted }
+}
+function Set-SoundVolume([int]$Level) {
+    if (-not (Initialize-SoundNative)) { return $false }
+    [GlowSound.Volume]::SetLevel([single]([Math]::Max(0, [Math]::Min(100, $Level)) / 100))
+}
+function Set-SoundMute([bool]$Muted) {
+    if (-not (Initialize-SoundNative)) { return $false }
+    [GlowSound.Volume]::SetMute($Muted)
+}
+# Brightness: @{ Level = 0..100; Source = 'wmi'|'ddc' } or $null when the screen can't be changed.
+function Get-SoundBrightness {
+    try {
+        $w = @(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction Stop | Where-Object { $_.Active })
+        if ($w.Count -gt 0) { return @{ Level = [int]$w[0].CurrentBrightness; Source = 'wmi' } }
+    }
+    catch { Write-Verbose "No panel brightness: $($_.Exception.Message)" }
+    try {
+        if (Initialize-SoundNative) {
+            $d = [GlowSound.Ddc]::Get()
+            if ($d -ge 0) { return @{ Level = [int]$d; Source = 'ddc' } }
+        }
+    }
+    catch { Write-Verbose "No monitor brightness: $($_.Exception.Message)" }
+    $null
+}
+function Set-SoundBrightness([int]$Level, [string]$Source = 'wmi') {
+    $Level = [Math]::Max(0, [Math]::Min(100, $Level))
+    if ($Source -eq 'wmi') {
+        try {
+            $m = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Select-Object -First 1
+            if ($m) { [void](Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]1; Brightness = [byte]$Level } -ErrorAction Stop); return $true }
+        }
+        catch { Write-Verbose "WMI brightness failed: $($_.Exception.Message)" }
+        return $false
+    }
+    try { if (Initialize-SoundNative) { return [bool][GlowSound.Ddc]::Set($Level) } } catch { }
+    $false
+}
+
+# --- Command line ---------------------------------------------------------------------
+function Invoke-SoundCommand {
+    param([string]$Volume, [string]$Brightness)
+    $failed = $false
+    if ($Volume) {
+        $p = ConvertFrom-SoundVolumeArg $Volume
+        if (-not $p) { Write-Warning 'Use -Volume 0 to 100, mute, unmute or status.'; $failed = $true }
+        else {
+            $now = Get-SoundVolume
+            if (-not $now) { Write-Host "No sound device found, so there's no volume to change."; $failed = $true }
+            else {
+                $ok = $true
+                if ($p.Kind -eq 'set') {
+                    $ok = [bool](Set-SoundVolume $p.Level)
+                    if ($ok -and $now.Muted -and $p.Level -gt 0) { [void](Set-SoundMute $false) }
+                }
+                elseif ($p.Kind -eq 'mute') { $ok = [bool](Set-SoundMute $true) }
+                elseif ($p.Kind -eq 'unmute') { $ok = [bool](Set-SoundMute $false) }
+                if (-not $ok) { Write-Warning "Windows wouldn't change the volume."; $failed = $true }
+                else {
+                    $after = Get-SoundVolume
+                    if ($after) { Write-Host (Format-SoundVolume $after) }
+                }
+            }
+        }
+    }
+    if ($Brightness) {
+        $p = ConvertFrom-SoundBrightnessArg $Brightness
+        if (-not $p) { Write-Warning 'Use -Brightness 0 to 100 or status.'; $failed = $true }
+        else {
+            $now = Get-SoundBrightness
+            if (-not $now) { Write-Host "Your screen doesn't let Windows change its brightness."; $failed = $true }
+            else {
+                $ok = $true
+                if ($p.Kind -eq 'set') { $ok = [bool](Set-SoundBrightness $p.Level $now.Source) }
+                if (-not $ok) { Write-Warning "Windows wouldn't change the brightness."; $failed = $true }
+                else {
+                    $after = Get-SoundBrightness
+                    if (-not $after) { $after = $now }
+                    Write-Host "Brightness: $($after.Level)%"
+                }
+            }
+        }
+    }
+    if ($failed) { return 1 }
+    0
+}
+
+# --- The tiles --------------------------------------------------------------------------
+$script:SoundSliders = @{}
+$script:SoundTrackHeight = 156
+
+function New-SoundSlider([string]$Key, [string]$Title) {
+    $tile = New-TileShell 1
+    $tile.Height = 276
+    $tile.Cursor = 'Hand'
+    $panel = [Windows.Controls.StackPanel]::new()
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Title
+    $t.FontSize = 14
+    $t.FontWeight = 'SemiBold'
+    [void]$panel.Children.Add($t)
+    $pct = [Windows.Controls.TextBlock]::new()
+    $pct.Text = '--'
+    $pct.FontSize = 22
+    $pct.FontWeight = 'Light'
+    $pct.Margin = '0,0,0,10'
+    [void]$panel.Children.Add($pct)
+    $track = [Windows.Controls.Border]::new()
+    $track.Height = $script:SoundTrackHeight
+    $track.CornerRadius = 18
+    $track.Background = ConvertTo-Brush '#26FFFFFF'
+    $track.Tag = $Key
+    $grid = [Windows.Controls.Grid]::new()
+    $fill = [Windows.Controls.Border]::new()
+    $fill.CornerRadius = 18
+    $fill.VerticalAlignment = 'Bottom'
+    $fill.Height = 0
+    $fill.IsHitTestVisible = $false
+    $fill.Background = ConvertTo-Brush '#F0F0F7'
+    [void]$grid.Children.Add($fill)
+    $note = [Windows.Controls.TextBlock]::new()
+    $note.Text = "Your screen doesn't let Windows change this"
+    $note.FontSize = 11
+    $note.TextWrapping = 'Wrap'
+    $note.TextAlignment = 'Center'
+    $note.Margin = '8,0'
+    $note.VerticalAlignment = 'Center'
+    $note.Foreground = ConvertTo-Brush '#9A9AB0'
+    $note.Visibility = 'Collapsed'
+    $note.IsHitTestVisible = $false
+    [void]$grid.Children.Add($note)
+    $icon = [Windows.Controls.TextBlock]::new()
+    $icon.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $icon.FontSize = 20
+    $icon.Foreground = ConvertTo-Brush '#7C6CF2'
+    $icon.HorizontalAlignment = 'Center'
+    $icon.VerticalAlignment = 'Bottom'
+    $icon.Margin = '0,0,0,12'
+    $icon.Text = if ($Key -eq 'volume') { [string][char]0xE767 } else { [string][char]0xE706 }
+    [void]$grid.Children.Add($icon)
+    $track.Child = $grid
+    [void]$panel.Children.Add($track)
+    $tile.Child = $panel
+    $tile.Tag = [pscustomobject]@{ Icon = $null; Title = $t; Sub = $pct; Click = {} }
+    $script:SoundSliders[$Key] = @{
+        Key = $Key; Tile = $tile; Track = $track; Fill = $fill; Pct = $pct; Icon = $icon; Note = $note
+        Level = 0; Muted = $false; Available = $true; Source = 'wmi'; Dragging = $false
+        Last = [Diagnostics.Stopwatch]::StartNew(); Pending = $false
+    }
+    $track.Add_MouseLeftButtonDown({
+            param($src, $e)
+            try {
+                $s = $script:SoundSliders[$src.Tag]
+                if (-not $s.Available) { return }
+                $s.Dragging = $true
+                [void]$src.CaptureMouse()
+                Set-SoundSliderLevel $s (Get-SoundLevelFromY $e.GetPosition($src).Y $src.Height) $false
+            }
+            catch { Set-Status $_.Exception.Message }
+        })
+    $track.Add_MouseMove({
+            param($src, $e)
+            try {
+                $s = $script:SoundSliders[$src.Tag]
+                if (-not $s.Dragging) { return }
+                Set-SoundSliderLevel $s (Get-SoundLevelFromY $e.GetPosition($src).Y $src.Height) $false
+            }
+            catch { }
+        })
+    $track.Add_MouseLeftButtonUp({
+            param($src, $e)
+            try {
+                $s = $script:SoundSliders[$src.Tag]
+                if (-not $s.Dragging) { return }
+                $s.Dragging = $false
+                $src.ReleaseMouseCapture()
+                Set-SoundSliderLevel $s (Get-SoundLevelFromY $e.GetPosition($src).Y $src.Height) $true
+            }
+            catch { Set-Status $_.Exception.Message }
+        })
+    $tile.Add_MouseWheel({
+            param($src, $e)
+            try {
+                $s = $script:SoundSliders[$src.Child.Children[2].Tag]
+                if (-not $s.Available) { return }
+                $step = 5 * [Math]::Sign($e.Delta)
+                Set-SoundSliderLevel $s ([Math]::Max(0, [Math]::Min(100, $s.Level + $step))) $true
+                $e.Handled = $true
+            }
+            catch { Set-Status $_.Exception.Message }
+        })
+    if ($Key -eq 'volume') {
+        # The speaker toggles mute; it must not start a drag.
+        $icon.Cursor = 'Hand'
+        $icon.Tag = 'volume'
+        $icon.Add_MouseLeftButtonDown({
+                param($src, $e)
+                $e.Handled = $true
+                try {
+                    $s = $script:SoundSliders['volume']
+                    if (-not $s.Available) { return }
+                    $want = -not $s.Muted
+                    if (-not (Set-SoundMute $want)) { Set-Status "Windows wouldn't change the volume."; return }
+                    $s.Muted = $want
+                    Show-SoundSlider $s
+                }
+                catch { Set-Status $_.Exception.Message }
+            })
+        $icon.Add_MouseLeftButtonUp({ param($src, $e) $e.Handled = $true })
+    }
+    $tile
+}
+
+# Redraws a slider from its level.
+function Show-SoundSlider($S) {
+    $S.Fill.Height = [Math]::Round($script:SoundTrackHeight * $S.Level / 100)
+    $S.Pct.Text = if ($S.Available) { "$($S.Level)%" } else { '--' }
+    if ($S.Key -eq 'volume') {
+        $S.Icon.Text = if ($S.Muted -or $S.Level -eq 0) { [string][char]0xE74F } else { [string][char]0xE767 }
+        if ($S.Muted -and $S.Available) { $S.Fill.Opacity = 0.45 } else { $S.Fill.Opacity = 1 }
+    }
+    $S.Note.Visibility = if ($S.Available) { 'Collapsed' } else { 'Visible' }
+    $S.Fill.Visibility = if ($S.Available) { 'Visible' } else { 'Collapsed' }
+    $S.Tile.Opacity = if ($S.Available) { 1 } else { 0.55 }
+    $S.Tile.Cursor = if ($S.Available) { 'Hand' } else { 'Arrow' }
+}
+
+# Moves a slider and, if it isn't too soon after the last time, tells Windows.
+function Set-SoundSliderLevel($S, [int]$Level, [bool]$Final) {
+    $S.Level = $Level
+    if ($S.Key -eq 'volume' -and $Level -gt 0) { $S.Muted = $false }
+    Show-SoundSlider $S
+    $gap = if ($S.Key -eq 'volume') { 60 } else { 250 }
+    if (-not $Final -and $S.Last.ElapsedMilliseconds -lt $gap) { $S.Pending = $true; return }
+    $S.Last.Restart()
+    $S.Pending = $false
+    if ($S.Key -eq 'volume') {
+        $wasMuted = $false
+        if (-not (Set-SoundVolume $Level)) { Set-Status "Windows wouldn't change the volume."; return }
+        if ($Level -gt 0) { [void](Set-SoundMute $false) }
+    }
+    else {
+        if (-not (Set-SoundBrightness $Level $S.Source)) { Set-Status "Windows wouldn't change the brightness." }
+    }
+}
+
+function New-SoundTiles {
+    @((New-SoundSlider 'volume' 'Volume'), (New-SoundSlider 'brightness' 'Brightness'))
+}
+
+# Reads both levels again (every few seconds), unless one is being dragged.
+function Update-SoundTiles {
+    if (-not $script:SoundSliders.ContainsKey('volume')) { return }
+    $v = $script:SoundSliders['volume']
+    if (-not $v.Dragging) {
+        $now = Get-SoundVolume
+        if ($now) { $v.Available = $true; $v.Level = [int]$now.Level; $v.Muted = [bool]$now.Muted } else { $v.Available = $false; $v.Level = 0 }
+        Show-SoundSlider $v
+        if (-not $now) { $v.Note.Text = 'No sound device found' }
+    }
+    $b = $script:SoundSliders['brightness']
+    if (-not $b.Dragging) {
+        $now = Get-SoundBrightness
+        if ($now) { $b.Available = $true; $b.Level = [int]$now.Level; $b.Source = [string]$now.Source } else { $b.Available = $false; $b.Level = 0 }
+        Show-SoundSlider $b
+    }
+}
+
 # === End widget: volume and brightness =============================================
 #
 #
