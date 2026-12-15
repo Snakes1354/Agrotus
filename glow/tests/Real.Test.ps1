@@ -284,6 +284,17 @@ foreach ($tr in 1, 0) {
 }
 if ($keepTransparency.Exists) { Set-RegValue $personalize 'EnableTransparency' $keepTransparency.Value }
 
+Write-Host "Glow's window in Sunset glass and Night, for real"
+foreach ($th in 'sunset', 'night') {
+    $env:GLOW_THEME = $th
+    $gp = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -File `"$glowFile`"" -PassThru
+    Start-Sleep 25
+    Check "Glow opens in the $th theme" (-not $gp.HasExited) "exit $(if ($gp.HasExited) { $gp.ExitCode })"
+    Show-Screen "real-7-window-$th"
+    if (-not $gp.HasExited) { Stop-Process -Id $gp.Id -Force }
+}
+Remove-Item env:GLOW_THEME -ErrorAction SilentlyContinue
+
 Write-Host 'Taskbar options, for real, after the taskbar restarts'
 [void](Invoke-Changes -Desired @{ 'taskbar-left' = $true; 'clock-seconds' = $true; 'hide-search' = $true; 'hide-taskview' = $true; 'dark-mode' = $true } -IsWin11 $isWin11 -IsAdmin $true)
 Restart-Explorer

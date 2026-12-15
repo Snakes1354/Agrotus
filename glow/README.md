@@ -26,12 +26,19 @@ Some changes need the taskbar to restart for a moment, which closes any open Fil
 One click sets several options at once. You still review them and click **Apply**:
 
 - **Clean & light:** everything from Recommended, in light mode.
+- **Sunset glass:** warm amber glass, like a sunset: an amber see-through taskbar, orange title bars and Start, and dark mode, over your own wallpaper.
 - **Midnight:** dark mode, see-through glass and a purple accent on title bars, Start and the taskbar.
 - **Glass:** clear frosted glass, like a phone: a see-through taskbar and Start that let your wallpaper shine through, dark mode and no colored tints. Glow's own window turns to glass too.
 - **Wallpaper first:** made for Wallpaper Engine: no desktop icons, an auto-hiding taskbar, dark see-through menus.
 - **Sunrise:** light mode, see-through glass and warm orange title bars, on a tidy taskbar.
 - **Max FPS:** the gaming options below that help frame rate, without changing how Windows looks.
 - **Classic:** icons on the left, labelled taskbar buttons, the full right-click menu and blue title bars.
+
+## Glow's theme and Home
+
+Glow itself comes in **Sunset glass**: warm amber glass panels with rounded corners, over your own wallpaper blurred behind the window. Prefer the old dark purple look? Pick **Night** under **Glow's theme** at the bottom of Looks (or run `-Theme night`); Glow opens again in it.
+
+Glow opens on **Home**: big tiles for what you use most. Dark mode, Transparency, Hide taskbar and Use less switch on and off with one click (straight away, no Apply). The memory tile shows how much memory is in use. Clean up, Update apps, What's busy, FPS check-up and Restart taskbar jump straight to the right place.
 
 Glow's own window is frosted glass too, on every Windows 10 and 11: you see your wallpaper blurred behind it, and its cards have bright glassy edges. Windows 11 2022 Update or newer with transparency effects on gets the richer acrylic glass; everything else gets a clean blur.
 
@@ -265,6 +272,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Games` lists the Steam and Epic games Glow finds; `-Play 'steam://rungameid/620'` plays one with Max FPS.
 - `-PauseUpdates 1` to `5` pauses Windows Update for that many weeks; `-PauseUpdates off` resumes (run as administrator).
 - `-WeeklyClean on` / `off` turns the Sunday clean-up on and off.
+- `-Theme sunset` or `-Theme night` picks Glow's own theme.
 - `-Hogs` lists the busiest apps; `-SteamOverlay on|off|status` switches the Steam overlay.
 - `-UpdateApps list` shows apps with a newer version; `-UpdateApps all` (or ids, comma-separated) updates them.
 - `-DiskUsage` lists the biggest folders; `-StartupReport` shows how fast Windows starts (run as administrator).

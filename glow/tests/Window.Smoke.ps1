@@ -162,6 +162,52 @@ Step 'show the window' {
     Wait-Ui
 }
 
+function Invoke-TileClick($Tile) {
+    $e = [Windows.Input.MouseButtonEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, 0, [Windows.Input.MouseButton]::Left)
+    $e.RoutedEvent = [Windows.UIElement]::MouseLeftButtonUpEvent
+    $Tile.RaiseEvent($e)
+    Wait-Ui
+}
+
+Step 'Home: big tiles' {
+    if ($script:CurrentGroup -ne 'Home' -or $script:HomeCard.Visibility -ne 'Visible') { throw "Glow should open on Home (showing $script:CurrentGroup)" }
+    if ($script:Theme -ne 'sunset') { throw "the theme should be Sunset glass, is $script:Theme" }
+    if ($script:HomeTiles.Count -lt 10) { throw "tiles: $($script:HomeTiles.Count)" }
+    if (-not $script:ClockTime.Text) { throw 'the clock should show the time' }
+    if ($script:MemoryTileFill.Width -le 0 -or $script:MemoryTile.Tag.Sub.Text -notlike '* in use, *') { throw "memory tile: $($script:MemoryTile.Tag.Sub.Text)" }
+    $dark = @($script:HomeTiles | Where-Object { $_.Tag.PSObject.Properties['Id'] -and $_.Tag.Id -eq 'dark-mode' })[0]
+    $was = Get-TweakState (Get-Tweak 'dark-mode')
+    Invoke-TileClick $dark
+    if ((Get-TweakState (Get-Tweak 'dark-mode')) -eq $was) { throw "the dark mode tile didn't switch it: $(Get-Status)" }
+    if ($dark.Tag.Sub.Text -ne $(if ($was) { 'Off' } else { 'On' })) { throw "tile text: $($dark.Tag.Sub.Text)" }
+    Save-Picture '0-home'
+    Invoke-TileClick $dark
+    if ((Get-TweakState (Get-Tweak 'dark-mode')) -ne $was) { throw 'the tile should switch it back' }
+    # A go-to tile opens its section.
+    $looks = @($script:HomeTiles | Where-Object { $_.Tag.Title.Text -eq 'Looks' })[0]
+    & $looks.Tag.Click $looks
+    if ($script:CurrentGroup -ne 'Looks') { throw "the Looks tile opened $script:CurrentGroup" }
+}
+
+Step "Glow's theme switch" {
+    $night = @($script:ThemeButtons | Where-Object Tag -eq 'night')[0]
+    if (-not $night.IsEnabled -or ($script:ThemeButtons | Where-Object Tag -eq 'sunset').IsEnabled) { throw 'only the other theme can be picked' }
+    $script:SmokeRestarts = 0
+    $realRestart = ${function:Restart-Glow}
+    function script:Restart-Glow { $script:SmokeRestarts++ }
+    $night.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    if ((Get-GlowTheme) -ne 'night' -or $script:SmokeRestarts -ne 1) { throw "theme: $(Get-GlowTheme), restarts: $script:SmokeRestarts" }
+    $keep = $script:Theme
+    $script:Theme = 'night'
+    [void][Windows.Markup.XamlReader]::Parse((Get-WindowXaml -Glass:$script:GlassUi))
+    $script:Theme = $keep
+    Set-GlowTheme 'sunset'
+    Set-Item function:script:Restart-Glow $realRestart
+    $script:ThemeCard.BringIntoView()
+    Wait-Ui
+    Save-Picture '8b-theme-card'
+}
+
 $tabs = [ordered]@{
     Looks = 'NavLooks'; Taskbar = 'NavTaskbar'; Effects = 'NavEffects'; Declutter = 'NavDeclutter'; Privacy = 'NavPrivacy'; Handy = 'NavHandy'
     Gaming = 'NavGaming'; Startup = 'NavStartup'; History = 'NavHistory'

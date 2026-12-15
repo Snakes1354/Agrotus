@@ -2202,6 +2202,42 @@ Test 'how fast Windows starts: start times and what slowed it' {
     Assert ((Get-StartupReport -IsAdmin $true).Error -like "*hasn't recorded*") 'no records yet'
 }
 
+Test "Glow's theme: Sunset glass unless you pick Night, and the window XAML swaps every color" {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    Remove-Item -LiteralPath (Get-ThemePath) -Force -ErrorAction SilentlyContinue
+    Assert ((Get-GlowTheme) -eq 'sunset') 'sunset by default'
+    Set-GlowTheme 'night'
+    Assert ((Get-GlowTheme) -eq 'night') 'night picked'
+    Assert ((Invoke-GlowCommand -Theme 'Sunset glass' 6>$null) -eq 0 -and (Get-GlowTheme) -eq 'sunset') '-Theme by name'
+    Assert ((Invoke-GlowCommand -Theme 'pink' 3>$null 6>$null) -eq 1) 'unknown theme'
+    $script:Theme = 'sunset'
+    try {
+        foreach ($glass in $false, $true) {
+            $x = Get-WindowXaml -Glass:$glass
+            [void][xml]$x
+            foreach ($night in '#7C6CF2', '#8B7BFF', '#D06CF0', '#0E0E15', '#17171F', '#ECECF4', '#9696AC', '#16132A') {
+                Assert (-not $x.Contains($night)) "glass=$glass still has $night"
+            }
+            Assert ($x.Contains('#FF8A3D') -and $x.Contains('#FFB347')) "glass=$glass amber accent"
+            Assert ($x.Contains('Value="18"')) 'rounder cards'
+        }
+        Assert ((Get-WindowXaml -Glass).Contains('#59FF7A30')) 'the page is see-through amber in glass'
+        Assert ((Get-ThemeColor '#9a9ab0') -eq '#E8C2AA' -and (Get-ThemeColor '#0078D4') -eq '#0078D4') 'text swaps, Windows accents stay'
+        $script:Theme = 'night'
+        Assert ((Get-WindowXaml).Contains('#7C6CF2') -and (Get-ThemeColor '#9A9AB0') -eq '#9A9AB0') 'Night unchanged'
+    }
+    finally { $script:Theme = 'night' }
+}
+
+Test 'Sunset glass look: amber taskbar glass, orange accent' {
+    $look = Get-Looks | Where-Object Id -eq 'sunset-glass'
+    Assert ($look -and $look.Glass -eq 'sunset' -and $look.Accent -eq '#E8622C') 'look'
+    foreach ($k in 'dark-mode', 'transparency', 'glass-taskbar', 'accent-titlebars') { Assert ($look.Switches[$k]) "switch $k" }
+    Assert (($script:GlassStrengths | Where-Object Id -eq 'sunset').Name -eq 'Sunset amber') 'strength'
+    $j = ConvertTo-TranslucentTBSettings '{}' $script:TtbStyles['sunset'] | ConvertFrom-Json
+    Assert ($j.desktop_appearance.accent -eq 'acrylic' -and $j.desktop_appearance.color -eq '#FF6A2A40') "TranslucentTB: $($j.desktop_appearance | Out-String)"
+}
+
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green

@@ -74,7 +74,7 @@
     dark mode schedule.
 
 .PARAMETER Glass
-    How see-through the clear glass taskbar is: clear, frosted or milky.
+    How see-through the clear glass taskbar is: clear, frosted, milky or sunset.
     Switches the glass taskbar on.
 
 .PARAMETER Share
@@ -129,6 +129,8 @@
     How long Windows took to start and what slowed it (needs administrator).
 .PARAMETER OutFile
     With -UpdateApps or -DiskUsage: also writes the result as JSON here.
+.PARAMETER Theme
+    Glow's own look: 'sunset' (warm amber glass) or 'night' (dark purple).
 .PARAMETER NoRestart
     With -Recommended, -Load or -Undo: don't restart the taskbar afterwards.
 
@@ -180,6 +182,7 @@ param(
     [switch]$DiskUsage,
     [switch]$StartupReport,
     [string]$OutFile,
+    [string]$Theme,
     [switch]$NoRestart,
     [switch]$NoGui
 )
@@ -1319,8 +1322,15 @@ function Set-DarkSchedule {
 
 # What changed in each version, newest first. Shown on the History page,
 # and once after Glow updates itself.
-$script:GlowVersion = '2026.12.14.1'
+$script:GlowVersion = '2026.12.15.1'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.15.1'; Items = @(
+            'New look: Sunset glass, warm amber glass over your own wallpaper (Night, the old look, is a click away in Looks)',
+            'Home: big tiles for dark mode, transparency, Use less, memory, clean-up, app updates and more',
+            'Sunset glass look for Windows: warm orange accent and an amber see-through taskbar',
+            'Command line: -Theme sunset or night'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.14.1'; Items = @(
             "What's slowing me down (Gaming): the busiest apps right now, with Close",
             'In-game overlays (Gaming): Steam overlay and Xbox Game Bar on or off, and close running overlay apps',
@@ -2359,6 +2369,8 @@ function Get-Looks {
     $glass = $tidyTaskbar.Clone()
     foreach ($k in 'dark-mode', 'transparency', 'glass-taskbar', 'no-suggestions') { $glass[$k] = $true }
     foreach ($k in 'accent-titlebars', 'accent-taskbar') { $glass[$k] = $false }
+    $sunsetGlass = $tidyTaskbar.Clone()
+    foreach ($k in 'dark-mode', 'transparency', 'glass-taskbar', 'accent-titlebars', 'accent-taskbar', 'no-suggestions') { $sunsetGlass[$k] = $true }
     $sunrise = $tidyTaskbar.Clone()
     foreach ($k in 'transparency', 'accent-titlebars', 'no-suggestions') { $sunrise[$k] = $true }
     foreach ($k in 'dark-mode', 'accent-taskbar') { $sunrise[$k] = $false }
@@ -2370,6 +2382,10 @@ function Get-Looks {
         [pscustomobject]@{
             Id = 'midnight'; Name = 'Midnight'; Accent = '#7C6CF2'; Switches = $midnight
             Description = 'Dark mode with see-through glass, and a purple accent on title bars, Start and the taskbar.'
+        }
+        [pscustomobject]@{
+            Id = 'sunset-glass'; Name = 'Sunset glass'; Accent = '#E8622C'; Switches = $sunsetGlass; Glass = 'sunset'
+            Description = 'Warm amber glass, like a sunset: an amber see-through taskbar, orange title bars and Start, dark mode, over your own wallpaper.'
         }
         [pscustomobject]@{
             Id = 'glass'; Name = 'Glass'; Accent = $null; Switches = $glass
@@ -3225,7 +3241,7 @@ function Invoke-GlowCommand {
         [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Share, [string]$SaveLook, [string]$Play, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart,
         [switch]$Clean, [string]$RemoveApps, [switch]$RestorePoint, [string]$UseLess,
         [switch]$KeepRecycleBin, [string]$WeeklyClean, [string]$PauseUpdates, [switch]$Games, [switch]$FixGlass,
-        [switch]$Hogs, [string]$SteamOverlay, [string]$UpdateApps, [switch]$DiskUsage, [switch]$StartupReport, [string]$OutFile
+        [switch]$Hogs, [string]$SteamOverlay, [string]$UpdateApps, [switch]$DiskUsage, [switch]$StartupReport, [string]$OutFile, [string]$Theme
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -3260,6 +3276,13 @@ function Invoke-GlowCommand {
     $saveOut = {
         param($Data)
         if ($OutFile) { ConvertTo-Json -InputObject $Data -Depth 5 | Set-Content -LiteralPath $OutFile -Encoding UTF8 }
+    }
+
+    if ($Theme) {
+        try { Set-GlowTheme $Theme }
+        catch { Write-Warning $_.Exception.Message; return 1 }
+        Write-Host "Glow's theme is $((Get-GlowThemeInfo (Get-GlowTheme)).Name) the next time Glow opens."
+        return 0
     }
 
     if ($Hogs) {
@@ -3861,6 +3884,7 @@ $script:GlassStrengths = @(
     [pscustomobject]@{ Id = 'clear'; Name = 'Crystal clear'; Value = 0 }
     [pscustomobject]@{ Id = 'frosted'; Name = 'Frosted'; Value = 4 }
     [pscustomobject]@{ Id = 'milky'; Name = 'Milky'; Value = 7 }
+    [pscustomobject]@{ Id = 'sunset'; Name = 'Sunset amber'; Value = 5 }
 )
 function Get-GlassPath { Join-Path $script:DataDir 'glass.json' }
 function Get-GlassStrength {
@@ -3880,6 +3904,7 @@ $script:TtbStyles = @{
     clear   = @{ Accent = 'clear'; Color = '#00000000' }
     frosted = @{ Accent = 'blur'; Color = '#00000000' }
     milky   = @{ Accent = 'acrylic'; Color = '#FFFFFF26' }
+    sunset  = @{ Accent = 'acrylic'; Color = '#FF6A2A40' }
 }
 
 # TranslucentTB as installed for you: @{ Family; AppId; Settings }, or $null.
@@ -4027,6 +4052,72 @@ function Set-GlassStrength {
     $result
 }
 
+# --- Glow's own theme ----------------------------------------------------------------
+# Night is the dark purple look; Sunset is warm amber glass over your
+# wallpaper. Each Night color is swapped for its Sunset partner.
+$script:Theme = 'night'
+$script:GlowThemes = @(
+    [pscustomobject]@{ Id = 'sunset'; Name = 'Sunset glass'; Description = 'Warm amber glass over your own wallpaper.' }
+    [pscustomobject]@{ Id = 'night'; Name = 'Night'; Description = 'The dark purple look.' }
+)
+$script:SunsetColors = @{
+    # Surfaces
+    '#0E0E15' = '#2A0F0A'; '#0A0A10' = '#220B08'; '#0B0B11' = '#220B08'; '#16132A' = '#5A2412'
+    '#17171F' = '#3A1710'; '#1C1C26' = '#451C12'; '#1C1C27' = '#4A2216'; '#262633' = '#5C2C1C'
+    '#15151D' = '#2E110B'; '#191924' = '#3D1810'; '#211E38' = '#5A2614'; '#1C1930' = '#4A1F10'
+    '#3A3466' = '#8A4322'; '#2A2545' = '#6A3018'; '#23232F' = '#4A2216'; '#30303F' = '#6A3420'
+    '#55556E' = '#A0583A'; '#262636' = '#4A2216'; '#4A4A62' = '#8A4A30'; '#6A6A86' = '#B0684A'
+    '#B8B8CC' = '#F2DCCB'; '#34344A' = '#7A3A22'; '#4E4E6A' = '#A05A3A'; '#14141C' = '#2E110B'
+    '#33334A' = '#7A3A22'; '#2A2350' = '#5A2A14'; '#C8BEFF' = '#FFD2B0'; '#3A3460' = '#6A3020'
+    '#C8C0FF' = '#FFDCC4'
+    # Accent: amber to red-orange
+    '#7C6CF2' = '#FF8A3D'; '#8B7BFF' = '#FFB347'; '#D06CF0' = '#FF5A36'; '#B4A9FF' = '#FFC48A'
+    '#7C9CF2' = '#FFD27A'
+    # Text
+    '#F0F0F7' = '#FFF6EF'; '#ECECF4' = '#FFF3EA'; '#E6E6F0' = '#FCEDE2'; '#E4E4EE' = '#FFF0E5'
+    '#C8C8DA' = '#F5DAC8'; '#A4A4BA' = '#ECC9B3'; '#9A9AB0' = '#E8C2AA'; '#9696AC' = '#E6BFA6'
+    '#9090A8' = '#E0B8A0'; '#7E7E96' = '#D6A88E'; '#7A7A90' = '#D2A389'; '#6A6A80' = '#C99A80'
+    # Glass: warm amber panels over the blurred wallpaper
+    '#14FFFFFF' = '#2EFFAE78'; '#21FFFFFF' = '#40FFAE78'; '#2E8B7BFF' = '#47FF8A3D'; '#808B7BFF' = '#A6FFA060'
+    '#59000000' = '#40260802'; '#4D000000' = '#40260802'; '#730E0E15' = '#8C3A1208'
+    '#4D16132A' = '#59FF7A30'; '#260E0E15' = '#1A2A0A04'
+}
+function Get-ThemePath { Join-Path $script:DataDir 'theme' }
+# 'sunset' unless you picked Night.
+function Get-GlowTheme {
+    if ($env:GLOW_THEME -in 'sunset', 'night') { return $env:GLOW_THEME }
+    try {
+        if ((Test-Path -LiteralPath (Get-ThemePath)) -and ((Get-Content -LiteralPath (Get-ThemePath) -Raw).Trim() -eq 'night')) { return 'night' }
+    }
+    catch { }
+    'sunset'
+}
+function Get-GlowThemeInfo([string]$Id) { $script:GlowThemes | Where-Object Id -eq $Id | Select-Object -First 1 }
+function Set-GlowTheme([string]$Theme) {
+    $found = $script:GlowThemes | Where-Object { $_.Id -eq $Theme -or $_.Name -eq $Theme } | Select-Object -First 1
+    if (-not $found) { throw "There's no theme called '$Theme'. Try: sunset, night" }
+    if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+    Set-Content -LiteralPath (Get-ThemePath) -Value $found.Id
+}
+# A Night color as the theme shows it.
+function Get-ThemeColor([string]$Color) {
+    if ($script:Theme -ne 'sunset' -or -not $Color) { return $Color }
+    $swap = $script:SunsetColors[$Color.ToUpperInvariant()]
+    if ($swap) { $swap } else { $Color }
+}
+# The window's XAML in the theme: colors swapped and rounder corners.
+function ConvertTo-ThemeXaml([string]$Xaml, [string]$Theme = 'sunset') {
+    if ($Theme -ne 'sunset') { return $Xaml }
+    $Xaml = [regex]::Replace($Xaml, '#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?\b', {
+            param($m)
+            $swap = $script:SunsetColors[$m.Value.ToUpperInvariant()]
+            if ($swap) { $swap } else { $m.Value }
+        })
+    $Xaml = $Xaml.Replace('<Setter Property="CornerRadius" Value="12"/>', '<Setter Property="CornerRadius" Value="18"/>')
+    $Xaml = $Xaml.Replace('BorderThickness="1" CornerRadius="8" Padding="{TemplateBinding Padding}"', 'BorderThickness="1" CornerRadius="12" Padding="{TemplateBinding Padding}"')
+    $Xaml.Replace('<Border x:Name="Bd" CornerRadius="8" Padding="12,9"', '<Border x:Name="Bd" CornerRadius="12" Padding="12,9"')
+}
+
 # Glow's window as frosted glass: see-through panels and cards with a bright
 # rim, over the blurred desktop that Windows draws behind the window.
 function ConvertTo-GlassXaml([string]$Xaml) {
@@ -4047,6 +4138,9 @@ function ConvertTo-GlassXaml([string]$Xaml) {
         'Background="#15151D" BorderBrush="#262633"' = 'Background="#14FFFFFF" BorderBrush="#33FFFFFF"'
         '<Border Grid.Column="0" Background="#0A0A10" BorderBrush="#1C1C27"' = '<Border Grid.Column="0" Background="#59000000" BorderBrush="#1FFFFFFF"'
         '<Border Grid.Row="2" Background="#0B0B11" BorderBrush="#1C1C27"' = '<Border Grid.Row="2" Background="#4D000000" BorderBrush="#1FFFFFFF"'
+        # The page lets the glass show through too.
+        '<GradientStop Color="#16132A" Offset="0"/>' = '<GradientStop Color="#4D16132A" Offset="0"/>'
+        '<GradientStop Color="#0E0E15" Offset="0.45"/>' = '<GradientStop Color="#260E0E15" Offset="0.45"/>'
     }
     foreach ($k in $swaps.Keys) { $Xaml = $Xaml.Replace($k, $swaps[$k]) }
     $Xaml
@@ -4090,7 +4184,8 @@ function Enable-GlassBackdrop($Window) {
         }
         if (-not $how) {
             # A light dark tint; Glow's own panels add the rest.
-            if ([GlowNative.Win32]::AccentBlur($handle, 3, 0x20150E0E)) { $how = 'blur' }
+            $tint = if ($script:Theme -eq 'sunset') { 0x40081238 } else { 0x20150E0E }
+            if ([GlowNative.Win32]::AccentBlur($handle, 3, $tint)) { $how = 'blur' }
         }
         if (-not $how) { return '' }
         [void][GlowNative.Win32]::ExtendFrame($handle)
@@ -4413,7 +4508,8 @@ function Get-WindowXaml {
 
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel>
-            <RadioButton x:Name="NavLooks" Style="{StaticResource NavButton}" Tag="&#xE790;" Content="Looks" IsChecked="True"/>
+            <RadioButton x:Name="NavHome" Style="{StaticResource NavButton}" Tag="&#xE80F;" Content="Home" IsChecked="True"/>
+            <RadioButton x:Name="NavLooks" Style="{StaticResource NavButton}" Tag="&#xE790;" Content="Looks"/>
             <RadioButton x:Name="NavTaskbar" Style="{StaticResource NavButton}" Tag="&#xE8A9;" Content="Taskbar &amp; Start"/>
             <RadioButton x:Name="NavEffects" Style="{StaticResource NavButton}" Tag="&#xE706;" Content="Window effects"/>
             <RadioButton x:Name="NavDeclutter" Style="{StaticResource NavButton}" Tag="&#xE74D;" Content="Declutter"/>
@@ -4475,10 +4571,11 @@ function Get-WindowXaml {
 </Window>
 '@
     if ($Glass) { $xaml = ConvertTo-GlassXaml $xaml }
-    $xaml
+    ConvertTo-ThemeXaml $xaml $script:Theme
 }
 
-function ConvertTo-Brush([string]$Color) {
+function ConvertTo-Brush([string]$Color, [switch]$Exact) {
+    if (-not $Exact) { $Color = Get-ThemeColor $Color }
     $brush = $script:BrushCache[$Color]
     if (-not $brush) {
         $brush = [Windows.Media.BrushConverter]::new().ConvertFromString($Color)
@@ -4608,7 +4705,7 @@ function New-AccentCard {
         $b.Cursor = 'Hand'
         $b.Tag = $hex
         $b.ToolTip = $hex
-        $b.Background = ConvertTo-Brush $hex
+        $b.Background = ConvertTo-Brush -Exact $hex
         $b.BorderBrush = ConvertTo-Brush '#00000000'
         $b.Add_Click({ param($src, $e) Select-Accent $src.Tag })
         [void]$swatches.Children.Add($b)
@@ -4763,7 +4860,7 @@ function Update-AccentCard {
         $b.BorderBrush = ConvertTo-Brush $(if ($b.Tag -eq $shown) { '#FFFFFF' } else { '#00000000' })
     }
     $script:AccentBox.Text = if ($shown) { $shown } else { '' }
-    $script:AccentPreview.Background = ConvertTo-Brush $(if ($shown) { $shown } else { '#00000000' })
+    $script:AccentPreview.Background = ConvertTo-Brush -Exact $(if ($shown) { $shown } else { '#00000000' })
     $script:AccentPreview.BorderBrush = ConvertTo-Brush '#55556E'
     $script:AccentPreview.BorderThickness = $(if ($shown) { '0' } else { '1' })
     $script:AccentNow.Text = if ($script:AccentPending) { 'Not applied yet' }
@@ -4860,14 +4957,14 @@ function New-LookPreview($Look) {
         $icon.Text = [string][char]0xE7FC
         $icon.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
         $icon.FontSize = 24
-        $icon.Foreground = ConvertTo-Brush '#FFFFFF'
+        $icon.Foreground = ConvertTo-Brush -Exact '#FFFFFF'
         $icon.HorizontalAlignment = 'Center'
         $icon.VerticalAlignment = 'Center'
         $frame.Child = $icon
         return $frame
     }
     $glassy = [bool]$sw['glass-taskbar']
-    $frame.Background = ConvertTo-Brush $(if ($dark) { '#23213A' } else { '#C9D3E6' })
+    $frame.Background = ConvertTo-Brush -Exact $(if ($dark) { '#23213A' } else { '#C9D3E6' })
     if ($glassy) {
         # Glass shows what's behind it, so the preview gets a colorful wallpaper.
         $frame.Background = [Windows.Media.LinearGradientBrush]::new(
@@ -4882,28 +4979,28 @@ function New-LookPreview($Look) {
     $window.HorizontalAlignment = 'Left'
     $window.VerticalAlignment = 'Top'
     $window.Margin = '10,8,0,0'
-    $window.Background = ConvertTo-Brush $(if ($dark) { '#121219' } else { '#FAFAFC' })
+    $window.Background = ConvertTo-Brush -Exact $(if ($dark) { '#121219' } else { '#FAFAFC' })
     $titleBar = [Windows.Controls.Border]::new()
     $titleBar.Height = 6
     $titleBar.CornerRadius = '3,3,0,0'
     $titleBar.VerticalAlignment = 'Top'
-    $titleBar.Background = ConvertTo-Brush $(if ($sw['accent-titlebars']) { $accent } elseif ($dark) { '#2A2A36' } else { '#E2E2EA' })
+    $titleBar.Background = ConvertTo-Brush -Exact $(if ($sw['accent-titlebars']) { $accent } elseif ($dark) { '#2A2A36' } else { '#E2E2EA' })
     $window.Child = $titleBar
     if ($glassy) {
-        $window.Background = ConvertTo-Brush '#40FFFFFF'
-        $window.BorderBrush = ConvertTo-Brush '#99FFFFFF'
+        $window.Background = ConvertTo-Brush -Exact '#40FFFFFF'
+        $window.BorderBrush = ConvertTo-Brush -Exact '#99FFFFFF'
         $window.BorderThickness = '0.8'
         $window.CornerRadius = '5'
-        $titleBar.Background = ConvertTo-Brush '#26FFFFFF'
+        $titleBar.Background = ConvertTo-Brush -Exact '#26FFFFFF'
     }
     $taskbar = [Windows.Controls.Border]::new()
     $taskbar.Height = 9
     $taskbar.VerticalAlignment = 'Bottom'
-    $taskbar.Background = ConvertTo-Brush $(if ($sw['accent-taskbar']) { $accent } elseif ($dark) { '#0D0D14' } else { '#EEF0F5' })
+    $taskbar.Background = ConvertTo-Brush -Exact $(if ($sw['accent-taskbar']) { $accent } elseif ($dark) { '#0D0D14' } else { '#EEF0F5' })
     $taskbar.Visibility = if ($sw['taskbar-autohide']) { 'Collapsed' } else { 'Visible' }
     if ($glassy) {
-        $taskbar.Background = ConvertTo-Brush '#33FFFFFF'
-        $taskbar.BorderBrush = ConvertTo-Brush '#80FFFFFF'
+        $taskbar.Background = ConvertTo-Brush -Exact '#33FFFFFF'
+        $taskbar.BorderBrush = ConvertTo-Brush -Exact '#80FFFFFF'
         $taskbar.BorderThickness = '0,0.8,0,0'
     }
     $dots = [Windows.Controls.StackPanel]::new()
@@ -4917,7 +5014,7 @@ function New-LookPreview($Look) {
         $d.RadiusX = 1
         $d.RadiusY = 1
         $d.Margin = '1.5,2,1.5,2'
-        $d.Fill = ConvertTo-Brush $(if ($glassy) { '#E6FFFFFF' } elseif ($dark -or $sw['accent-taskbar']) { '#9A9AB8' } else { '#7A8094' })
+        $d.Fill = ConvertTo-Brush -Exact $(if ($glassy) { '#E6FFFFFF' } elseif ($dark -or $sw['accent-taskbar']) { '#9A9AB8' } else { '#7A8094' })
         [void]$dots.Children.Add($d)
     }
     $taskbar.Child = $dots
@@ -5074,7 +5171,8 @@ function Use-Look($Look) {
         # Windows 11's taskbar goes see-through with TranslucentTB, straight away.
         if (Get-TranslucentTB) {
             try {
-                [void](Set-GlassStrength (Get-GlassStrength).Id -IsWin11 $true -IsAdmin $script:IsAdmin)
+                $strength = if ($Look.PSObject.Properties['Glass'] -and $Look.Glass) { $Look.Glass } else { (Get-GlassStrength).Id }
+                [void](Set-GlassStrength $strength -IsWin11 $true -IsAdmin $script:IsAdmin)
                 Update-GlassCard
                 $msg += "`nYour taskbar is see-through now ($((Get-GlassStrength).Name), with TranslucentTB)."
             }
@@ -5757,6 +5855,211 @@ function Invoke-FixGlass {
         Set-Status $(if ($done) { 'Checked transparency and fixed what Glow can. See the card for anything left.' } else { 'Checked transparency. See the card.' })
     }
     catch { Set-Status "Couldn't check transparency: $($_.Exception.Message)" }
+}
+
+# --- Home: big tiles for what you use most --------------------------------------------
+function Get-TileBrush([bool]$Hover) {
+    if ($script:GlassUi) { ConvertTo-Brush $(if ($Hover) { '#21FFFFFF' } else { '#14FFFFFF' }) }
+    else { ConvertTo-Brush $(if ($Hover) { '#1C1C26' } else { '#17171F' }) }
+}
+function New-TileShell([int]$Span = 1) {
+    $tile = [Windows.Controls.Border]::new()
+    $tile.Width = 160 * $Span + 12 * ($Span - 1)
+    $tile.Height = 132
+    $tile.Margin = '0,0,12,12'
+    $tile.CornerRadius = 22
+    $tile.Padding = '16,14'
+    $tile.Background = Get-TileBrush $false
+    $tile.BorderBrush = ConvertTo-Brush $(if ($script:GlassUi) { '#33FFFFFF' } else { '#262633' })
+    $tile.BorderThickness = 1
+    $tile.Add_MouseEnter({ param($src, $e) $src.Background = Get-TileBrush $true })
+    $tile.Add_MouseLeave({ param($src, $e) $src.Background = Get-TileBrush $false })
+    $tile
+}
+# A tile with a round icon, a title and a line under it. Click runs $OnClick
+# with the tile; switch tiles light their icon up while on.
+function New-Tile {
+    param([string]$Glyph, [string]$Title, [string]$Sub, [scriptblock]$OnClick, [int]$Span = 1)
+    $tile = New-TileShell $Span
+    $tile.Cursor = 'Hand'
+    $panel = [Windows.Controls.StackPanel]::new()
+    $icon = [Windows.Controls.Border]::new()
+    $icon.Width = 38
+    $icon.Height = 38
+    $icon.CornerRadius = 19
+    $icon.HorizontalAlignment = 'Left'
+    $icon.Background = ConvertTo-Brush '#26FFFFFF'
+    $glyphText = [Windows.Controls.TextBlock]::new()
+    $glyphText.Text = $Glyph
+    $glyphText.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $glyphText.FontSize = 16
+    $glyphText.Foreground = ConvertTo-Brush '#FFFFFF'
+    $glyphText.HorizontalAlignment = 'Center'
+    $glyphText.VerticalAlignment = 'Center'
+    $icon.Child = $glyphText
+    [void]$panel.Children.Add($icon)
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Title
+    $t.FontSize = 14
+    $t.FontWeight = 'SemiBold'
+    $t.Margin = '0,14,0,2'
+    $t.TextTrimming = 'CharacterEllipsis'
+    [void]$panel.Children.Add($t)
+    $subText = [Windows.Controls.TextBlock]::new()
+    $subText.Text = $Sub
+    $subText.FontSize = 12
+    $subText.Foreground = ConvertTo-Brush '#9A9AB0'
+    $subText.TextTrimming = 'CharacterEllipsis'
+    [void]$panel.Children.Add($subText)
+    $tile.Child = $panel
+    $tile.Tag = [pscustomobject]@{ Icon = $icon; Title = $t; Sub = $subText; Click = $OnClick }
+    $tile.Add_MouseLeftButtonUp({
+            param($src, $e)
+            try { & $src.Tag.Click $src } catch { Set-Status $_.Exception.Message }
+        })
+    $tile
+}
+function Set-TileOn($Tile, [bool]$On, [string]$Sub) {
+    $Tile.Tag.Icon.Background = if ($On) { $script:Window.FindResource('AccentGlow') } else { ConvertTo-Brush '#26FFFFFF' }
+    if ($Sub) { $Tile.Tag.Sub.Text = $Sub }
+}
+# Goes to a section and shows a card there.
+function Show-Card([string]$Group, $Card) {
+    $script:NavButtons[$Group].IsChecked = $true
+    if ($Card) { Wait-Render; $Card.BringIntoView() }
+}
+function Wait-Render { try { $script:Window.Dispatcher.Invoke([action] { }, [Windows.Threading.DispatcherPriority]::Background) } catch { } }
+
+# A switch tile for one option, applied straight away.
+function New-OptionTile([string]$Id, [string]$Glyph, [string]$Title) {
+    $tile = New-Tile $Glyph $Title '' {
+        param($tile)
+        $id = $tile.Tag.Id
+        $want = -not (Get-TweakState (Get-Tweak $id))
+        $r = Invoke-Changes -Desired @{ $id = $want } -IsWin11 $script:IsWin11 -IsAdmin $script:IsAdmin -Source 'Home'
+        if ($r.Skipped) { Set-Status "Not available: $($r.Skipped -join ', ')"; return }
+        if ($r.Errors) { Set-Status ($r.Errors -join "`n"); return }
+        if ($r.Changed) { Update-KeepFile }
+        if ($r.NeedsRestart) { Restart-Explorer } elseif ($r.Changed) { Send-ColorChange }
+        foreach ($row in $script:Rows) { $row.Tweak = Get-Tweak $row.Tweak.Id }
+        Update-RowsKeepingChoices $id
+        Update-HomeTiles
+        Set-Status "$($tile.Tag.Title.Text) $(if ($want) { 'on' } else { 'off' })."
+    }
+    $tile.Tag | Add-Member -NotePropertyName Id -NotePropertyValue $Id
+    $tile
+}
+function New-ClockTile {
+    $tile = New-TileShell 2
+    $panel = [Windows.Controls.StackPanel]::new()
+    $panel.VerticalAlignment = 'Center'
+    $script:ClockTime = [Windows.Controls.TextBlock]::new()
+    $script:ClockTime.FontSize = 46
+    $script:ClockTime.FontWeight = 'Light'
+    $script:ClockTime.FontFamily = 'Segoe UI Variable Display, Segoe UI'
+    $script:ClockDate = [Windows.Controls.TextBlock]::new()
+    $script:ClockDate.FontSize = 13
+    $script:ClockDate.Foreground = ConvertTo-Brush '#C8C8DA'
+    [void]$panel.Children.Add($script:ClockTime)
+    [void]$panel.Children.Add($script:ClockDate)
+    $tile.Child = $panel
+    $tile
+}
+function New-MemoryTile {
+    $tile = New-Tile ([string][char]0xE950) 'Memory' '' { Show-Card 'Gaming' $script:UseLessCard } 2
+    $track = [Windows.Controls.Border]::new()
+    $track.Height = 14
+    $track.CornerRadius = 7
+    $track.Margin = '0,10,0,0'
+    $track.Background = ConvertTo-Brush '#26FFFFFF'
+    $script:MemoryTileFill = [Windows.Controls.Border]::new()
+    $script:MemoryTileFill.CornerRadius = 7
+    $script:MemoryTileFill.HorizontalAlignment = 'Left'
+    $script:MemoryTileFill.Width = 0
+    $script:MemoryTileFill.Background = ConvertTo-Brush '#F0F0F7'
+    $track.Child = $script:MemoryTileFill
+    [void]$tile.Child.Children.Add($track)
+    $tile.Tag.Title.Margin = '0,8,0,2'
+    $script:MemoryTile = $tile
+    $tile
+}
+function Update-HomeTiles {
+    if (-not $script:HomeTiles) { return }
+    $now = Get-Date
+    $script:ClockTime.Text = $now.ToString('t')
+    $script:ClockDate.Text = $now.ToString('dddd d MMMM')
+    foreach ($t in $script:HomeTiles) {
+        if (-not $t.Tag.PSObject.Properties['Id']) { continue }
+        $tw = Get-Tweak $t.Tag.Id
+        if (-not $tw) { continue }
+        $on = Get-TweakState $tw
+        $why = Get-Availability $tw $script:IsWin11 $script:IsAdmin
+        Set-TileOn $t $on $(if ($why) { $why } elseif ($on) { 'On' } else { 'Off' })
+    }
+    $useLess = [bool](Get-UseLessState)
+    Set-TileOn $script:UseLessTile $useLess $(if ($useLess) { 'On: using less' } else { 'Off' })
+    $m = Get-MemoryUse
+    if ($m -and $m.TotalBytes) {
+        $f = $m.UsedBytes / $m.TotalBytes
+        $script:MemoryTile.Tag.Sub.Text = '{0} of {1} in use, {2} programs' -f (Format-Size $m.UsedBytes), (Format-Size $m.TotalBytes), $m.Processes
+        $script:MemoryTileFill.Width = [Math]::Max(14, [Math]::Round(($script:MemoryTile.Width - 34) * $f))
+    }
+}
+function New-HomeCard {
+    $wrap = [Windows.Controls.WrapPanel]::new()
+    $wrap.Margin = '0,0,0,4'
+    $tiles = @(
+        (New-ClockTile)
+        (New-MemoryTile)
+        (New-OptionTile 'dark-mode' ([string][char]0xE708) 'Dark mode')
+        (New-OptionTile 'transparency' ([string][char]0xE727) 'Transparency')
+    )
+    $script:UseLessTile = New-Tile ([string][char]0xE945) 'Use less' '' {
+        if (Get-UseLessState) { Invoke-UseLessOff } else { Invoke-UseLess }
+        Update-HomeTiles
+    }
+    $tiles += $script:UseLessTile
+    $tiles += New-OptionTile 'taskbar-autohide' ([string][char]0xE8A9) 'Hide taskbar'
+    $tiles += New-Tile ([string][char]0xE74D) 'Clean up' 'Find junk files' { Show-Card 'Handy' $script:CleanCard; Invoke-FindJunk }
+    $tiles += New-Tile ([string][char]0xE895) 'Update apps' 'Newer versions' { Show-Card 'Handy' $script:AppUpdatesCard; Invoke-FindAppUpdates }
+    $tiles += New-Tile ([string][char]0xE9D9) "What's busy" 'Memory and CPU' { Show-Card 'Gaming' $script:HogsCard; Invoke-ShowHogs }
+    $tiles += New-Tile ([string][char]0xE9F5) 'FPS check-up' 'What slows games' { Show-Card 'Gaming' $script:CheckupCard; Invoke-Checkup }
+    $tiles += New-Tile ([string][char]0xE72C) 'Restart taskbar' 'Fixes a stuck taskbar' {
+        if (-not (Confirm-Glow 'Restart the taskbar now? Open File Explorer windows will close.' 'Restart the taskbar')) { return }
+        Restart-Explorer
+        Set-Status 'The taskbar restarted.'
+    }
+    $tiles += New-Tile ([string][char]0xE790) 'Looks' 'Sunset glass and more' { Show-Card 'Looks' $null }
+    foreach ($t in $tiles) { [void]$wrap.Children.Add($t) }
+    $script:HomeTiles = $tiles
+    $timer = [Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval = [TimeSpan]::FromSeconds(5)
+    $timer.Add_Tick({ if ($script:CurrentGroup -eq 'Home' -and $script:Window.IsVisible) { Update-HomeTiles } })
+    $timer.Start()
+    $script:HomeTimer = $timer
+    Update-HomeTiles
+    $wrap
+}
+
+# --- Glow's own theme card -------------------------------------------------------------
+function New-ThemeCard {
+    param($Window)
+    $shell = New-CardShell "Glow's theme" "How Glow itself looks. Sunset glass is warm amber glass over your own wallpaper; Night is the dark purple look. Glow opens again in the new theme. Your Windows look doesn't change: for that, pick the Sunset glass look above."
+    $buttons = @()
+    foreach ($th in $script:GlowThemes) {
+        $b = New-SmallButton $Window $(if ($th.Id -eq $script:Theme) { "$($th.Name) (now)" } else { $th.Name })
+        $b.Tag = $th.Id
+        $b.IsEnabled = $th.Id -ne $script:Theme
+        $b.Add_Click({
+                param($src, $e)
+                try { Set-GlowTheme ([string]$src.Tag); Restart-Glow }
+                catch { Set-Status "Couldn't change the theme: $($_.Exception.Message)" }
+            })
+        $buttons += $b
+    }
+    [void]$shell.Panel.Children.Add((New-CardRow $buttons))
+    $script:ThemeButtons = $buttons
+    $shell.Card
 }
 
 # --- Small helpers for list cards ------------------------------------------------------
@@ -6493,7 +6796,7 @@ function Update-Buttons {
 }
 
 # Sections, in sidebar order; Ctrl+1 to Ctrl+9 open them.
-$script:NavOrder = @('Looks', 'Taskbar', 'Effects', 'Declutter', 'Privacy', 'Handy', 'Gaming', 'Startup', 'History')
+$script:NavOrder = @('Home', 'Looks', 'Taskbar', 'Effects', 'Declutter', 'Privacy', 'Handy', 'Gaming', 'Startup', 'History')
 
 # The little count on each sidebar section of changes not applied yet.
 function Update-NavBadges {
@@ -6562,6 +6865,7 @@ function Restore-UiPrefs {
 }
 
 $script:PageText = @{
+    Home      = @('Home', 'The things you use most, one click each.')
     Looks     = @('Looks', 'Pick a ready-made look to start from. Nothing changes until you click Apply, and Undo all puts everything back.')
     Taskbar   = @('Taskbar & Start', 'Tidy up the taskbar and make Start show what you want.')
     Effects   = @('Window effects', 'Dark mode, glass, accent colors and how quick things feel.')
@@ -6814,6 +7118,7 @@ function Initialize-GlowWindow {
         try { if (Initialize-Native) { [void][GlowNative.Win32]::SetCurrentProcessExplicitAppUserModelID($script:AppId) } } catch { }
     }
     $script:GlassUi = Test-GlassWindow
+    $script:Theme = Get-GlowTheme
     Set-GlowJumpList
     $script:Window = [Windows.Markup.XamlReader]::Parse((Get-WindowXaml -Glass:$script:GlassUi))
     $icon = Join-Path (Split-Path -Parent $script:GlowPath) 'Glow.ico'
@@ -6854,6 +7159,9 @@ function Initialize-GlowWindow {
     $script:MyLookCard = New-MyLookCard -Window $script:Window
     [void]$list.Children.Add($script:MyLookCard)
     Add-ExtraCard $script:MyLookCard 'Looks' 'Make your own look save custom name my look'
+    $script:ThemeCard = New-ThemeCard -Window $script:Window
+    [void]$list.Children.Add($script:ThemeCard)
+    Add-ExtraCard $script:ThemeCard 'Looks' "Glow's theme sunset glass night dark purple amber orange colors"
 
     $script:Rows = @()
     $script:AccentCard = New-AccentCard -Window $script:Window
@@ -6867,6 +7175,7 @@ function Initialize-GlowWindow {
     foreach ($t in Get-Tweaks) {
         if ($t.Id -eq $firstGaming) {
             $checkup = New-CheckupCard -Window $script:Window
+            $script:CheckupCard = $checkup
             [void]$list.Children.Add($checkup)
             Add-ExtraCard $checkup 'Gaming' 'FPS check-up check up driver battery memory wallpaper engine slow games'
             $script:UseLessCard = New-UseLessCard -Window $script:Window
@@ -6994,6 +7303,7 @@ function Initialize-GlowWindow {
         $adminButton.Visibility = 'Visible'
     }
 
+    $script:Window.FindName('NavHome').Add_Checked({ Show-Group 'Home' })
     $script:Window.FindName('NavLooks').Add_Checked({ Show-Group 'Looks' })
     $script:Window.FindName('NavTaskbar').Add_Checked({ Show-Group 'Taskbar' })
     $script:Window.FindName('NavEffects').Add_Checked({ Show-Group 'Effects' })
@@ -7047,9 +7357,12 @@ function Initialize-GlowWindow {
     $script:NavButtons = [ordered]@{}
     foreach ($g in $script:NavOrder) { $script:NavButtons[$g] = $script:Window.FindName("Nav$g") }
 
-    $script:CurrentGroup = 'Looks'
+    $script:HomeCard = New-HomeCard
+    $list.Children.Insert(0, $script:HomeCard)
+    Add-ExtraCard $script:HomeCard 'Home' 'Home tiles dark mode transparency use less memory clean update busy check-up restart taskbar game mode clock'
+    $script:CurrentGroup = 'Home'
     Update-Rows
-    Show-Group 'Looks'
+    Show-Group 'Home'
     Restore-UiPrefs
     Set-Status ''
     $script:UpdateRestart = $script:Window.FindName('UpdateButton')
@@ -7078,13 +7391,13 @@ if ($env:OS -ne 'Windows_NT') {
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
     $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Play -or $Undo -or $Cleanup -or
     $Clean -or $RemoveApps -or $RestorePoint -or $UseLess -or $WeeklyClean -or $PauseUpdates -or $Games -or $FixGlass -or
-    $Hogs -or $SteamOverlay -or $UpdateApps -or $DiskUsage -or $StartupReport) {
+    $Hogs -or $SteamOverlay -or $UpdateApps -or $DiskUsage -or $StartupReport -or $Theme) {
     $cliOut = @(Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
             -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Play $Play -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart `
             -Clean:$Clean -RemoveApps $RemoveApps -RestorePoint:$RestorePoint -UseLess $UseLess `
             -KeepRecycleBin:$KeepRecycleBin -WeeklyClean $WeeklyClean -PauseUpdates $PauseUpdates -Games:$Games -FixGlass:$FixGlass `
-            -Hogs:$Hogs -SteamOverlay $SteamOverlay -UpdateApps $UpdateApps -DiskUsage:$DiskUsage -StartupReport:$StartupReport -OutFile $OutFile)
+            -Hogs:$Hogs -SteamOverlay $SteamOverlay -UpdateApps $UpdateApps -DiskUsage:$DiskUsage -StartupReport:$StartupReport -OutFile $OutFile -Theme $Theme)
     # Anything a command writes (like the -Share code) is printed; the last item is the exit code.
     if ($cliOut.Count -gt 1) { $cliOut[0..($cliOut.Count - 2)] | ForEach-Object { Write-Host $_ } }
     exit $(if ($cliOut.Count) { [int]$cliOut[-1] } else { 0 })
