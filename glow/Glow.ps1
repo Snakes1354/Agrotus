@@ -6261,7 +6261,7 @@ function Get-DockStartApps {
 # and Steam, when they're installed. Exe is the process name, used to show
 # the white "running" dot.
 function Get-DockDefaultPins($Apps) {
-    $Apps = @($Apps)
+    $Apps = @($Apps | Where-Object { $_ })
     $wanted = @(
         @{ Match = @('File Explorer'); Exe = 'explorer' }
         @{ Match = @('Microsoft Edge', 'Google Chrome', 'Firefox', 'Opera'); Exe = '' }
