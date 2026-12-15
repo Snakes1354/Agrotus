@@ -197,6 +197,30 @@ Step 'Home: big tiles' {
 #
 # === Smoke: now playing ===
 
+Step 'Home: now playing' {
+    $realGet = ${function:Get-NowPlaying}
+    $realSend = ${function:Send-NowPlayingAction}
+    try {
+        $script:npSmokeSent = @()
+        function script:Get-NowPlaying { @{ Title = 'Minuit dore'; Artist = 'Nova'; App = 'Spotify'; Status = 'Playing'; PositionSeconds = 72; LengthSeconds = 215; Art = $null } }
+        function script:Send-NowPlayingAction([string]$Action) { $script:npSmokeSent += $Action; $true }
+        $tile = $script:NowPlayingTile
+        if (-not $tile -or $script:HomeTiles -notcontains $tile) { throw 'the now playing tile is not on Home' }
+        Update-NowPlayingTile
+        $ui = $script:NowPlayingUi
+        if ($ui.Title.Text -ne 'Minuit dore' -or $ui.Artist.Text -ne 'Nova' -or $ui.App.Text -ne 'Spotify') { throw "text: $($ui.Title.Text) / $($ui.Artist.Text) / $($ui.App.Text)" }
+        if ($ui.PlayButton.Child.Text -ne [string][char]0xE769) { throw 'the button should show pause while playing' }
+        if ($ui.Fill.Width -le 0 -or $ui.Elapsed.Text -notmatch '^1:1\d$' -or $ui.Total.Text -ne '3:35') { throw "progress: $($ui.Fill.Width) $($ui.Elapsed.Text)/$($ui.Total.Text)" }
+        Invoke-TileClick $ui.PlayButton
+        if ($script:npSmokeSent -notcontains 'playpause') { throw 'the play/pause button sent nothing' }
+        Save-Picture '0c-now-playing'
+    }
+    finally {
+        Set-Item function:script:Get-NowPlaying $realGet
+        Set-Item function:script:Send-NowPlayingAction $realSend
+        Update-NowPlayingTile
+    }
+}
 # === End smoke: now playing ===
 #
 #

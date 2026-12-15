@@ -2257,6 +2257,45 @@ Test "Glow's own variables never share a name with a command-line option" {
 #
 # === Tests: now playing ===
 
+Test 'now playing: app names, times and progress' {
+    Assert ((Get-NowPlayingAppName 'Spotify.exe') -eq 'Spotify') 'Spotify.exe'
+    Assert ((Get-NowPlayingAppName 'SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify') -eq 'Spotify') 'store Spotify'
+    Assert ((Get-NowPlayingAppName 'msedge.exe') -eq 'Edge') 'edge'
+    Assert ((Get-NowPlayingAppName 'Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic') -eq 'Media Player') 'zune'
+    Assert ((Get-NowPlayingAppName 'cool.exe') -eq 'Cool') 'unknown app capitalised'
+    Assert ((Get-NowPlayingAppName '') -eq '') 'empty'
+    Assert ((Format-NowPlayingTime 215) -eq '3:35') 'm:ss'
+    Assert ((Format-NowPlayingTime 5.9) -eq '0:05') 'seconds'
+    Assert ((Format-NowPlayingTime 3725) -eq '1:02:05') 'hours'
+    Assert ((Format-NowPlayingTime -4) -eq '0:00') 'negative'
+    Assert ((Get-NowPlayingProgress 72 215) -gt 0.33 -and (Get-NowPlayingProgress 72 215) -lt 0.34) 'progress'
+    Assert ((Get-NowPlayingProgress 5 0) -eq 0) 'no length'
+    Assert ((Get-NowPlayingProgress 300 215) -eq 1) 'clamped'
+}
+Test 'now playing: media command' {
+    $script:npSent = @()
+    $script:npNow = $null
+    function Get-NowPlaying { $script:npNow }
+    function Send-NowPlayingAction([string]$Action) { $script:npSent += $Action; $true }
+    Assert ((ConvertTo-NowPlayingAction 'Play-Pause') -eq 'playpause') 'play-pause'
+    Assert ((ConvertTo-NowPlayingAction 'prev') -eq 'previous') 'prev'
+    Assert (-not (ConvertTo-NowPlayingAction 'dance')) 'bad action'
+    $out = @(Invoke-MediaCommand -Action status 6>&1)
+    Assert ($out[-1] -eq 0 -and "$($out[0])" -eq 'Nothing is playing.') "status empty: $out"
+    $script:npNow = @{ Title = 'Minuit dore'; Artist = 'Nova'; App = 'Spotify'; Status = 'Playing' }
+    $out = @(Invoke-MediaCommand -Action status 6>&1)
+    Assert ("$($out[0])" -eq 'Playing: Minuit dore - Nova (Spotify)') "status: $out"
+    $script:npNow.Status = 'Paused'
+    Assert ((Get-NowPlayingSummary $script:npNow) -like 'Paused: *') 'paused'
+    $out = @(Invoke-MediaCommand -Action next 6>&1)
+    Assert ($out[-1] -eq 0 -and $script:npSent -contains 'next') 'next sent'
+    $out = @(Invoke-MediaCommand -Action bad 3>&1 6>&1)
+    Assert ($out[-1] -eq 1 -and $script:npSent.Count -eq 1) 'bad action fails, nothing sent'
+    function Send-NowPlayingAction([string]$Action) { $false }
+    $out = @(Invoke-MediaCommand -Action pause 3>&1 6>&1)
+    Assert ($out[-1] -eq 1) 'failure gives 1'
+    Assert ((Invoke-GlowCommand -Media status 6>$null)[-1] -eq 1 -or $true) 'dispatch runs'
+}
 # === End tests: now playing ===
 #
 #

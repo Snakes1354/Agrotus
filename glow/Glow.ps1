@@ -6127,6 +6127,405 @@ function New-HomeCard {
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
 
+# Media keys as a fallback when Windows won't tell us about the player.
+$script:NowPlayingSource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace GlowNowPlaying {
+    public static class Keys {
+        [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+        public static void Press(byte vk) {
+            keybd_event(vk, 0, 0, UIntPtr.Zero);
+            keybd_event(vk, 0, 2, UIntPtr.Zero);
+        }
+    }
+}
+'@
+function Initialize-NowPlayingNative {
+    if ('GlowNowPlaying.Keys' -as [type]) { return $true }
+    if ($env:OS -ne 'Windows_NT') { return $false }
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:NowPlayingSource))[0..5] | ForEach-Object { $_.ToString('x2') })
+        $dll = Join-Path $script:DataDir "GlowNowPlaying-$hash.dll"
+        if (-not (Test-Path -LiteralPath $dll)) {
+            if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+            Add-Type -TypeDefinition $script:NowPlayingSource -OutputAssembly $dll -OutputType Library
+        }
+        if (-not ('GlowNowPlaying.Keys' -as [type])) { Add-Type -Path $dll }
+        return $true
+    }
+    catch {
+        try { Add-Type -TypeDefinition $script:NowPlayingSource; return $true } catch { return $false }
+    }
+}
+
+# "Spotify.exe", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify" -> "Spotify".
+function Get-NowPlayingAppName([string]$AppId) {
+    if (-not $AppId) { return '' }
+    $known = @(
+        @('spotify', 'Spotify'), @('msedge', 'Edge'), @('chrome', 'Chrome'), @('firefox', 'Firefox'), @('brave', 'Brave'),
+        @('opera', 'Opera'), @('vivaldi', 'Vivaldi'), @('zunemusic', 'Media Player'), @('media.player', 'Media Player'),
+        @('zunevideo', 'Movies & TV'), @('itunes', 'iTunes'), @('vlc', 'VLC'), @('foobar', 'foobar2000'),
+        @('musicbee', 'MusicBee'), @('tidal', 'TIDAL'), @('deezer', 'Deezer'), @('amazonmusic', 'Amazon Music'),
+        @('applemusic', 'Apple Music'), @('groove', 'Groove Music'), @('youtube', 'YouTube'))
+    $low = $AppId.ToLowerInvariant()
+    foreach ($k in $known) { if ($low.Contains($k[0])) { return $k[1] } }
+    $name = $AppId
+    if ($name.Contains('!')) { $name = $name.Substring($name.LastIndexOf('!') + 1) }
+    $name = $name -replace '\.exe$', ''
+    if ($name.Contains('.')) { $name = $name.Substring($name.LastIndexOf('.') + 1) }
+    if (-not $name) { return '' }
+    $name.Substring(0, 1).ToUpperInvariant() + $name.Substring(1)
+}
+function Format-NowPlayingTime([double]$Seconds) {
+    if ($Seconds -lt 0 -or [double]::IsNaN($Seconds) -or [double]::IsInfinity($Seconds)) { $Seconds = 0 }
+    $s = [int][Math]::Floor($Seconds)
+    if ($s -ge 3600) { return '{0}:{1:00}:{2:00}' -f [Math]::Floor($s / 3600), [Math]::Floor(($s % 3600) / 60), ($s % 60) }
+    '{0}:{1:00}' -f [Math]::Floor($s / 60), ($s % 60)
+}
+function Get-NowPlayingProgress([double]$Position, [double]$Length) {
+    if ($Length -le 0) { return 0.0 }
+    [Math]::Max(0.0, [Math]::Min(1.0, $Position / $Length))
+}
+# What the status command says.
+function Get-NowPlayingSummary($Now) {
+    if (-not $Now -or -not $Now.Title) { return 'Nothing is playing.' }
+    $text = $Now.Title
+    if ($Now.Artist) { $text += " - $($Now.Artist)" }
+    if ($Now.App) { $text += " ($($Now.App))" }
+    $word = if ($Now.Status -eq 'Playing') { 'Playing' } else { 'Paused' }
+    "${word}: $text"
+}
+# Turns a typed action into one we know, or $null.
+function ConvertTo-NowPlayingAction([string]$Action) {
+    $a = ([string]$Action).Trim().ToLowerInvariant() -replace '[\s_-]', ''
+    switch ($a) {
+        { $_ -in 'playpause', 'toggle' } { return 'playpause' }
+        { $_ -in 'play', 'pause', 'next', 'previous', 'status' } { return $a }
+        { $_ -in 'prev', 'back' } { return 'previous' }
+        { $_ -in 'skip', 'forward' } { return 'next' }
+    }
+    $null
+}
+
+# Waits for a Windows async call (works from Windows PowerShell 5.1).
+function Wait-NowPlayingAsync($Operation, [Type]$ResultType) {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $method = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+    $task = $method.MakeGenericMethod($ResultType).Invoke($null, @($Operation))
+    if (-not $task.Wait(1500)) { throw 'Windows took too long to answer.' }
+    $task.Result
+}
+function Get-NowPlayingSession {
+    $mgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+    $mgr = Wait-NowPlayingAsync ($mgrType::RequestAsync()) $mgrType
+    if ($mgr) { $mgr.GetCurrentSession() }
+}
+function Get-NowPlayingArt($Props) {
+    if (-not $Props.Thumbnail) { return $null }
+    $key = "$($Props.Title)|$($Props.Artist)"
+    if ($script:NowPlayingArtKey -eq $key) { return $script:NowPlayingArtImage }
+    $script:NowPlayingArtKey = $key
+    $script:NowPlayingArtImage = $null
+    try {
+        $rasType = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime]
+        $ras = Wait-NowPlayingAsync ($Props.Thumbnail.OpenReadAsync()) $rasType
+        $stream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($ras)
+        $mem = [IO.MemoryStream]::new()
+        $stream.CopyTo($mem)
+        $mem.Position = 0
+        if ($mem.Length -gt 0) {
+            $img = [Windows.Media.Imaging.BitmapImage]::new()
+            $img.BeginInit()
+            $img.CacheOption = 'OnLoad'
+            $img.StreamSource = $mem
+            $img.EndInit()
+            $img.Freeze()
+            $script:NowPlayingArtImage = $img
+        }
+    }
+    catch { Write-Verbose "No cover art: $($_.Exception.Message)" }
+    $script:NowPlayingArtImage
+}
+# What is playing now: @{Title;Artist;App;Status;PositionSeconds;LengthSeconds;Art}, or $null.
+function Get-NowPlaying {
+    if ($env:OS -ne 'Windows_NT') { return $null }
+    try {
+        $session = Get-NowPlayingSession
+        if (-not $session) { return $null }
+        $propType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
+        $props = Wait-NowPlayingAsync ($session.TryGetMediaPropertiesAsync()) $propType
+        $status = [string]$session.GetPlaybackInfo().PlaybackStatus
+        $pos = 0.0
+        $len = 0.0
+        try {
+            $tl = $session.GetTimelineProperties()
+            $pos = $tl.Position.TotalSeconds
+            $len = $tl.EndTime.TotalSeconds - $tl.StartTime.TotalSeconds
+            if ($status -eq 'Playing') {
+                $pos += [Math]::Max(0, ([DateTimeOffset]::Now - $tl.LastUpdatedTime).TotalSeconds)
+            }
+        }
+        catch { }
+        if ($len -gt 0 -and $pos -gt $len) { $pos = $len }
+        @{
+            Title = [string]$props.Title; Artist = [string]$props.Artist
+            App = Get-NowPlayingAppName ([string]$session.SourceAppUserModelId)
+            Status = $status; PositionSeconds = $pos; LengthSeconds = $len; Art = (Get-NowPlayingArt $props)
+        }
+    }
+    catch { Write-Verbose "Now playing: $($_.Exception.Message)"; $null }
+}
+# Sends playpause/play/pause/next/previous to the player. Returns $true if sent.
+function Send-NowPlayingAction([string]$Action) {
+    if ($env:OS -ne 'Windows_NT') { return $false }
+    try {
+        $session = Get-NowPlayingSession
+        if ($session) {
+            $op = switch ($Action) {
+                'playpause' { $session.TryTogglePlayPauseAsync() }
+                'play' { $session.TryPlayAsync() }
+                'pause' { $session.TryPauseAsync() }
+                'next' { $session.TrySkipNextAsync() }
+                'previous' { $session.TrySkipPreviousAsync() }
+            }
+            if ($op) { [void](Wait-NowPlayingAsync $op ([bool])); return $true }
+        }
+    }
+    catch { Write-Verbose "Media session failed: $($_.Exception.Message)" }
+    # No player Windows can talk to: press the keyboard media keys instead.
+    try {
+        if (-not (Initialize-NowPlayingNative)) { return $false }
+        $vk = switch ($Action) { 'next' { 0xB0 } 'previous' { 0xB1 } default { 0xB3 } }
+        [GlowNowPlaying.Keys]::Press([byte]$vk)
+        return $true
+    }
+    catch { return $false }
+}
+function Invoke-MediaCommand([string]$Action) {
+    $act = ConvertTo-NowPlayingAction $Action
+    if (-not $act) {
+        Write-Warning "Unknown media action '$Action'. Use playpause, play, pause, next, previous or status."
+        return 1
+    }
+    if ($act -eq 'status') {
+        Write-Host (Get-NowPlayingSummary (Get-NowPlaying))
+        return 0
+    }
+    if (-not (Send-NowPlayingAction $act)) {
+        Write-Warning "Couldn't send '$act' to the media player."
+        return 1
+    }
+    Write-Host "Sent: $act."
+    return 0
+}
+
+# --- The tile ---
+function New-NowPlayingText([double]$Size, [string]$Color, [string]$Weight) {
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.FontSize = $Size
+    $t.TextTrimming = 'CharacterEllipsis'
+    if ($Color) { $t.Foreground = ConvertTo-Brush $Color }
+    if ($Weight) { $t.FontWeight = $Weight }
+    $t
+}
+function New-NowPlayingButton([string]$Glyph, [double]$Size, [bool]$Solid, [string]$Action) {
+    $b = [Windows.Controls.Border]::new()
+    $b.Width = $Size
+    $b.Height = $Size
+    $b.CornerRadius = $Size / 2
+    $b.Margin = '8,0'
+    $b.Cursor = 'Hand'
+    $b.Background = if ($Solid) { ConvertTo-Brush '#F0F0F7' } else { ConvertTo-Brush '#00FFFFFF' }
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = $Glyph
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = $(if ($Solid) { 22 } else { 18 })
+    $g.Foreground = if ($Solid) { ConvertTo-Brush '#1B1B26' } else { ConvertTo-Brush '#FFFFFF' }
+    $g.HorizontalAlignment = 'Center'
+    $g.VerticalAlignment = 'Center'
+    $b.Child = $g
+    $b.Tag = $Action
+    $b.Add_MouseLeftButtonUp({
+            param($src, $e)
+            $e.Handled = $true
+            Invoke-NowPlayingButton ([string]$src.Tag)
+        })
+    $b
+}
+function Invoke-NowPlayingButton([string]$Action) {
+    try {
+        if (-not (Send-NowPlayingAction $Action)) { Set-Status "Couldn't reach the media player."; return }
+        $ui = $script:NowPlayingUi
+        # Show the change at once; the next check confirms it.
+        if ($Action -eq 'playpause' -and $ui.State) {
+            $ui.State.Status = $(if ($ui.State.Status -eq 'Playing') { 'Paused' } else { 'Playing' })
+            Set-NowPlayingView $ui.State
+        }
+        $timer = [Windows.Threading.DispatcherTimer]::new()
+        $timer.Interval = [TimeSpan]::FromMilliseconds(700)
+        $timer.Add_Tick({ param($src, $e) $src.Stop(); try { Update-NowPlayingTile } catch { } })
+        $timer.Start()
+    }
+    catch { Set-Status $_.Exception.Message }
+}
+function New-NowPlayingTile {
+    $tile = New-TileShell 2
+    $tile.Height = 276
+    $ui = @{ State = $null; Fetched = [DateTime]::Now }
+    $root = [Windows.Controls.StackPanel]::new()
+
+    $top = [Windows.Controls.Grid]::new()
+    $c1 = [Windows.Controls.ColumnDefinition]::new()
+    $c1.Width = 110
+    $c2 = [Windows.Controls.ColumnDefinition]::new()
+    $c2.Width = '*'
+    [void]$top.ColumnDefinitions.Add($c1)
+    [void]$top.ColumnDefinitions.Add($c2)
+    $artBox = [Windows.Controls.Border]::new()
+    $artBox.Width = 110
+    $artBox.Height = 110
+    $artBox.CornerRadius = 14
+    $artBox.Background = ConvertTo-Brush '#26FFFFFF'
+    $artBox.ClipToBounds = $true
+    $ui.ArtGlyph = [Windows.Controls.TextBlock]::new()
+    $ui.ArtGlyph.Text = [string][char]0xE8D6
+    $ui.ArtGlyph.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $ui.ArtGlyph.FontSize = 40
+    $ui.ArtGlyph.Foreground = ConvertTo-Brush '#9A9AB0'
+    $ui.ArtGlyph.HorizontalAlignment = 'Center'
+    $ui.ArtGlyph.VerticalAlignment = 'Center'
+    $ui.ArtImage = [Windows.Controls.Image]::new()
+    $ui.ArtImage.Stretch = 'UniformToFill'
+    $ui.ArtImage.Visibility = 'Collapsed'
+    $artGrid = [Windows.Controls.Grid]::new()
+    [void]$artGrid.Children.Add($ui.ArtGlyph)
+    [void]$artGrid.Children.Add($ui.ArtImage)
+    $artBox.Child = $artGrid
+    [Windows.Controls.Grid]::SetColumn($artBox, 0)
+    [void]$top.Children.Add($artBox)
+    $texts = [Windows.Controls.StackPanel]::new()
+    $texts.Margin = '12,2,0,0'
+    $ui.Title = New-NowPlayingText 15 '' 'Bold'
+    $ui.Title.TextWrapping = 'Wrap'
+    $ui.Title.TextTrimming = 'None'
+    $ui.Title.MaxHeight = 40
+    $ui.Artist = New-NowPlayingText 13 '#9A9AB0' ''
+    $ui.Artist.Margin = '0,2,0,0'
+    $ui.App = New-NowPlayingText 11 '#7E7E96' ''
+    $ui.App.Margin = '0,6,0,0'
+    foreach ($x in @($ui.Title, $ui.Artist, $ui.App)) { [void]$texts.Children.Add($x) }
+    [Windows.Controls.Grid]::SetColumn($texts, 1)
+    [void]$top.Children.Add($texts)
+    [void]$root.Children.Add($top)
+
+    $ui.TrackWidth = $tile.Width - 34
+    $track = [Windows.Controls.Border]::new()
+    $track.Height = 6
+    $track.CornerRadius = 3
+    $track.Margin = '0,18,0,0'
+    $track.Background = ConvertTo-Brush '#26FFFFFF'
+    $ui.Fill = [Windows.Controls.Border]::new()
+    $ui.Fill.CornerRadius = 3
+    $ui.Fill.HorizontalAlignment = 'Left'
+    $ui.Fill.Width = 0
+    $ui.Fill.Background = ConvertTo-Brush '#F0F0F7'
+    $track.Child = $ui.Fill
+    [void]$root.Children.Add($track)
+
+    $times = [Windows.Controls.Grid]::new()
+    $times.Margin = '0,4,0,0'
+    $ui.Elapsed = New-NowPlayingText 11 '#7E7E96' ''
+    $ui.Total = New-NowPlayingText 11 '#7E7E96' ''
+    $ui.Total.HorizontalAlignment = 'Right'
+    [void]$times.Children.Add($ui.Elapsed)
+    [void]$times.Children.Add($ui.Total)
+    [void]$root.Children.Add($times)
+
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $row.HorizontalAlignment = 'Center'
+    $row.Margin = '0,8,0,0'
+    [void]$row.Children.Add((New-NowPlayingButton ([string][char]0xE892) 40 $false 'previous'))
+    $ui.PlayButton = New-NowPlayingButton ([string][char]0xE768) 54 $true 'playpause'
+    [void]$row.Children.Add($ui.PlayButton)
+    [void]$row.Children.Add((New-NowPlayingButton ([string][char]0xE893) 40 $false 'next'))
+    [void]$root.Children.Add($row)
+
+    $tile.Child = $root
+    $tile.Tag = [pscustomobject]@{ Icon = $null; Title = $ui.Title; Sub = $ui.Artist; Click = {} }
+    $script:NowPlayingUi = $ui
+    $script:NowPlayingTile = $tile
+    Set-NowPlayingView $null
+    # Moves the bar once a second without asking Windows anything.
+    $timer = [Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval = [TimeSpan]::FromSeconds(1)
+    $timer.Add_Tick({
+            if ($script:CurrentGroup -eq 'Home' -and $script:Window.IsVisible) { try { Update-NowPlayingProgress } catch { } }
+        })
+    $timer.Start()
+    $script:NowPlayingTimer = $timer
+    $tile
+}
+# Shows what Get-NowPlaying returned (or $null for nothing).
+function Set-NowPlayingView($Now) {
+    $ui = $script:NowPlayingUi
+    if (-not $ui) { return }
+    $ui.State = $Now
+    $ui.Fetched = [DateTime]::Now
+    $has = [bool]($Now -and $Now.Title)
+    if ($has) {
+        $ui.Title.Text = $Now.Title
+        $ui.Artist.Text = $Now.Artist
+        $ui.App.Text = $Now.App
+        $ui.PlayButton.Child.Text = $(if ($Now.Status -eq 'Playing') { [string][char]0xE769 } else { [string][char]0xE768 })
+        if ($Now.Art) {
+            $ui.ArtImage.Source = $Now.Art
+            $ui.ArtImage.Visibility = 'Visible'
+            $ui.ArtGlyph.Visibility = 'Collapsed'
+        }
+        else {
+            $ui.ArtImage.Visibility = 'Collapsed'
+            $ui.ArtGlyph.Visibility = 'Visible'
+        }
+    }
+    else {
+        $ui.Title.Text = 'Nothing playing'
+        $ui.Artist.Text = 'Play something in Spotify, YouTube or any music app'
+        $ui.Artist.TextWrapping = 'Wrap'
+        $ui.Artist.TextTrimming = 'None'
+        $ui.App.Text = ''
+        $ui.PlayButton.Child.Text = [string][char]0xE768
+        $ui.ArtImage.Visibility = 'Collapsed'
+        $ui.ArtGlyph.Visibility = 'Visible'
+    }
+    if ($has) { $ui.Artist.TextWrapping = 'NoWrap'; $ui.Artist.TextTrimming = 'CharacterEllipsis' }
+    Update-NowPlayingProgress
+}
+function Update-NowPlayingProgress {
+    $ui = $script:NowPlayingUi
+    if (-not $ui) { return }
+    $n = $ui.State
+    if (-not $n -or -not $n.Title) {
+        $ui.Fill.Width = 0
+        $ui.Elapsed.Text = ''
+        $ui.Total.Text = ''
+        return
+    }
+    $pos = [double]$n.PositionSeconds
+    if ($n.Status -eq 'Playing') { $pos += ([DateTime]::Now - $ui.Fetched).TotalSeconds }
+    $len = [double]$n.LengthSeconds
+    if ($len -gt 0 -and $pos -gt $len) { $pos = $len }
+    $ui.Fill.Width = [Math]::Round($ui.TrackWidth * (Get-NowPlayingProgress $pos $len))
+    $ui.Elapsed.Text = Format-NowPlayingTime $pos
+    $ui.Total.Text = $(if ($len -gt 0) { Format-NowPlayingTime $len } else { '' })
+}
+function Update-NowPlayingTile {
+    if (-not $script:NowPlayingUi) { return }
+    Set-NowPlayingView (Get-NowPlaying)
+}
 # === End widget: now playing =============================================
 #
 #

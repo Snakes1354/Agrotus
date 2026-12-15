@@ -334,6 +334,10 @@ Write-Host "        $($r.Text.Trim())"
 #
 # === Real: now playing ===
 
+$npRes = Invoke-Glow @('-Media', 'status')
+Check '-Media status' ($npRes.Code -eq 0 -and $npRes.Text -match 'Nothing is playing\.|Playing:|Paused:') $npRes.Text
+$npBad = Invoke-Glow @('-Media', 'dance')
+Check '-Media with a bad action fails cleanly' ($npBad.Code -eq 1) $npBad.Text
 # === End real: now playing ===
 #
 #
