@@ -2262,6 +2262,56 @@ Test "Glow's own variables never share a name with a command-line option" {
 #
 #
 # === Tests: calendar and timer ===
+Test 'calendar: month grid has 42 days, today and first weekday' {
+    $today = [datetime]'2026-12-15'
+    $g = @(Get-CalendarMonthGrid ([datetime]'2026-12-20') 1 $today)
+    Assert ($g.Count -eq 42) "cells: $($g.Count)"
+    Assert ($g[0].Date -eq [datetime]'2026-11-30') "Monday start: $($g[0].Date)"
+    Assert (@($g | Where-Object InMonth).Count -eq 31) 'December has 31 days in the grid'
+    $t = @($g | Where-Object IsToday)
+    Assert ($t.Count -eq 1 -and $t[0].Date -eq $today -and $t[0].InMonth) 'today is marked once'
+    $s = @(Get-CalendarMonthGrid $today 0 $today)
+    Assert ($s[0].Date -eq [datetime]'2026-11-29' -and $s[0].Date.DayOfWeek -eq 'Sunday') 'Sunday start'
+    $f = @(Get-CalendarMonthGrid ([datetime]'2026-02-01') 0 $today)
+    Assert ($f[0].Date -eq [datetime]'2026-02-01' -and -not $f[28].InMonth) 'a month that starts on the first column'
+}
+Test 'calendar: month navigation and weekday order' {
+    $m = Step-CalendarMonth ([datetime]'2026-12-15') 1
+    Assert ($m -eq [datetime]'2027-01-01') "next: $m"
+    Assert ((Step-CalendarMonth ([datetime]'2026-01-31') -1) -eq [datetime]'2025-12-01') 'previous year'
+    Assert ((Get-CalendarWeekdayOrder 1) -join ',' -eq '1,2,3,4,5,6,0') 'Monday first'
+    Assert ((Get-CalendarWeekdayOrder 0) -join ',' -eq '0,1,2,3,4,5,6') 'Sunday first'
+}
+Test 'calendar: timer text' {
+    Assert ((Format-CalendarTime 598) -eq '09:58') '09:58'
+    Assert ((Format-CalendarTime 597.2) -eq '09:58') 'rounds up'
+    Assert ((Format-CalendarTime 0) -eq '00:00') '00:00'
+    Assert ((Format-CalendarTime 3725) -eq '1:02:05') 'hours'
+    Assert ((Format-CalendarTime 3600) -eq '1:00:00') 'one hour'
+}
+Test 'calendar: timer state machine' {
+    $t0 = [datetime]'2026-01-01 10:00:00'
+    $st = New-CalendarTimerState
+    Assert ($st.State -eq 'Idle' -and (Get-CalendarTimerProgress $st $t0) -eq 0) 'starts idle'
+    Start-CalendarTimerState $st 10 $t0
+    Assert ($st.State -eq 'Running' -and (Get-CalendarTimerLeft $st $t0.AddSeconds(2)) -eq 598) 'running'
+    Assert ((Get-CalendarTimerProgress $st $t0.AddMinutes(5)) -eq 0.5) 'half way'
+    Assert (-not (Step-CalendarTimerState $st $t0.AddMinutes(9))) 'not done yet'
+    Suspend-CalendarTimerState $st $t0.AddMinutes(4)
+    Assert ($st.State -eq 'Paused' -and (Get-CalendarTimerLeft $st $t0.AddMinutes(30)) -eq 360) 'paused keeps time'
+    Assert (-not (Step-CalendarTimerState $st $t0.AddHours(5))) 'paused never finishes'
+    Resume-CalendarTimerState $st $t0.AddMinutes(30)
+    Assert ((Get-CalendarTimerLeft $st $t0.AddMinutes(31)) -eq 300) 'resumed'
+    Assert (Step-CalendarTimerState $st $t0.AddMinutes(37)) 'finishes once'
+    Assert ($st.State -eq 'Done' -and -not (Step-CalendarTimerState $st $t0.AddMinutes(38))) 'only once'
+    Assert ((Get-CalendarTimerProgress $st $t0) -eq 1 -and (Get-CalendarDoneText $st) -eq 'Your 10 minute timer is done.') 'done text'
+    Stop-CalendarTimerState $st
+    Assert ($st.State -eq 'Idle' -and (Get-CalendarTimerLeft $st $t0) -eq 0) 'cancel'
+}
+Test 'calendar: update does nothing before the tiles exist' {
+    $script:CalendarHeader = $null
+    Update-CalendarTiles
+}
 
 # === End tests: calendar and timer ===
 #
