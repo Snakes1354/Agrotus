@@ -6180,6 +6180,144 @@ function New-ThemeCard {
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
 
+# The quick actions row on Home: screenshot, lock, sleep, restart, shut down.
+# Every real OS call goes through Invoke-QuickActionsRun so tests can stub it.
+$script:QuickActionsList = @(
+    @{ Id = 'screenshot'; Label = 'Screenshot'; Glyph = 0xE722; Ask = $false }
+    @{ Id = 'lock'; Label = 'Lock'; Glyph = 0xE72E; Ask = $false }
+    @{ Id = 'sleep'; Label = 'Sleep'; Glyph = 0xE708; Ask = $true }
+    @{ Id = 'restart'; Label = 'Restart'; Glyph = 0xE777; Ask = $true }
+    @{ Id = 'shutdown'; Label = 'Shut down'; Glyph = 0xE7E8; Ask = $true }
+)
+
+# Turns what a person typed into an action id, or $null.
+function ConvertTo-QuickActionsId([string]$Text) {
+    $t = ($Text -replace '[\s_-]+', '').ToLowerInvariant()
+    if (@('screenshot', 'lock', 'sleep', 'restart', 'shutdown') -contains $t) { return $t }
+    $null
+}
+
+function Initialize-QuickActionsNative {
+    if ('GlowQuickActions.Power' -as [type]) { return $true }
+    try {
+        Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+namespace GlowQuickActions {
+    public static class Power {
+        [DllImport("powrprof.dll", SetLastError = true)]
+        public static extern bool SetSuspendState(bool hibernate, bool force, bool disableWakeEvent);
+    }
+}
+'@
+        return $true
+    }
+    catch { return $false }
+}
+
+# The one place that really does something to the PC.
+function Invoke-QuickActionsRun([string]$Action) {
+    switch ($Action) {
+        'screenshot' {
+            try { Start-Process 'ms-screenclip:' -ErrorAction Stop }
+            catch { Start-Process 'SnippingTool.exe' -ArgumentList '/clip' }
+        }
+        'lock' { Start-Process 'rundll32.exe' -ArgumentList 'user32.dll,LockWorkStation' }
+        'sleep' {
+            if (-not (Initialize-QuickActionsNative)) { throw 'Sleep is not available on this PC.' }
+            [void][GlowQuickActions.Power]::SetSuspendState($false, $false, $false)
+        }
+        'restart' { Start-Process 'shutdown.exe' -ArgumentList '/r /t 0' -WindowStyle Hidden }
+        'shutdown' { Start-Process 'shutdown.exe' -ArgumentList '/s /t 0' -WindowStyle Hidden }
+        default { throw "Unknown action: $Action" }
+    }
+}
+
+# Does one action. $Confirm asks first for sleep, restart and shut down.
+# Returns $true when it ran.
+function Invoke-PowerAction {
+    param([string]$Action, [bool]$Confirm = $true)
+    $id = ConvertTo-QuickActionsId $Action
+    if (-not $id) { throw "Unknown action: $Action" }
+    $def = @($script:QuickActionsList | Where-Object { $_.Id -eq $id })[0]
+    if ($Confirm -and $def.Ask) {
+        $what = @{ sleep = 'Put the PC to sleep'; restart = 'Restart the PC'; shutdown = 'Shut down the PC' }[$id]
+        $text = "$what now?"
+        $pending = 0
+        try { $pending = [int](Get-PendingCount) } catch { $pending = 0 }
+        if ($pending -gt 0) { $text += " You have Glow changes you haven't applied yet." }
+        if (-not (Confirm-Glow $text $def.Label)) { return $false }
+    }
+    Invoke-QuickActionsRun $id
+    $true
+}
+
+function Invoke-PowerCommand {
+    param([string]$Action)
+    $id = ConvertTo-QuickActionsId $Action
+    if (-not $id) {
+        Write-Warning "Don't know '$Action'. Use one of: screenshot, lock, sleep, restart, shutdown."
+        return 1
+    }
+    try { [void](Invoke-PowerAction -Action $id -Confirm $false) }
+    catch { Write-Warning $_.Exception.Message; return 1 }
+    Write-Host "Done: $id."
+    return 0
+}
+
+function New-QuickActionsTile {
+    $tile = New-TileShell 4
+    $tile.Height = 104
+    $tile.Padding = '16,10'
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $row.HorizontalAlignment = 'Center'
+    $buttons = @()
+    foreach ($def in $script:QuickActionsList) {
+        $cell = [Windows.Controls.StackPanel]::new()
+        $cell.Width = 100
+        $cell.Cursor = 'Hand'
+        $circle = [Windows.Controls.Border]::new()
+        $circle.Width = 48
+        $circle.Height = 48
+        $circle.CornerRadius = 24
+        $circle.Background = ConvertTo-Brush '#26FFFFFF'
+        $g = [Windows.Controls.TextBlock]::new()
+        $g.Text = [string][char]$def.Glyph
+        $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+        $g.FontSize = 18
+        $g.Foreground = ConvertTo-Brush '#FFFFFF'
+        $g.HorizontalAlignment = 'Center'
+        $g.VerticalAlignment = 'Center'
+        $circle.Child = $g
+        $lab = [Windows.Controls.TextBlock]::new()
+        $lab.Text = $def.Label
+        $lab.FontSize = 11
+        $lab.Margin = '0,4,0,0'
+        $lab.HorizontalAlignment = 'Center'
+        $lab.Foreground = ConvertTo-Brush '#9A9AB0'
+        [void]$cell.Children.Add($circle)
+        [void]$cell.Children.Add($lab)
+        $cell.Tag = [pscustomobject]@{ Id = $def.Id; Circle = $circle }
+        $cell.Add_MouseEnter({ param($s, $e) $s.Tag.Circle.Background = ConvertTo-Brush '#40FFFFFF' })
+        $cell.Add_MouseLeave({ param($s, $e) $s.Tag.Circle.Background = ConvertTo-Brush '#26FFFFFF' })
+        $cell.Add_MouseLeftButtonUp({
+                param($s, $e)
+                try {
+                    $ran = Invoke-PowerAction -Action $s.Tag.Id
+                    if ($ran -and $s.Tag.Id -eq 'screenshot') { Set-Status 'Pick an area to copy, or press Esc.' }
+                }
+                catch { Set-Status $_.Exception.Message }
+            })
+        [void]$row.Children.Add($cell)
+        $buttons += $cell
+    }
+    $tile.Child = $row
+    $title = [Windows.Controls.TextBlock]::new()
+    $title.Text = 'Quick actions'
+    $tile.Tag = [pscustomobject]@{ Title = $title; Buttons = $buttons }
+    $tile
+}
+
 # === End widget: quick actions =============================================
 #
 #
