@@ -9474,6 +9474,8 @@ function New-DeskWindow {
     $glow.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString((Get-ThemeColor '#8B7BFF')), 0))
     $glow.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString((Get-ThemeColor '#D06CF0')), 1))
     $w.Resources.Add('AccentGlow', $glow)
+    # Tiles light up through the window's AccentGlow, so they need it while they are made.
+    if ($script:DesktopWidgetsMode) { $script:Window = $w }
 
     $outer = [Windows.Controls.Grid]::new()
     $outer.Margin = 16
@@ -9542,10 +9544,13 @@ function New-DeskWindow {
         }
         catch { Write-Verbose "$maker failed: $($_.Exception.Message)" }
     }
-    foreach ($t in $tiles) { if ($t -is [Windows.UIElement]) { [void]$wrap.Children.Add($t) } }
+    foreach ($t in $tiles) { if ($t -is [Windows.FrameworkElement]) { $t.VerticalAlignment = 'Top'; [void]$wrap.Children.Add($t) } }
     $scroll = [Windows.Controls.ScrollViewer]::new()
     $scroll.VerticalScrollBarVisibility = 'Auto'
-    $scroll.MaxHeight = [Math]::Max(300, [Windows.SystemParameters]::WorkArea.Height - 120)
+    # Room for the widgets' own margin and, when it is on, the glass dock.
+    $dockRoom = 0
+    try { if ((Read-DockSettings).On) { $dockRoom = 96 } } catch { }
+    $scroll.MaxHeight = [Math]::Max(300, [Windows.SystemParameters]::WorkArea.Height - 110 - $dockRoom)
     $scroll.Content = $wrap
     [void]$stack.Children.Add($scroll)
     $w.Content = $outer
