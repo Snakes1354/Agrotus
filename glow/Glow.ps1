@@ -6235,6 +6235,580 @@ function New-ThemeCard {
 # === Widget: quick search ==========================================
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
+# Press a key anywhere and a small glass search box finds your apps and
+# games. It runs as its own hidden Glow process ('-QuickSearch start'), so
+# it works while Glow's window is closed.
+$script:QuickSearchKeys = @(
+    [pscustomobject]@{ Id = 'ctrl+alt+space'; Name = 'Ctrl+Alt+Space'; Mod = 3; Vk = 0x20 }
+    [pscustomobject]@{ Id = 'alt+shift+space'; Name = 'Alt+Shift+Space'; Mod = 5; Vk = 0x20 }
+)
+$script:QuickSearchRunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$script:QuickSearchRunName = 'Glow quick search'
+$script:QuickSearchMutexName = 'Glow.QuickSearch'
+$script:QuickSearchQuitName = 'Glow.QuickSearch.Quit'
+$script:QuickSearchAppCache = $null
+$script:QuickSearchAppCacheTime = [datetime]::MinValue
+$script:QuickSearchPopup = $null
+$script:QuickSearchTile = $null
+
+function Get-QuickSearchPath { Join-Path $script:DataDir 'quicksearch.json' }
+
+# What Glow remembers: on or off, which key, why the key failed, and how
+# often each app was opened.
+function Read-QuickSearchState {
+    $state = @{ On = $false; Key = 'ctrl+alt+space'; Error = ''; Counts = @{} }
+    try {
+        $path = Get-QuickSearchPath
+        if (-not (Test-Path -LiteralPath $path)) { return $state }
+        $j = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        if (-not $j) { return $state }
+        $p = $j.PSObject.Properties
+        if ($p['on']) { $state.On = [bool]$j.on }
+        if ($p['key'] -and (ConvertTo-QuickSearchKey ([string]$j.key))) { $state.Key = (ConvertTo-QuickSearchKey ([string]$j.key)).Id }
+        if ($p['error']) { $state.Error = [string]$j.error }
+        if ($p['counts'] -and $j.counts) {
+            foreach ($c in $j.counts.PSObject.Properties) { $state.Counts[$c.Name] = [int]$c.Value }
+        }
+    }
+    catch { }
+    $state
+}
+function Save-QuickSearchState($State) {
+    if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+    $counts = [ordered]@{}
+    foreach ($k in ($State.Counts.Keys | Sort-Object)) { $counts[$k] = $State.Counts[$k] }
+    $data = [ordered]@{ on = [bool]$State.On; key = [string]$State.Key; error = [string]$State.Error; counts = $counts }
+    ConvertTo-Json -InputObject $data -Depth 4 | Set-Content -LiteralPath (Get-QuickSearchPath) -Encoding UTF8
+}
+
+# 'Ctrl+Alt+Space' (or 'alt', 'ctrl') -> the key's name, modifiers and key code.
+function ConvertTo-QuickSearchKey([string]$Text) {
+    $t = ($Text -replace '\s', '').ToLowerInvariant()
+    if ($t -eq 'ctrl') { $t = 'ctrl+alt+space' }
+    if ($t -eq 'alt') { $t = 'alt+shift+space' }
+    $script:QuickSearchKeys | Where-Object { $_.Id -eq $t } | Select-Object -First 1
+}
+
+# Start menu entries that aren't programs you'd search for.
+function Test-QuickSearchJunk([string]$Name) {
+    if (-not $Name -or -not $Name.Trim()) { return $true }
+    $Name -match '(?i)\buninstall|\breadme\b|release notes|\bhelp\b|documentation|\bmanual\b|\blicen[cs]e|\bwebsite\b|redistributable|^about\b|\bcrash report|\bsetup$'
+}
+
+# How well a name fits the typed text: 3 starts with it, 2 a word starts
+# with it, 1 contains it, 0 no match.
+function Get-QuickSearchTier([string]$Name, [string]$Query) {
+    $n = $Name.ToLowerInvariant()
+    $q = $Query.Trim().ToLowerInvariant()
+    if (-not $q) { return 0 }
+    if ($n.StartsWith($q)) { return 3 }
+    foreach ($w in ($n -split '[^a-z0-9]+')) { if ($w -and $w.StartsWith($q)) { return 2 } }
+    if ($n.Contains($q)) { return 1 }
+    0
+}
+
+# Apps and games in one list, no junk, one entry per name (a game wins over
+# an app with the same name).
+function Merge-QuickSearchApps($Apps, $Games) {
+    $seen = @{}
+    $out = @()
+    foreach ($a in @(@($Games) + @($Apps))) {
+        if (-not $a -or (Test-QuickSearchJunk ([string]$a.Name))) { continue }
+        $k = ([string]$a.Name).Trim().ToLowerInvariant()
+        if ($seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true
+        $out += $a
+    }
+    @($out | Sort-Object Name)
+}
+
+# The best matches for what was typed (up to $Max); with nothing typed, the
+# ones opened most often.
+function Select-QuickSearchResults {
+    param($Apps, [string]$Query, $Counts = @{}, [int]$Max = 6)
+    $rows = @()
+    foreach ($a in @($Apps)) {
+        $count = 0
+        $ck = ([string]$a.Name).ToLowerInvariant()
+        if ($Counts.ContainsKey($ck)) { $count = [int]$Counts[$ck] }
+        $tier = if ($Query.Trim()) { Get-QuickSearchTier ([string]$a.Name) $Query } else { 1 }
+        if ($tier -eq 0 -or (-not $Query.Trim() -and $count -eq 0)) { continue }
+        $rows += [pscustomobject]@{ Item = $a; Tier = $tier; Count = $count; Name = [string]$a.Name }
+    }
+    @($rows | Sort-Object @{ Expression = 'Tier'; Descending = $true }, @{ Expression = 'Count'; Descending = $true }, Name |
+            Select-Object -First $Max | ForEach-Object { $_.Item })
+}
+
+function Add-QuickSearchCount([string]$Name) {
+    try {
+        $state = Read-QuickSearchState
+        $k = $Name.ToLowerInvariant()
+        $old = 0
+        if ($state.Counts.ContainsKey($k)) { $old = $state.Counts[$k] }
+        $state.Counts[$k] = $old + 1
+        Save-QuickSearchState $state
+    }
+    catch { }
+}
+
+# Start menu apps and installed games, kept for 10 minutes.
+function Get-QuickSearchApps {
+    if ($script:QuickSearchAppCache -and ([datetime]::Now - $script:QuickSearchAppCacheTime).TotalMinutes -lt 10) { return $script:QuickSearchAppCache }
+    $apps = @()
+    $games = @()
+    try {
+        if (Get-Command Get-StartApps -ErrorAction SilentlyContinue) {
+            $apps = @(Get-StartApps | Where-Object { $_.Name } | ForEach-Object {
+                    [pscustomobject]@{ Name = [string]$_.Name; Kind = 'App'; Launch = "shell:AppsFolder\$($_.AppID)" } })
+        }
+    }
+    catch { }
+    try {
+        $games = @(Get-InstalledGames | ForEach-Object { [pscustomobject]@{ Name = [string]$_.Name; Kind = 'Game'; Launch = [string]$_.Launch } })
+    }
+    catch { }
+    $script:QuickSearchAppCache = @(Merge-QuickSearchApps $apps $games)
+    $script:QuickSearchAppCacheTime = [datetime]::Now
+    $script:QuickSearchAppCache
+}
+
+# Opens an app or game and counts it, so it comes up first next time.
+function Start-QuickSearchApp($Item) {
+    Add-QuickSearchCount ([string]$Item.Name)
+    if ([string]$Item.Launch -like 'shell:*') { Start-Process 'explorer.exe' -ArgumentList ('"' + $Item.Launch + '"') }
+    else { Start-Process ([string]$Item.Launch) }
+}
+
+# --- The key ---------------------------------------------------------------------
+$script:QuickSearchNativeSource = @'
+using System;
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
+namespace GlowQuickSearch {
+    public class Hotkey {
+        [DllImport("user32.dll", SetLastError = true)] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+        [DllImport("user32.dll", SetLastError = true)] static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+        public event Action Pressed;
+        IntPtr handle;
+        HwndSource source;
+        public int LastError;
+        IntPtr Hook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) {
+            if (msg == 0x0312 && wParam.ToInt32() == 1) {
+                handled = true;
+                if (Pressed != null) Pressed();
+            }
+            return IntPtr.Zero;
+        }
+        // MOD_NOREPEAT (0x4000) so holding the keys doesn't open it over and over.
+        public bool Register(IntPtr hwnd, uint modifiers, uint vk) {
+            handle = hwnd;
+            source = HwndSource.FromHwnd(hwnd);
+            if (source == null) { LastError = -1; return false; }
+            source.AddHook(Hook);
+            if (!RegisterHotKey(hwnd, 1, modifiers | 0x4000, vk)) { LastError = Marshal.GetLastWin32Error(); return false; }
+            return true;
+        }
+        public void Unregister() {
+            if (handle != IntPtr.Zero) UnregisterHotKey(handle, 1);
+            if (source != null) source.RemoveHook(Hook);
+            handle = IntPtr.Zero;
+        }
+    }
+}
+'@
+function Initialize-QuickSearchNative {
+    if ('GlowQuickSearch.Hotkey' -as [type]) { return $true }
+    try {
+        $refs = @('PresentationCore', 'WindowsBase')
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:QuickSearchNativeSource))[0..5] | ForEach-Object { $_.ToString('x2') })
+        $dll = Join-Path $script:DataDir "GlowQuickSearch-$hash.dll"
+        if (-not (Test-Path -LiteralPath $dll)) {
+            if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+            Add-Type -TypeDefinition $script:QuickSearchNativeSource -ReferencedAssemblies $refs -OutputAssembly $dll -OutputType Library
+        }
+        if (-not ('GlowQuickSearch.Hotkey' -as [type])) { Add-Type -Path $dll }
+        return $true
+    }
+    catch {
+        try { Add-Type -TypeDefinition $script:QuickSearchNativeSource -ReferencedAssemblies @('PresentationCore', 'WindowsBase'); return $true } catch { return $false }
+    }
+}
+# Makes the key open the search; returns '' or why it didn't work.
+function Register-QuickSearchKey($Window, [string]$KeyId, [scriptblock]$OnPressed) {
+    $key = ConvertTo-QuickSearchKey $KeyId
+    if (-not $key) { return "There's no key called '$KeyId'." }
+    if (-not (Initialize-QuickSearchNative)) { return "Couldn't get ready to listen for the key." }
+    $hwnd = [Windows.Interop.WindowInteropHelper]::new($Window).EnsureHandle()
+    $script:QuickSearchHotkey = [GlowQuickSearch.Hotkey]::new()
+    $script:QuickSearchHotkey.add_Pressed([Action]$OnPressed)
+    if (-not $script:QuickSearchHotkey.Register($hwnd, [uint32]$key.Mod, [uint32]$key.Vk)) {
+        return "Another program already uses $($key.Name). Pick the other key."
+    }
+    ''
+}
+
+# --- The pop-up ------------------------------------------------------------------
+function New-QuickSearchRow($Item, [bool]$Selected) {
+    $row = [Windows.Controls.Border]::new()
+    $row.CornerRadius = 14
+    $row.Padding = '10,8'
+    $row.Margin = '0,2,0,0'
+    $row.Background = if ($Selected) { ConvertTo-Brush '#26FFFFFF' } else { [Windows.Media.Brushes]::Transparent }
+    $grid = [Windows.Controls.Grid]::new()
+    foreach ($w in @('Auto', '*', 'Auto')) {
+        $cd = [Windows.Controls.ColumnDefinition]::new()
+        $cd.Width = [Windows.GridLength]::Auto
+        if ($w -eq '*') { $cd.Width = [Windows.GridLength]::new(1, [Windows.GridUnitType]::Star) }
+        [void]$grid.ColumnDefinitions.Add($cd)
+    }
+    $tile = [Windows.Controls.Border]::new()
+    $tile.Width = 32
+    $tile.Height = 32
+    $tile.CornerRadius = 10
+    $tile.Background = ConvertTo-Brush '#7C6CF2'
+    $letter = [Windows.Controls.TextBlock]::new()
+    $name = [string]$Item.Name
+    $letter.Text = if ($name) { $name.Substring(0, 1).ToUpperInvariant() } else { '?' }
+    $letter.FontSize = 15
+    $letter.FontWeight = 'SemiBold'
+    $letter.Foreground = ConvertTo-Brush '#FFFFFF'
+    $letter.HorizontalAlignment = 'Center'
+    $letter.VerticalAlignment = 'Center'
+    $tile.Child = $letter
+    [Windows.Controls.Grid]::SetColumn($tile, 0)
+    $title = [Windows.Controls.TextBlock]::new()
+    $title.Text = $name
+    $title.FontSize = 14
+    $title.Margin = '12,0,8,0'
+    $title.VerticalAlignment = 'Center'
+    $title.TextTrimming = 'CharacterEllipsis'
+    $title.Foreground = ConvertTo-Brush '#F0F0F7'
+    [Windows.Controls.Grid]::SetColumn($title, 1)
+    $kind = [Windows.Controls.TextBlock]::new()
+    $kind.Text = [string]$Item.Kind
+    $kind.FontSize = 12
+    $kind.VerticalAlignment = 'Center'
+    $kind.Foreground = ConvertTo-Brush '#9A9AB0'
+    [Windows.Controls.Grid]::SetColumn($kind, 2)
+    foreach ($c in @($tile, $title, $kind)) { [void]$grid.Children.Add($c) }
+    $row.Child = $grid
+    $row
+}
+
+# Shows the current results and which one is selected.
+function Update-QuickSearchPopup {
+    $p = $script:QuickSearchPopup
+    $p.Results = @(Select-QuickSearchResults -Apps (& $p.GetApps) -Query $p.Box.Text -Counts (Read-QuickSearchState).Counts -Max 6)
+    if ($p.Index -ge $p.Results.Count) { $p.Index = 0 }
+    $p.List.Children.Clear()
+    for ($i = 0; $i -lt $p.Results.Count; $i++) { [void]$p.List.Children.Add((New-QuickSearchRow $p.Results[$i] ($i -eq $p.Index))) }
+    $p.List.Visibility = if ($p.Results.Count) { 'Visible' } else { 'Collapsed' }
+    $p.Hint.Visibility = if ($p.Box.Text.Trim() -and -not $p.Results.Count) { 'Visible' } else { 'Collapsed' }
+}
+function Move-QuickSearchSelection([int]$By) {
+    $p = $script:QuickSearchPopup
+    if (-not $p.Results.Count) { return }
+    $p.Index = (($p.Index + $By) % $p.Results.Count + $p.Results.Count) % $p.Results.Count
+    Update-QuickSearchPopup
+}
+function Hide-QuickSearchPopup {
+    $p = $script:QuickSearchPopup
+    if ($p -and $p.Window.IsVisible) { $p.Window.Hide() }
+}
+# Opens the selected result and closes the pop-up.
+function Invoke-QuickSearchSelected {
+    $p = $script:QuickSearchPopup
+    if ($p.Index -lt $p.Results.Count) {
+        $item = $p.Results[$p.Index]
+        Hide-QuickSearchPopup
+        try { & $p.OnOpen $item } catch { }
+    }
+}
+function Show-QuickSearchPopup {
+    $p = $script:QuickSearchPopup
+    $p.Box.Text = ''
+    $p.Index = 0
+    Update-QuickSearchPopup
+    $area = [Windows.SystemParameters]::WorkArea
+    $p.Window.Left = $area.Left + ($area.Width - $p.Window.Width) / 2
+    $p.Window.Top = $area.Top + $area.Height * 0.2
+    $p.Window.Show()
+    [void]$p.Window.Activate()
+    [void]$p.Box.Focus()
+}
+
+# Builds the search box (not shown yet). -GetApps gives the apps to search and
+# -OnOpen is run with the chosen one, so tests can stand in for both.
+function New-QuickSearchPopup {
+    param([scriptblock]$GetApps = { Get-QuickSearchApps }, [scriptblock]$OnOpen = { param($item) Start-QuickSearchApp $item })
+    $win = [Windows.Window]::new()
+    $win.WindowStyle = 'None'
+    $win.AllowsTransparency = $true
+    $win.Background = [Windows.Media.Brushes]::Transparent
+    $win.ShowInTaskbar = $false
+    $win.Topmost = $true
+    $win.ResizeMode = 'NoResize'
+    $win.SizeToContent = 'Height'
+    $win.Width = 560
+    $win.FontFamily = 'Segoe UI Variable Text, Segoe UI'
+    $win.WindowStartupLocation = 'Manual'
+    $card = [Windows.Controls.Border]::new()
+    $card.CornerRadius = 24
+    $card.Margin = '12'
+    $card.Padding = '14'
+    $card.Background = ConvertTo-Brush '#17171F'
+    $card.BorderBrush = ConvertTo-Brush '#33FFFFFF'
+    $card.BorderThickness = 1
+    $card.Effect = [Windows.Media.Effects.DropShadowEffect]::new()
+    $card.Effect.BlurRadius = 24
+    $card.Effect.Opacity = 0.45
+    $card.Effect.ShadowDepth = 4
+    $stack = [Windows.Controls.StackPanel]::new()
+    $bar = [Windows.Controls.Grid]::new()
+    $c1 = [Windows.Controls.ColumnDefinition]::new()
+    $c1.Width = [Windows.GridLength]::Auto
+    $c2 = [Windows.Controls.ColumnDefinition]::new()
+    [void]$bar.ColumnDefinitions.Add($c1)
+    [void]$bar.ColumnDefinitions.Add($c2)
+    $glass = [Windows.Controls.TextBlock]::new()
+    $glass.Text = [string][char]0xE721
+    $glass.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $glass.FontSize = 18
+    $glass.Margin = '6,0,10,0'
+    $glass.VerticalAlignment = 'Center'
+    $glass.Foreground = ConvertTo-Brush '#9A9AB0'
+    $box = [Windows.Controls.TextBox]::new()
+    $box.FontSize = 18
+    $box.Background = [Windows.Media.Brushes]::Transparent
+    $box.BorderThickness = 0
+    $box.Foreground = ConvertTo-Brush '#F0F0F7'
+    $box.CaretBrush = ConvertTo-Brush '#F0F0F7'
+    $box.VerticalContentAlignment = 'Center'
+    $box.Padding = '0,6'
+    $placeholder = [Windows.Controls.TextBlock]::new()
+    $placeholder.Text = 'Search apps and games'
+    $placeholder.FontSize = 18
+    $placeholder.IsHitTestVisible = $false
+    $placeholder.VerticalAlignment = 'Center'
+    $placeholder.Foreground = ConvertTo-Brush '#7E7E96'
+    $boxHost = [Windows.Controls.Grid]::new()
+    [void]$boxHost.Children.Add($box)
+    [void]$boxHost.Children.Add($placeholder)
+    [Windows.Controls.Grid]::SetColumn($glass, 0)
+    [Windows.Controls.Grid]::SetColumn($boxHost, 1)
+    [void]$bar.Children.Add($glass)
+    [void]$bar.Children.Add($boxHost)
+    $list = [Windows.Controls.StackPanel]::new()
+    $list.Margin = '0,10,0,0'
+    $list.Visibility = 'Collapsed'
+    $hint = [Windows.Controls.TextBlock]::new()
+    $hint.Text = 'No apps or games match.'
+    $hint.FontSize = 13
+    $hint.Margin = '8,12,0,4'
+    $hint.Foreground = ConvertTo-Brush '#9A9AB0'
+    $hint.Visibility = 'Collapsed'
+    foreach ($c in @($bar, $list, $hint)) { [void]$stack.Children.Add($c) }
+    $card.Child = $stack
+    $win.Content = $card
+    $script:QuickSearchPopup = [pscustomobject]@{
+        Window = $win; Box = $box; List = $list; Hint = $hint; Card = $card; Placeholder = $placeholder
+        Results = @(); Index = 0; GetApps = $GetApps; OnOpen = $OnOpen
+    }
+    $box.Add_TextChanged({
+            $script:QuickSearchPopup.Placeholder.Visibility = if ($script:QuickSearchPopup.Box.Text) { 'Collapsed' } else { 'Visible' }
+            $script:QuickSearchPopup.Index = 0
+            try { Update-QuickSearchPopup } catch { }
+        })
+    $win.Add_PreviewKeyDown({
+            param($src, $e)
+            switch ($e.Key) {
+                'Down' { Move-QuickSearchSelection 1; $e.Handled = $true }
+                'Up' { Move-QuickSearchSelection -1; $e.Handled = $true }
+                'Return' { Invoke-QuickSearchSelected; $e.Handled = $true }
+                'Escape' { Hide-QuickSearchPopup; $e.Handled = $true }
+            }
+        })
+    $win.Add_Deactivated({ Hide-QuickSearchPopup })
+    $script:QuickSearchPopup
+}
+
+# --- Starting and stopping the background process ---------------------------------
+function Test-QuickSearchRunning {
+    try {
+        $m = [Threading.Mutex]::OpenExisting($script:QuickSearchMutexName)
+        $m.Dispose()
+        return $true
+    }
+    catch { return $false }
+}
+function Start-QuickSearchProcess {
+    $launch = Get-GlowLaunch '-QuickSearch start'
+    $start = @{ FilePath = $launch.File; WindowStyle = 'Hidden' }
+    if ($launch.Arguments) { $start.ArgumentList = $launch.Arguments }
+    Start-Process @start
+}
+function Stop-QuickSearchProcess {
+    try {
+        $quit = [Threading.EventWaitHandle]::OpenExisting($script:QuickSearchQuitName)
+        [void]$quit.Set()
+        $quit.Dispose()
+    }
+    catch { }
+}
+function Set-QuickSearchAtSignIn([bool]$On) {
+    if ($On) {
+        $launch = Get-GlowLaunch '-QuickSearch start'
+        Set-RegValue $script:QuickSearchRunKey $script:QuickSearchRunName ("`"$($launch.File)`" $($launch.Arguments)") 'String'
+    }
+    else { Remove-RegValue $script:QuickSearchRunKey $script:QuickSearchRunName '' }
+}
+
+# Switches quick search on or off (and restarts it for a new key).
+function Set-QuickSearch {
+    param([bool]$On, [string]$KeyId = '')
+    $state = Read-QuickSearchState
+    if ($KeyId) { $state.Key = (ConvertTo-QuickSearchKey $KeyId).Id }
+    $state.On = $On
+    $state.Error = ''
+    Save-QuickSearchState $state
+    Set-QuickSearchAtSignIn $On
+    Stop-QuickSearchProcess
+    if ($On) {
+        # Give a running copy a moment to let go of the key first.
+        for ($i = 0; $i -lt 10 -and (Test-QuickSearchRunning); $i++) { Start-Sleep -Milliseconds 200 }
+        Start-QuickSearchProcess
+    }
+}
+
+function Format-QuickSearchStatus {
+    $s = Read-QuickSearchState
+    if (-not $s.On) { return 'Quick search is off.' }
+    $key = ConvertTo-QuickSearchKey $s.Key
+    $text = "Quick search is on ($($key.Name))"
+    if (Test-QuickSearchRunning) { $text += ', running' } else { $text += ", but not running right now" }
+    if ($s.Error) { $text += ". $($s.Error)" } else { $text += '.' }
+    $text
+}
+
+# The hidden process: waits for the key and shows the search box.
+function Start-QuickSearchService {
+    $created = $false
+    $mutex = [Threading.Mutex]::new($true, $script:QuickSearchMutexName, [ref]$created)
+    if (-not $created) { Write-Host 'Quick search is already running.'; return 0 }
+    try {
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+        $script:UiTheme = Get-GlowTheme
+        $state = Read-QuickSearchState
+        $quit = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $script:QuickSearchQuitName)
+        $popup = New-QuickSearchPopup
+        $problem = Register-QuickSearchKey $popup.Window $state.Key { Show-QuickSearchPopup }
+        $state = Read-QuickSearchState
+        $state.Error = $problem
+        Save-QuickSearchState $state
+        if ($problem) { Write-Warning $problem; return 1 }
+        # Warm the app list now so the first search is quick.
+        [void](Get-QuickSearchApps)
+        $timer = [Windows.Threading.DispatcherTimer]::new()
+        $timer.Interval = [TimeSpan]::FromSeconds(1)
+        $script:QuickSearchQuit = $quit
+        $timer.Add_Tick({ if ($script:QuickSearchQuit.WaitOne(0)) { [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown() } })
+        $timer.Start()
+        [Windows.Threading.Dispatcher]::Run()
+        $script:QuickSearchHotkey.Unregister()
+        return 0
+    }
+    catch { Write-Warning $_.Exception.Message; return 1 }
+    finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
+}
+
+function Invoke-QuickSearchCommand {
+    param([string]$Action)
+    switch -Regex ($Action.Trim().ToLowerInvariant()) {
+        '^status$' { Write-Host (Format-QuickSearchStatus); return 0 }
+        '^on$' {
+            try { Set-QuickSearch $true } catch { Write-Warning $_.Exception.Message; return 1 }
+            Write-Host "Quick search is on ($((ConvertTo-QuickSearchKey (Read-QuickSearchState).Key).Name)). It starts when you sign in."
+            return 0
+        }
+        '^off$' {
+            try { Set-QuickSearch $false } catch { Write-Warning $_.Exception.Message; return 1 }
+            Write-Host 'Quick search is off.'
+            return 0
+        }
+        '^(ctrl|alt)$' {
+            try { Set-QuickSearch $true $Action } catch { Write-Warning $_.Exception.Message; return 1 }
+            Write-Host "Quick search is on ($((ConvertTo-QuickSearchKey (Read-QuickSearchState).Key).Name))."
+            return 0
+        }
+        '^start$' {
+            if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { Write-Warning 'Quick search needs to run in an STA PowerShell (use -STA).'; return 1 }
+            return (Start-QuickSearchService)
+        }
+        default { Write-Warning 'Use -QuickSearch on, off, status, ctrl or alt (the key: Ctrl+Alt+Space or Alt+Shift+Space).'; return 1 }
+    }
+}
+
+# --- Home tile and card ------------------------------------------------------------
+function Get-QuickSearchTileText {
+    $s = Read-QuickSearchState
+    if ($s.Error -and $s.On) { return @{ On = $false; Sub = 'Key is taken' } }
+    if ($s.On) { return @{ On = $true; Sub = (ConvertTo-QuickSearchKey $s.Key).Name } }
+    @{ On = $false; Sub = 'Off' }
+}
+function New-QuickSearchTile {
+    $tile = New-Tile ([string][char]0xE721) 'Quick search' 'Off' {
+        param($tile)
+        $on = -not (Read-QuickSearchState).On
+        Set-QuickSearch $on
+        Update-QuickSearchTile
+        Set-Status $(if ($on) { "Quick search is on. Press $((ConvertTo-QuickSearchKey (Read-QuickSearchState).Key).Name) anywhere." } else { 'Quick search is off.' })
+    }
+    $script:QuickSearchTile = $tile
+    Update-QuickSearchTile
+    $tile
+}
+function Update-QuickSearchTile {
+    if (-not $script:QuickSearchTile) { return }
+    $t = Get-QuickSearchTileText
+    Set-TileOn $script:QuickSearchTile $t.On $t.Sub
+}
+
+function New-QuickSearchCards {
+    $shell = New-CardShell 'Quick search' 'Press a key anywhere to search your apps and games. Glow keeps a small program running in the background for it.'
+    $script:QuickSearchCardText = [Windows.Controls.TextBlock]::new()
+    $script:QuickSearchCardText.Foreground = ConvertTo-Brush '#9A9AB0'
+    $script:QuickSearchCardText.FontSize = 12
+    $script:QuickSearchCardText.TextWrapping = 'Wrap'
+    $script:QuickSearchCardText.Margin = '0,0,0,10'
+    [void]$shell.Panel.Children.Add($script:QuickSearchCardText)
+    $row = [Windows.Controls.WrapPanel]::new()
+    $refresh = {
+        $script:QuickSearchCardText.Text = Format-QuickSearchStatus
+        Update-QuickSearchTile
+    }
+    $on = New-SmallButton $script:Window 'Turn on'
+    $on.Add_Click({ try { Set-QuickSearch $true; Set-Status 'Quick search is on.' } catch { Set-Status "Couldn't turn on quick search: $($_.Exception.Message)" }; & $refresh }.GetNewClosure())
+    $off = New-SmallButton $script:Window 'Turn off'
+    $off.Add_Click({ try { Set-QuickSearch $false; Set-Status 'Quick search is off.' } catch { Set-Status "Couldn't turn off quick search: $($_.Exception.Message)" }; & $refresh }.GetNewClosure())
+    [void]$row.Children.Add($on)
+    [void]$row.Children.Add($off)
+    foreach ($k in $script:QuickSearchKeys) {
+        $b = New-SmallButton $script:Window "Use $($k.Name)"
+        $b.Tag = $k.Id
+        $b.Add_Click({
+                param($src, $e)
+                try { Set-QuickSearch $true ([string]$src.Tag); Set-Status "Quick search is on. Press $((ConvertTo-QuickSearchKey ([string]$src.Tag)).Name) anywhere." }
+                catch { Set-Status "Couldn't change the key: $($_.Exception.Message)" }
+                & $refresh
+            }.GetNewClosure())
+        [void]$row.Children.Add($b)
+    }
+    [void]$shell.Panel.Children.Add($row)
+    & $refresh
+    $script:QuickSearchCard = $shell.Card
+    @{ Card = $shell.Card; Group = 'Handy'; Keywords = 'quick search find open apps games launcher hotkey shortcut ctrl alt space spotlight' }
+}
 
 # === End widget: quick search =============================================
 #
