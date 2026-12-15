@@ -381,6 +381,21 @@ Write-Host "        $($r.Text.Trim())"
 #
 #
 # === Real: focus ===
+$focusPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings'
+$focusName = 'NOC_GLOBAL_SETTING_TOASTS_ENABLED'
+$focusBefore = Get-RegValue $focusPath $focusName
+$focusOn = Invoke-Glow @('-Focus', 'on')
+Check 'focus on' ($focusOn.Code -eq 0) $focusOn.Text
+$focusNow = Get-RegValue $focusPath $focusName
+Check 'focus on writes 0' ($focusNow.Exists -and [int]$focusNow.Value -eq 0) "value: $($focusNow.Value)"
+$focusSt = Invoke-Glow @('-Focus', 'status')
+Check 'focus status says on' ($focusSt.Code -eq 0 -and $focusSt.Text -match 'on') $focusSt.Text
+$focusOff = Invoke-Glow @('-Focus', 'off')
+Check 'focus off' ($focusOff.Code -eq 0) $focusOff.Text
+$focusBack = Get-RegValue $focusPath $focusName
+Check 'focus off restores the old value' ($focusBack.Exists -eq $focusBefore.Exists -and (-not $focusBack.Exists -or $focusBack.Value -eq $focusBefore.Value)) "value: $($focusBack.Value)"
+$focusBad = Invoke-Glow @('-Focus', 'banana')
+Check 'focus with a bad word fails politely' ($focusBad.Code -eq 1) $focusBad.Text
 
 # === End real: focus ===
 #

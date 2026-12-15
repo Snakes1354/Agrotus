@@ -2304,6 +2304,78 @@ Test "Glow's own variables never share a name with a command-line option" {
 #
 #
 # === Tests: focus ===
+function FocusVal { (Get-RegValue $script:FocusRegPath $script:FocusRegName) }
+$script:FocusFakeNow = [datetime]'2026-06-01T20:00:00'
+function Get-FocusNow { $script:FocusFakeNow }
+
+Test 'focus: parsing the action' {
+    Assert ((ConvertFrom-FocusAction 'ON').Kind -eq 'on') 'on'
+    Assert ((ConvertFrom-FocusAction 'off').Kind -eq 'off') 'off'
+    Assert ((ConvertFrom-FocusAction 'Status').Kind -eq 'status') 'status'
+    $m = ConvertFrom-FocusAction '45'
+    Assert ($m.Kind -eq 'on' -and $m.Minutes -eq 45) 'minutes'
+    Assert ($null -eq (ConvertFrom-FocusAction '0')) '0 is bad'
+    Assert ($null -eq (ConvertFrom-FocusAction '5000')) 'too long is bad'
+    Assert ($null -eq (ConvertFrom-FocusAction 'maybe')) 'words are bad'
+}
+
+Test 'focus: on sets 0, off puts a missing value back to missing' {
+    Set-FocusOn 0
+    Assert ((FocusVal).Value -eq 0 -and (Get-FocusOn)) 'on'
+    Assert ((Get-FocusSub) -eq 'On') 'sub on'
+    Set-FocusOff
+    Assert (-not (FocusVal).Exists) 'a missing value should stay missing'
+    Assert (-not (Get-FocusOn)) 'off'
+    Assert ((Get-FocusSub) -eq 'Off') 'sub off'
+    Assert (-not (Test-Path -LiteralPath (Get-FocusFile))) 'focus.json removed'
+}
+
+Test 'focus: off restores the previous value' {
+    Set-RegValue $script:FocusRegPath $script:FocusRegName 1 'DWord'
+    Set-FocusOn 30
+    Set-FocusOn 60   # a second switch-on must not forget the original
+    Assert ((FocusVal).Value -eq 0) 'on'
+    Set-FocusOff
+    Assert ((FocusVal).Exists -and (FocusVal).Value -eq 1) 'value 1 should come back'
+}
+
+Test 'focus: end time, sub text rounds up, expiry' {
+    $script:FocusFakeNow = [datetime]'2026-06-01T20:00:00'
+    Set-FocusOn 45
+    $d = Read-FocusData
+    Assert ($d.End -eq [datetime]'2026-06-01T20:45:00') "end $($d.End)"
+    Assert ((Get-FocusSub) -eq 'On for 45 min') (Get-FocusSub)
+    $script:FocusFakeNow = [datetime]'2026-06-01T20:14:30'
+    Assert ((Get-FocusSub) -eq 'On for 31 min') "rounded up: $(Get-FocusSub)"
+    Assert (-not (Test-FocusExpired)) 'not expired yet'
+    $script:FocusFakeNow = [datetime]'2026-06-01T20:45:00'
+    Assert (Test-FocusExpired) 'expired'
+    Assert (Invoke-FocusExpiry) 'expiry switches it off'
+    Assert (-not (Get-FocusOn)) 'off after expiry'
+    Assert (-not (Invoke-FocusExpiry)) 'nothing to expire now'
+}
+
+Test 'focus: untimed one never expires' {
+    Set-FocusOn 0
+    $script:FocusFakeNow = $script:FocusFakeNow.AddDays(3)
+    Assert (-not (Test-FocusExpired)) 'untimed'
+    $script:FocusFakeNow = [datetime]'2026-06-01T20:00:00'
+}
+
+Test 'focus: the command line' {
+    $script:FocusFakeNow = [datetime]'2026-06-01T20:00:00'
+    $out = & { $c = Invoke-FocusCommand -Action '30'; "code=$c" } 6>&1 | Out-String
+    Assert ($out -match 'on for 30 minutes' -and $out -match 'code=0') $out
+    Assert ((FocusVal).Value -eq 0) 'on'
+    $out = & { $c = Invoke-FocusCommand -Action 'status'; "code=$c" } 6>&1 | Out-String
+    Assert ($out -match 'on \(until 20:30\)') $out
+    $out = & { $c = Invoke-FocusCommand -Action 'off'; "code=$c" } 6>&1 | Out-String
+    Assert ($out -match 'code=0' -and -not (Get-FocusOn)) $out
+    $out = & { $c = Invoke-FocusCommand -Action 'status'; "code=$c" } 6>&1 | Out-String
+    Assert ($out -match 'off') $out
+    $out = & { $c = Invoke-FocusCommand -Action 'banana' 3>$null; "code=$c" } 6>&1 | Out-String
+    Assert ($out -match 'code=1') "bad action: $out"
+}
 
 # === End tests: focus ===
 #

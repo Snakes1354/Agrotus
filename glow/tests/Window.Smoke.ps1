@@ -244,6 +244,38 @@ Step 'Home: big tiles' {
 #
 #
 # === Smoke: focus ===
+Step 'Home: do not disturb' {
+    $tile = @($script:HomeTiles | Where-Object { $_.Tag.Title.Text -eq 'Do not disturb' })[0]
+    if (-not $tile) { throw 'no Do not disturb tile on Home' }
+    $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings'
+    $name = 'NOC_GLOBAL_SETTING_TOASTS_ENABLED'
+    $before = Get-RegValue $path $name
+    try {
+        Invoke-TileClick $tile
+        $v = Get-RegValue $path $name
+        if (-not $v.Exists -or [int]$v.Value -ne 0) { throw "the click should set the value to 0: $(Get-Status)" }
+        if ($tile.Tag.Sub.Text -ne 'On') { throw "sub text: $($tile.Tag.Sub.Text)" }
+        # Right-click menu: "For 30 minutes".
+        $item = @($tile.ContextMenu.Items | Where-Object { $_.Header -eq 'For 30 minutes' })[0]
+        if (-not $item) { throw 'no "For 30 minutes" menu item' }
+        $item.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.MenuItem]::ClickEvent))
+        Wait-Ui
+        $d = Read-FocusData
+        if (-not $d.End) { throw 'focus.json should hold an end time' }
+        $mins = ($d.End - [datetime]::Now).TotalMinutes
+        if ($mins -lt 28 -or $mins -gt 31) { throw "end time is $mins min away" }
+        if ($tile.Tag.Sub.Text -ne 'On for 30 min') { throw "sub text: $($tile.Tag.Sub.Text)" }
+        Save-Picture '0k-focus'
+        Invoke-TileClick $tile
+        $v = Get-RegValue $path $name
+        if ($v.Exists -ne $before.Exists -or ($v.Exists -and $v.Value -ne $before.Value)) { throw 'the second click should restore the old value' }
+        if ($tile.Tag.Sub.Text -ne 'Off') { throw "sub text: $($tile.Tag.Sub.Text)" }
+    }
+    finally {
+        if (Get-FocusOn) { Set-FocusOff }
+        if ($before.Exists) { Set-RegValue $path $name $before.Value 'DWord' }
+    }
+}
 
 # === End smoke: focus ===
 #
