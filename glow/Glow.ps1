@@ -7049,6 +7049,333 @@ function Update-NowPlayingTile {
 # === Widget: app launcher (Home) ==========================================
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
+# Apps and games you can open from the Home page: a search box above a grid of icons.
+$script:LauncherApps = @()          # everything found, sorted by name
+$script:LauncherScanTime = $null    # when we last looked
+$script:LauncherIcons = @{}         # app id -> picture (or $false when it has none)
+$script:LauncherLinks = $null       # Start menu shortcut name -> file, built on first use
+$script:LauncherBox = $null
+$script:LauncherGrid = $null
+$script:LauncherShown = @()
+$script:LauncherShownKey = ''
+
+# Things in the Start menu that are not apps you would open.
+function Test-LauncherJunk([string]$Name, [string]$Id) {
+    if (-not $Name -or -not $Id) { return $true }
+    if ($Id -match '^[a-z][a-z0-9+.-]*://') { return $true }   # a web link
+    if ($Id -match '\.url$') { return $true }
+    if ($Name -match '(?i)\b(uninstall|readme|read me|help|website|documentation|release notes|license)\b') { return $true }
+    $false
+}
+# Start menu apps plus games, without junk or doubles. A game wins over an app with the same name.
+function Merge-LauncherApps($StartApps, $Games) {
+    $seen = @{}
+    $out = [Collections.Generic.List[object]]::new()
+    foreach ($g in @($Games)) {
+        if (-not $g -or -not $g.Name) { continue }
+        $key = ([string]$g.Name).ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $folder = ''
+        if ($g.PSObject.Properties['Folder']) { $folder = [string]$g.Folder }
+        $out.Add([pscustomobject]@{ Name = [string]$g.Name; Id = [string]$g.Launch; Kind = 'game'; Launch = [string]$g.Launch; Folder = $folder })
+    }
+    foreach ($a in @($StartApps)) {
+        if (-not $a) { continue }
+        $name = ([string]$a.Name).Trim()
+        $id = [string]$a.AppID
+        if (Test-LauncherJunk $name $id) { continue }
+        $key = $name.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $out.Add([pscustomobject]@{ Name = $name; Id = $id; Kind = 'app'; Launch = ''; Folder = '' })
+    }
+    @($out | Sort-Object Name)
+}
+# 0 = name starts with it, 1 = a word starts with it, 2 = contains it, $null = no match.
+function Get-LauncherRank([string]$Name, [string]$Query) {
+    $n = $Name.ToLowerInvariant()
+    $q = $Query.Trim().ToLowerInvariant()
+    if (-not $q) { return 0 }
+    if ($n.StartsWith($q)) { return 0 }
+    if ($n -match ('(^|[^a-z0-9])' + [regex]::Escape($q))) { return 1 }
+    if ($n.Contains($q)) { return 2 }
+    $null
+}
+# Apps that match, best first. With no search: most used first, then A to Z.
+function Select-LauncherApps($Apps, [string]$Query, $Counts, [int]$Max = 60) {
+    if (-not $Counts) { $Counts = @{} }
+    $rows = foreach ($a in @($Apps)) {
+        $rank = Get-LauncherRank $a.Name $Query
+        if ($null -eq $rank) { continue }
+        $c = 0
+        if ($Counts.ContainsKey($a.Id)) { $c = [int]$Counts[$a.Id] }
+        [pscustomobject]@{ App = $a; Rank = $rank; Count = $c; Name = $a.Name }
+    }
+    @($rows | Sort-Object @{ Expression = 'Rank' }, @{ Expression = 'Count'; Descending = $true }, @{ Expression = 'Name' } |
+            Select-Object -First $Max | ForEach-Object { $_.App })
+}
+function Get-LauncherCountsPath { Join-Path $script:DataDir 'launcher.json' }
+# How often each app was opened. A missing or broken file means nobody has opened anything yet.
+function Read-LauncherCounts {
+    $counts = @{}
+    try {
+        $path = Get-LauncherCountsPath
+        if (Test-Path -LiteralPath $path) {
+            $data = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+            foreach ($p in $data.PSObject.Properties) { $counts[[string]$p.Name] = [int]$p.Value }
+        }
+    }
+    catch { $counts = @{} }
+    $counts
+}
+function Add-LauncherCount([string]$Id) {
+    try {
+        $counts = Read-LauncherCounts
+        $n = 0
+        if ($counts.ContainsKey($Id)) { $n = $counts[$Id] }
+        $counts[$Id] = $n + 1
+        New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+        ConvertTo-Json -InputObject $counts | Set-Content -LiteralPath (Get-LauncherCountsPath) -Encoding UTF8
+    }
+    catch { }
+}
+# Looks at the Start menu and the games Glow knows. Slow (about a second), so use Get-LauncherAppList.
+function Get-LauncherApps {
+    $start = @()
+    if (Get-Command Get-StartApps -ErrorAction SilentlyContinue) {
+        try { $start = @(Get-StartApps) } catch { $start = @() }
+    }
+    $games = @()
+    try { $games = @(Get-InstalledGames) } catch { $games = @() }
+    Merge-LauncherApps $start $games
+}
+# The list, looked up at most every few minutes.
+function Get-LauncherAppList([switch]$Force) {
+    $stale = (-not $script:LauncherScanTime) -or (([datetime]::Now - $script:LauncherScanTime).TotalMinutes -gt 5)
+    if ($Force -or $stale) {
+        try { $script:LauncherApps = @(Get-LauncherApps) } catch { }
+        $script:LauncherScanTime = [datetime]::Now
+    }
+    @($script:LauncherApps)
+}
+function Start-LauncherApp($App) {
+    if ($App.Kind -eq 'game') { Start-Process $App.Launch }
+    else { Start-Process -FilePath 'explorer.exe' -ArgumentList ('shell:AppsFolder\' + $App.Id) }
+}
+function Open-LauncherApp($App) {
+    try {
+        Start-LauncherApp $App
+        Add-LauncherCount $App.Id
+        Set-Status "Opening $($App.Name)..."
+    }
+    catch { Set-Status "Couldn't open $($App.Name): $($_.Exception.Message)" }
+}
+# The program file behind a Start menu shortcut with this name ('' when unknown).
+function Get-LauncherIconFile($App) {
+    if ($App.Kind -eq 'game') { if ($App.Folder) { return (Get-GameIcon $App.Folder) } else { return '' } }
+    if ($null -eq $script:LauncherLinks) {
+        $script:LauncherLinks = @{}
+        $roots = @([Environment]::GetFolderPath('CommonPrograms'), [Environment]::GetFolderPath('Programs')) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+        foreach ($root in $roots) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $root -Filter '*.lnk' -Recurse -File -ErrorAction SilentlyContinue)) {
+                $k = $f.BaseName.ToLowerInvariant()
+                if (-not $script:LauncherLinks.ContainsKey($k)) { $script:LauncherLinks[$k] = $f.FullName }
+            }
+        }
+    }
+    $link = $script:LauncherLinks[$App.Name.ToLowerInvariant()]
+    if (-not $link) { return '' }
+    $target = [string](New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+    if ($target -and (Test-Path -LiteralPath $target)) { $target } else { '' }
+}
+function Get-LauncherIconImage($App) {
+    if ($script:LauncherIcons.ContainsKey($App.Id)) { return $script:LauncherIcons[$App.Id] }
+    $img = $false
+    try {
+        $file = Get-LauncherIconFile $App
+        if ($file) {
+            Add-Type -AssemblyName System.Drawing
+            $icon = [Drawing.Icon]::ExtractAssociatedIcon($file)
+            if ($icon) {
+                $img = [Windows.Interop.Imaging]::CreateBitmapSourceFromHIcon($icon.Handle, [Windows.Int32Rect]::Empty,
+                    [Windows.Media.Imaging.BitmapSizeOptions]::FromEmptyOptions())
+                $img.Freeze()
+                $icon.Dispose()
+            }
+        }
+    }
+    catch { $img = $false }
+    $script:LauncherIcons[$App.Id] = $img
+    $img
+}
+function New-LauncherItem($App) {
+    $item = [Windows.Controls.StackPanel]::new()
+    $item.Width = 84
+    $item.Margin = '0,0,0,8'
+    $item.Cursor = 'Hand'
+    $item.Background = [Windows.Media.Brushes]::Transparent
+    $item.ToolTip = $App.Name
+    $box = [Windows.Controls.Border]::new()
+    $box.Width = 44
+    $box.Height = 44
+    $box.CornerRadius = 12
+    $box.HorizontalAlignment = 'Center'
+    $img = Get-LauncherIconImage $App
+    if ($img) {
+        $pic = [Windows.Controls.Image]::new()
+        $pic.Source = $img
+        $pic.Width = 28
+        $pic.Height = 28
+        $box.Background = ConvertTo-Brush '#26FFFFFF'
+        $box.Child = $pic
+    }
+    else {
+        $box.Background = $script:Window.FindResource('AccentGlow')
+        $letter = [Windows.Controls.TextBlock]::new()
+        $letter.Text = ([string]$App.Name).Substring(0, 1).ToUpperInvariant()
+        $letter.FontSize = 20
+        $letter.FontWeight = 'SemiBold'
+        $letter.Foreground = ConvertTo-Brush '#FFFFFF'
+        $letter.HorizontalAlignment = 'Center'
+        $letter.VerticalAlignment = 'Center'
+        $box.Child = $letter
+    }
+    [void]$item.Children.Add($box)
+    $label = [Windows.Controls.TextBlock]::new()
+    $label.Text = $App.Name
+    $label.FontSize = 11
+    $label.Margin = '0,5,0,0'
+    $label.TextAlignment = 'Center'
+    $label.TextTrimming = 'CharacterEllipsis'
+    $label.Foreground = ConvertTo-Brush '#9A9AB0'
+    [void]$item.Children.Add($label)
+    $item.Tag = $App
+    $item.Add_MouseLeftButtonUp({ param($src, $e) Open-LauncherApp $src.Tag })
+    $item
+}
+# Fills the grid for what is typed in the box (only the first 60 matches).
+function Update-LauncherGrid {
+    if (-not $script:LauncherGrid) { return }
+    $query = [string]$script:LauncherBox.Text
+    $script:LauncherShown = @(Select-LauncherApps (Get-LauncherAppList) $query (Read-LauncherCounts))
+    $key = $query + '|' + (($script:LauncherShown | ForEach-Object { $_.Id }) -join ';')
+    if ($key -eq $script:LauncherShownKey) { return }
+    $script:LauncherShownKey = $key
+    $script:LauncherGrid.Children.Clear()
+    foreach ($app in $script:LauncherShown) { [void]$script:LauncherGrid.Children.Add((New-LauncherItem $app)) }
+    if (-not $script:LauncherShown.Count) {
+        $none = [Windows.Controls.TextBlock]::new()
+        $none.Text = if ($query) { "No app called '$query'." } else { 'No apps found.' }
+        $none.Foreground = ConvertTo-Brush '#9A9AB0'
+        $none.Margin = '4,8,0,0'
+        [void]$script:LauncherGrid.Children.Add($none)
+    }
+}
+function New-LauncherTile {
+    $tile = New-TileShell 4
+    $tile.Height = 300
+    $tile.Padding = '16,14,10,6'
+    $grid = [Windows.Controls.Grid]::new()
+    [void]$grid.RowDefinitions.Add([Windows.Controls.RowDefinition]::new())
+    $grid.RowDefinitions[0].Height = 'Auto'
+    [void]$grid.RowDefinitions.Add([Windows.Controls.RowDefinition]::new())
+    # The search box.
+    $search = [Windows.Controls.Border]::new()
+    $search.Height = 38
+    $search.CornerRadius = 19
+    $search.Margin = '0,0,6,10'
+    $search.Background = ConvertTo-Brush '#26FFFFFF'
+    $row = [Windows.Controls.DockPanel]::new()
+    $glyph = [Windows.Controls.TextBlock]::new()
+    $glyph.Text = [string][char]0xE721
+    $glyph.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $glyph.FontSize = 14
+    $glyph.Foreground = ConvertTo-Brush '#9A9AB0'
+    $glyph.VerticalAlignment = 'Center'
+    $glyph.Margin = '16,0,8,0'
+    [Windows.Controls.DockPanel]::SetDock($glyph, 'Left')
+    [void]$row.Children.Add($glyph)
+    $box = [Windows.Controls.TextBox]::new()
+    $box.BorderThickness = 0
+    $box.Background = [Windows.Media.Brushes]::Transparent
+    $box.Foreground = ConvertTo-Brush '#FFFFFF'
+    $box.CaretBrush = ConvertTo-Brush '#FFFFFF'
+    $box.FontSize = 14
+    $box.VerticalContentAlignment = 'Center'
+    $box.Margin = '0,0,12,0'
+    $box.ToolTip = 'Search apps and games'
+    [void]$row.Children.Add($box)
+    $hint = [Windows.Controls.TextBlock]::new()
+    $hint.Text = 'Search apps and games'
+    $hint.FontSize = 14
+    $hint.Foreground = ConvertTo-Brush '#7E7E96'
+    $hint.IsHitTestVisible = $false
+    $hint.VerticalAlignment = 'Center'
+    $hint.Margin = '40,0,0,0'
+    $search.Child = $row
+    $hintHost = [Windows.Controls.Grid]::new()
+    [void]$hintHost.Children.Add($search)
+    [void]$hintHost.Children.Add($hint)
+    [Windows.Controls.Grid]::SetRow($hintHost, 0)
+    [void]$grid.Children.Add($hintHost)
+    # The icons.
+    $scroll = [Windows.Controls.ScrollViewer]::new()
+    $scroll.VerticalScrollBarVisibility = 'Auto'
+    $wrap = [Windows.Controls.WrapPanel]::new()
+    $scroll.Content = $wrap
+    [Windows.Controls.Grid]::SetRow($scroll, 1)
+    [void]$grid.Children.Add($scroll)
+    $tile.Child = $grid
+    $script:LauncherBox = $box
+    $script:LauncherGrid = $wrap
+    $script:LauncherShownKey = ''
+    $box.Tag = $hint
+    $box.Add_TextChanged({
+            param($src, $e)
+            $src.Tag.Visibility = if ($src.Text) { 'Collapsed' } else { 'Visible' }
+            try { Update-LauncherGrid } catch { Set-Status $_.Exception.Message }
+        })
+    $box.Add_PreviewKeyDown({
+            param($src, $e)
+            if ($e.Key -eq 'Return') {
+                if ($script:LauncherShown.Count) { Open-LauncherApp $script:LauncherShown[0] }
+                $e.Handled = $true
+            }
+            elseif ($e.Key -eq 'Escape') { $src.Text = ''; $e.Handled = $true }
+        })
+    # A mouse wheel over the grid scrolls it, not the page.
+    $scroll.Add_PreviewMouseWheel({
+            param($src, $e)
+            $src.ScrollToVerticalOffset($src.VerticalOffset - $e.Delta / 3)
+            $e.Handled = $true
+        })
+    $tile
+}
+# Cheap: only looks at the Start menu again every few minutes, and redraws only if something changed.
+function Update-LauncherTile {
+    if (-not $script:LauncherGrid) { return }
+    if ($script:LauncherBox.IsKeyboardFocusWithin -and $script:LauncherBox.Text) { return }
+    try { Update-LauncherGrid } catch { }
+}
+# -ListApps and -Launch on the command line.
+function Invoke-LauncherCommand {
+    param([switch]$List, [string]$Launch)
+    $apps = @(Get-LauncherAppList -Force)
+    if ($List) {
+        foreach ($a in $apps) { Write-Host "$($a.Name)  ($($a.Kind))" }
+        if (-not $apps.Count) { Write-Host 'No apps found.' }
+    }
+    if ($Launch) {
+        $best = @(Select-LauncherApps $apps $Launch (Read-LauncherCounts) 1)
+        if (-not $best.Count) { Write-Warning "No app called '$Launch'."; return 1 }
+        try { Start-LauncherApp $best[0] }
+        catch { Write-Warning "Couldn't open $($best[0].Name): $($_.Exception.Message)"; return 1 }
+        Add-LauncherCount $best[0].Id
+        Write-Host "Opening $($best[0].Name)."
+    }
+    0
+}
 
 # === End widget: app launcher =============================================
 #

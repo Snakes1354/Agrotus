@@ -269,6 +269,45 @@ Step 'Home: now playing' {
 #
 # === Smoke: app launcher ===
 
+Step 'Home: app launcher' {
+    $realApps = ${function:Get-LauncherApps}
+    $realStart = ${function:Start-LauncherApp}
+    function script:Get-LauncherApps {
+        Merge-LauncherApps @(
+            [pscustomobject]@{ Name = 'Spotify'; AppID = 'Spotify.exe' },
+            [pscustomobject]@{ Name = 'Microsoft Sports'; AppID = 'MS.Sports!App' },
+            [pscustomobject]@{ Name = 'Discord'; AppID = 'Discord.Discord' },
+            [pscustomobject]@{ Name = 'Microsoft Edge'; AppID = 'MSEdge' }
+        ) @([pscustomobject]@{ Name = 'Hades'; Store = 'Steam'; Folder = ''; Launch = 'steam://rungameid/1145360' })
+    }
+    $script:LauncherOpened = @()
+    function script:Start-LauncherApp($App) { $script:LauncherOpened += $App.Name }
+    try {
+        $script:LauncherScanTime = $null
+        $script:LauncherShownKey = ''
+        Update-LauncherTile
+        if ($script:LauncherGrid.Children.Count -ne 5) { throw "launcher grid has $($script:LauncherGrid.Children.Count) items" }
+        $script:LauncherBox.Text = 'spo'
+        Wait-Ui
+        if ($script:LauncherShown.Count -lt 1 -or $script:LauncherShown[0].Name -ne 'Spotify') { throw "first match for 'spo': $($script:LauncherShown[0].Name)" }
+        Save-Picture '0e-launcher'
+        $e = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, [Windows.PresentationSource]::FromVisual($script:LauncherBox), 0, [Windows.Input.Key]::Return)
+        $e.RoutedEvent = [Windows.UIElement]::PreviewKeyDownEvent
+        $script:LauncherBox.RaiseEvent($e)
+        Wait-Ui
+        if ($script:LauncherOpened -notcontains 'Spotify') { throw "Enter opened: $($script:LauncherOpened -join ', ')" }
+        if ((Get-Status) -notlike 'Opening Spotify*') { throw "status: $(Get-Status)" }
+        $script:LauncherBox.Text = ''
+        Wait-Ui
+    }
+    finally {
+        Set-Item function:script:Get-LauncherApps $realApps
+        Set-Item function:script:Start-LauncherApp $realStart
+        $script:LauncherScanTime = $null
+        $script:LauncherShownKey = ''
+    }
+}
+
 # === End smoke: app launcher ===
 #
 #

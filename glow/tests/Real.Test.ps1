@@ -362,6 +362,11 @@ Check '-Media with a bad action fails cleanly' ($npBad.Code -eq 1) $npBad.Text
 #
 #
 # === Real: app launcher ===
+$lnRes = Invoke-Glow @('-ListApps')
+Check 'launcher: -ListApps works' ($lnRes.Code -eq 0) "code $($lnRes.Code)"
+Check 'launcher: -ListApps lists something' ($lnRes.Text -match '\((app|game)\)' -or $lnRes.Text -match 'No apps found') $lnRes.Text
+$lnRes = Invoke-Glow @('-Launch', 'zzzzqqqq')
+Check 'launcher: -Launch with no match says so' ($lnRes.Code -eq 1 -and $lnRes.Text -match 'No app called') "code $($lnRes.Code): $($lnRes.Text)"
 
 # === End real: app launcher ===
 #

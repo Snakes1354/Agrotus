@@ -2357,6 +2357,65 @@ Test 'now playing: media command' {
 #
 # === Tests: app launcher ===
 
+function script:Get-TestLauncherApps {
+    Merge-LauncherApps @(
+        [pscustomobject]@{ Name = 'Microsoft Sports'; AppID = 'MS.Sports!App' },
+        [pscustomobject]@{ Name = 'Spotify'; AppID = 'Spotify.exe' },
+        [pscustomobject]@{ Name = 'Discord'; AppID = 'Discord.Discord' },
+        [pscustomobject]@{ Name = 'Uninstall Discord'; AppID = 'C:\x\unins.exe' },
+        [pscustomobject]@{ Name = 'Glow Website'; AppID = 'https://glow.example' },
+        [pscustomobject]@{ Name = 'Hades'; AppID = 'Hades.App' },
+        [pscustomobject]@{ Name = 'Notepad'; AppID = 'Notes.App' }
+    ) @([pscustomobject]@{ Name = 'Hades'; Store = 'Steam'; Folder = 'C:\g\Hades'; Launch = 'steam://rungameid/1145360' })
+}
+Test 'launcher: junk is dropped and games replace same-named apps' {
+    $apps = @(Get-TestLauncherApps)
+    Assert ($apps.Count -eq 5) "count $($apps.Count)"
+    Assert (-not ($apps | Where-Object { $_.Name -match 'Uninstall|Website' })) 'junk kept'
+    $h = @($apps | Where-Object Name -eq 'Hades')
+    Assert ($h.Count -eq 1 -and $h[0].Kind -eq 'game' -and $h[0].Launch -like 'steam://*') 'game should win'
+    Assert ($apps[0].Name -eq 'Discord') 'sorted by name'
+}
+Test 'launcher: search ranks prefix, word prefix, then contains' {
+    $apps = @(Get-TestLauncherApps)
+    $r = @(Select-LauncherApps $apps 'spo' @{})
+    Assert ($r[0].Name -eq 'Spotify') "first was $($r[0].Name)"
+    Assert ($r.Count -eq 2 -and $r[1].Name -eq 'Microsoft Sports') "word prefix: $(($r | % Name) -join ',')"
+    Assert (@(Select-LauncherApps $apps 'ISC' @{}).Name -contains 'Discord') 'contains, any case'
+    Assert (@(Select-LauncherApps $apps 'zzzz' @{}).Count -eq 0) 'no match'
+    Assert ((Get-LauncherRank 'Spotify' 'sp') -eq 0 -and (Get-LauncherRank 'Microsoft Sports' 'sp') -eq 1 -and (Get-LauncherRank 'Discord' 'cor') -eq 2) 'ranks'
+}
+Test 'launcher: empty search puts most opened first, then A to Z' {
+    $apps = @(Get-TestLauncherApps)
+    $spot = ($apps | Where-Object Name -eq 'Spotify').Id
+    $r = @(Select-LauncherApps $apps '' @{ $spot = 5 })
+    Assert ($r[0].Name -eq 'Spotify') "first $($r[0].Name)"
+    Assert ($r[1].Name -eq 'Discord') "then $($r[1].Name)"
+    Assert (@(Select-LauncherApps $apps '' @{} 2).Count -eq 2) 'max'
+}
+Test 'launcher: counts are saved and a broken file is empty' {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    Assert ((Read-LauncherCounts).Count -eq 0) 'starts empty'
+    Add-LauncherCount 'Spotify.exe'; Add-LauncherCount 'Spotify.exe'
+    Assert ((Read-LauncherCounts)['Spotify.exe'] -eq 2) 'two opens'
+    Set-Content -LiteralPath (Get-LauncherCountsPath) -Value '{ not json'
+    Assert ((Read-LauncherCounts).Count -eq 0) 'broken file is empty'
+}
+Test 'launcher: command line lists, launches the best match, and says when nothing matches' {
+    function script:Get-LauncherApps { Get-TestLauncherApps }
+    $script:LauncherStarted = @()
+    function script:Start-LauncherApp($App) { $script:LauncherStarted += $App.Name }
+    $script:LauncherScanTime = $null
+    $out = & { Invoke-LauncherCommand -List *>&1 }
+    Assert ($out[-1] -eq 0) 'list exit code'
+    Assert (($out | Out-String) -match 'Spotify  \(app\)' -and ($out | Out-String) -match 'Hades  \(game\)') 'list text'
+    $out = & { Invoke-LauncherCommand -Launch 'spo' *>&1 }
+    Assert ($out[-1] -eq 0 -and ($out | Out-String) -match 'Opening Spotify\.') 'launch'
+    Assert ($script:LauncherStarted -contains 'Spotify') 'started Spotify'
+    $out = & { Invoke-LauncherCommand -Launch 'xyz' *>&1 }
+    Assert ($out[-1] -eq 1 -and ($out | Out-String) -match "No app called 'xyz'") 'no match'
+}
+
 # === End tests: app launcher ===
 #
 #
