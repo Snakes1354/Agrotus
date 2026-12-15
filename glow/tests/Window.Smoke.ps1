@@ -269,6 +269,29 @@ Step 'Home: big tiles' {
 #
 # === Smoke: home layout ===
 
+Step 'Home layout: hide, move, reset' {
+    $dark = $script:HomeLayoutTiles['Dark mode']
+    $use = $script:HomeLayoutTiles['Use less']
+    if (-not $dark -or -not $use -or -not $script:HomeLayoutTiles['Clock']) { throw "tiles not keyed: $($script:HomeLayoutTiles.Keys -join ', ')" }
+    if ($dark.ContextMenu.Items.Count -ne 4) { throw 'the tile should have a 4 item menu' }
+    Invoke-HomeLayoutAction 'Dark mode' 'Hide'
+    Wait-Ui
+    if ($dark.Visibility -ne 'Collapsed') { throw 'Dark mode should be hidden' }
+    if (-not (Test-Path (Get-HomeLayoutPath)) -or (Get-Content (Get-HomeLayoutPath) -Raw) -notlike '*Dark mode*') { throw 'the layout was not saved' }
+    Invoke-HomeLayoutAction 'Use less' 'Start'
+    Wait-Ui
+    $first = @($script:HomeCard.Children | Where-Object { $_.Visibility -eq 'Visible' })[0]
+    if ($first.Uid -ne 'Use less') { throw "first visible tile is '$($first.Uid)'" }
+    if ($script:HomeLayoutShowButton.Content -ne 'Show hidden tiles (1)') { throw "card says: $($script:HomeLayoutShowButton.Content)" }
+    Save-Picture '0o-home-layout'
+    Invoke-HomeLayoutAction '' 'Reset'
+    Wait-Ui
+    if ($dark.Visibility -ne 'Visible') { throw 'Reset should show Dark mode' }
+    if ($script:HomeCard.Children.IndexOf($use) -le $script:HomeCard.Children.IndexOf($script:HomeLayoutTiles['Clock'])) { throw 'Reset should put the clock back first' }
+    if (Test-Path (Get-HomeLayoutPath)) { throw 'Reset should delete home.json' }
+    if ($script:HomeLayoutShowButton.Content -ne 'Show hidden tiles (0)') { throw "card says: $($script:HomeLayoutShowButton.Content)" }
+}
+
 # === End smoke: home layout ===
 #
 #

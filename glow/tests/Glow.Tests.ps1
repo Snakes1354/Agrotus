@@ -2329,6 +2329,46 @@ Test "Glow's own variables never share a name with a command-line option" {
 #
 # === Tests: home layout ===
 
+Test 'home layout: order keeps saved order and slots new tiles in by default place' {
+    $d = @('Clock', 'Memory', 'Dark mode', 'Use less', 'Volume')
+    Assert ((Get-HomeLayoutOrder $d @()) -join ',' -eq 'Clock,Memory,Dark mode,Use less,Volume') 'no saved = default'
+    Assert ((Get-HomeLayoutOrder $d @('Use less', 'Clock', 'Gone', 'Memory', 'Dark mode')) -join ',' -eq 'Use less,Volume,Clock,Memory,Dark mode') 'new tile follows its default neighbour, unknown saved dropped'
+    Assert ((Get-HomeLayoutOrder $d @('Memory', 'Volume')) -join ',' -eq 'Clock,Memory,Dark mode,Use less,Volume') 'missing tiles come back'
+    Assert ((Get-HomeLayoutOrder $d @('Memory', 'Clock', 'Memory')) -join ',' -eq 'Memory,Dark mode,Use less,Volume,Clock') 'duplicates ignored'
+}
+Test 'home layout: move left, right, start and hide' {
+    $o = @('A', 'B', 'C', 'D')
+    Assert ((Move-HomeLayoutKey $o 'C' 'Left') -join '' -eq 'ACBD') 'left'
+    Assert ((Move-HomeLayoutKey $o 'C' 'Right') -join '' -eq 'ABDC') 'right'
+    Assert ((Move-HomeLayoutKey $o 'C' 'Start') -join '' -eq 'CABD') 'start'
+    Assert ((Move-HomeLayoutKey $o 'A' 'Left') -join '' -eq 'ABCD') 'left at the start stays'
+    Assert ((Move-HomeLayoutKey $o 'D' 'Right') -join '' -eq 'ABCD') 'right at the end stays'
+    Assert ((Move-HomeLayoutKey $o 'D' 'Left' @('C')) -join '' -eq 'ADBC') 'left steps over a hidden tile'
+    Assert ((Move-HomeLayoutKey $o 'Z' 'Start') -join '' -eq 'ABCD') 'unknown key'
+    $h = Set-HomeLayoutHidden @('A') 'B' $true
+    Assert ($h -join ',' -eq 'A,B') 'hide'
+    Assert ((Set-HomeLayoutHidden $h 'A' $true) -join ',' -eq 'B,A') 'hide twice does not repeat'
+    Assert ((Set-HomeLayoutHidden $h 'A' $false) -join ',' -eq 'B') 'show'
+}
+Test 'home layout: json round trip, broken file means default' {
+    $p = Join-Path ([IO.Path]::GetTempPath()) ("glow-home-" + [guid]::NewGuid() + '.json')
+    try {
+        $r = Read-HomeLayout $p
+        Assert (@($r.Hidden).Count -eq 0 -and @($r.Order).Count -eq 0) 'missing file'
+        Assert (Save-HomeLayout @('Dark mode') @('Use less', 'Clock') $p) 'saved'
+        $r = Read-HomeLayout $p
+        Assert (@($r.Hidden) -join ',' -eq 'Dark mode' -and @($r.Order) -join ',' -eq 'Use less,Clock') 'read back'
+        Assert (@((Read-HomeLayout $p).Hidden).Count -eq 1) 'one hidden stays an array'
+        Set-Content -LiteralPath $p -Value '{ not json'
+        $r = Read-HomeLayout $p
+        Assert (@($r.Hidden).Count -eq 0 -and @($r.Order).Count -eq 0) 'broken file'
+        Set-Content -LiteralPath $p -Value '{"hidden":5,"order":[1,"A"]}'
+        $r = Read-HomeLayout $p
+        Assert (@($r.Order) -join ',' -eq 'A') 'odd values are dropped'
+    }
+    finally { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+}
+
 # === End tests: home layout ===
 #
 #
