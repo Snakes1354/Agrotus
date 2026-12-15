@@ -7297,6 +7297,233 @@ function Update-MicTile {
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
 
+# Battery, storage and night light tiles. Each reads through a small function
+# (Get-StatusBattery, Get-StatusStorage, Get-StatusNightLightData) so tests can swap them.
+$script:StatusNightLightKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate'
+$script:StatusNativeSource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace GlowStatus {
+    public static class Power {
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SystemPowerStatus {
+            public byte ACLineStatus; public byte BatteryFlag; public byte BatteryLifePercent;
+            public byte SystemStatusFlag; public int BatteryLifeTime; public int BatteryFullLifeTime;
+        }
+        [DllImport("kernel32.dll")] static extern bool GetSystemPowerStatus(out SystemPowerStatus s);
+        // Returns {AC, flag, percent, saver, secondsLeft}
+        public static int[] Get() {
+            SystemPowerStatus s;
+            if (!GetSystemPowerStatus(out s)) return null;
+            return new int[] { s.ACLineStatus, s.BatteryFlag, s.BatteryLifePercent, s.SystemStatusFlag, s.BatteryLifeTime };
+        }
+    }
+}
+'@
+function Initialize-StatusNative {
+    if ('GlowStatus.Power' -as [type]) { return $true }
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:StatusNativeSource))[0..5] | ForEach-Object { $_.ToString('x2') })
+        $dll = Join-Path $script:DataDir "GlowStatus-$hash.dll"
+        if (-not (Test-Path -LiteralPath $dll)) {
+            if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+            Add-Type -TypeDefinition $script:StatusNativeSource -OutputAssembly $dll -OutputType Library
+        }
+        if (-not ('GlowStatus.Power' -as [type])) { Add-Type -Path $dll }
+        return $true
+    }
+    catch {
+        try { Add-Type -TypeDefinition $script:StatusNativeSource; return $true } catch { return $false }
+    }
+}
+# Returns $null when there is no battery (or no Windows), else Percent/Charging/Plugged/Saver/Minutes.
+function Get-StatusBattery {
+    try {
+        if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) { return $null }
+        if (-not (Initialize-StatusNative)) { return $null }
+        $s = [GlowStatus.Power]::Get()
+        if (-not $s -or ($s[1] -band 128) -or $s[1] -eq 255 -or $s[2] -gt 100) { return $null }
+        [pscustomobject]@{
+            Percent  = [int]$s[2]
+            Charging = [bool]($s[1] -band 8)
+            Plugged  = ($s[0] -eq 1)
+            Saver    = [bool]($s[3] -band 1)
+            Minutes  = $(if ($s[4] -gt 0) { [int][Math]::Round($s[4] / 60) } else { -1 })
+        }
+    }
+    catch { $null }
+}
+function Get-StatusBatteryText($Battery) {
+    if ($Battery.Charging) { return 'Charging' }
+    if ($Battery.Saver) { return 'Battery saver on' }
+    if (-not $Battery.Plugged -and $Battery.Minutes -gt 0) {
+        $h = [int][Math]::Floor($Battery.Minutes / 60)
+        $m = $Battery.Minutes % 60
+        if ($h -gt 0) { return "$h h $m min left" }
+        return "$m min left"
+    }
+    if ($Battery.Plugged) { return 'Plugged in' }
+    'On battery'
+}
+function Get-StatusBatteryGlyph($Battery) {
+    if ($Battery.Charging) { return [string][char]0xE83E }
+    $level = [int][Math]::Floor($Battery.Percent / 10)
+    # Battery0..Battery9 are E850..E859; the full battery is E83F.
+    if ($level -ge 10) { return [string][char]0xE83F }
+    [string][char](0xE850 + $level)
+}
+function Get-StatusStorage {
+    try {
+        $letter = ([string]$env:SystemDrive).TrimEnd(':\')
+        if (-not $letter) { $letter = 'C' }
+        $d = [IO.DriveInfo]::new($letter)
+        if (-not $d.IsReady) { return $null }
+        [pscustomobject]@{ Drive = "$($letter.ToUpper()):"; Free = [double]$d.AvailableFreeSpace; Total = [double]$d.TotalSize }
+    }
+    catch { $null }
+}
+function Get-StatusStorageInfo($Storage) {
+    $used = if ($Storage.Total -gt 0) { [Math]::Min(1.0, [Math]::Max(0.0, ($Storage.Total - $Storage.Free) / $Storage.Total)) } else { 0.0 }
+    [pscustomobject]@{
+        Text     = '{0} free of {1} on {2}' -f (Format-Size $Storage.Free), (Format-Size $Storage.Total), $Storage.Drive
+        Fraction = $used
+        Warn     = ($Storage.Total -gt 0 -and ($Storage.Free / $Storage.Total) -lt 0.10)
+    }
+}
+# --- Night light: the Data blob Windows keeps. 41 bytes = off, 43 bytes = on. -----
+function Get-StatusNightLightData {
+    $v = Get-RegValue $script:StatusNightLightKey 'Data'
+    if ($v.Exists -and $v.Value -is [byte[]]) { return [byte[]]$v.Value }
+    $null
+}
+function Set-StatusNightLightData([byte[]]$Data) {
+    Set-RegValue $script:StatusNightLightKey 'Data' $Data 'Binary'
+}
+# $true/$false, or $null when the bytes don't look like what we know.
+function Get-StatusNightLightState([byte[]]$Data) {
+    if (-not $Data -or $Data.Length -lt 41) { return $null }
+    if ($Data[0] -ne 0x43 -or $Data[1] -ne 0x42 -or $Data[2] -ne 0x01 -or $Data[3] -ne 0x00) { return $null }
+    if ($Data.Length -eq 43 -and $Data[18] -eq 0x15 -and $Data[23] -eq 0x10 -and $Data[24] -eq 0x00) { return $true }
+    if ($Data.Length -eq 41 -and $Data[18] -eq 0x13) { return $false }
+    $null
+}
+# New bytes with the switch flipped, or $null when the shape is unknown.
+function ConvertTo-StatusNightLightData([byte[]]$Data, [bool]$On, [long]$UnixSeconds = 0) {
+    $state = Get-StatusNightLightState $Data
+    if ($null -eq $state) { return $null }
+    if ($UnixSeconds -le 0) { $UnixSeconds = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+    $list = [Collections.Generic.List[byte]]::new()
+    $list.AddRange($Data)
+    if ($state -ne $On) {
+        if ($On) { $list[18] = 0x15; $list.InsertRange(23, [byte[]]@(0x10, 0x00)) }
+        else { $list[18] = 0x13; $list.RemoveRange(23, 2) }
+    }
+    # Bytes 10-14 hold the change time as a 5-byte varint.
+    for ($i = 0; $i -lt 5; $i++) {
+        $b = [byte](($UnixSeconds -shr (7 * $i)) -band 0x7F)
+        if ($i -lt 4) { $b = [byte]($b -bor 0x80) }
+        $list[10 + $i] = $b
+    }
+    , $list.ToArray()
+}
+# Returns Ok, On, Message.
+function Switch-StatusNightLight([Nullable[bool]]$On = $null) {
+    $data = Get-StatusNightLightData
+    if (-not $data) { return [pscustomobject]@{ Ok = $false; On = $false; Message = 'Night light: not set up yet' } }
+    $state = Get-StatusNightLightState $data
+    if ($null -eq $state) { return [pscustomobject]@{ Ok = $false; On = $false; Message = "Night light: Glow can't change this one. Use Windows settings." } }
+    $want = if ($null -eq $On) { -not $state } else { [bool]$On }
+    if ($want -eq $state) { return [pscustomobject]@{ Ok = $true; On = $state; Message = "Night light: $(if ($state) { 'on' } else { 'off' })" } }
+    $new = ConvertTo-StatusNightLightData $data $want
+    $backup = Join-Path $script:DataDir 'nightlight-backup.bin'
+    try {
+        if (-not (Test-Path -LiteralPath $backup)) {
+            if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+            [IO.File]::WriteAllBytes($backup, $data)
+        }
+        Set-StatusNightLightData $new
+    }
+    catch { return [pscustomobject]@{ Ok = $false; On = $state; Message = "Night light: couldn't change it ($($_.Exception.Message))" } }
+    [pscustomobject]@{ Ok = $true; On = $want; Message = "Night light: $(if ($want) { 'on' } else { 'off' })" }
+}
+function Invoke-StatusCommand {
+    param([string]$NightLight)
+    switch -Regex ($NightLight) {
+        '^(on|off)$' { $r = Switch-StatusNightLight ($NightLight -eq 'on') }
+        '^status$' {
+            $data = Get-StatusNightLightData
+            if (-not $data) { Write-Host 'Night light: not set up yet'; return 1 }
+            $s = Get-StatusNightLightState $data
+            if ($null -eq $s) { Write-Warning "Night light: Glow can't read its state."; return 1 }
+            Write-Host "Night light: $(if ($s) { 'on' } else { 'off' })"
+            return 0
+        }
+        default { Write-Warning 'Use -NightLight on, off or status.'; return 1 }
+    }
+    if ($r.Ok) { Write-Host $r.Message; return 0 }
+    Write-Warning $r.Message
+    1
+}
+function New-StatusTiles {
+    $tiles = @()
+    $script:StatusBatteryTile = $null
+    if (Get-StatusBattery) {
+        $script:StatusBatteryTile = New-Tile ([string][char]0xE850) '' '' { Start-Process 'ms-settings:batterysaver' }
+        $tiles += $script:StatusBatteryTile
+    }
+    $script:StatusStorageTile = New-Tile ([string][char]0xEDA2) 'Storage' '' {
+        Show-Card 'Handy' $script:DiskCard
+        Invoke-DiskUsage
+    } 2
+    $track = [Windows.Controls.Border]::new()
+    $track.Height = 14
+    $track.CornerRadius = 7
+    $track.Margin = '0,10,0,0'
+    $track.Background = ConvertTo-Brush '#26FFFFFF'
+    $script:StatusStorageFill = [Windows.Controls.Border]::new()
+    $script:StatusStorageFill.CornerRadius = 7
+    $script:StatusStorageFill.HorizontalAlignment = 'Left'
+    $script:StatusStorageFill.Width = 0
+    $script:StatusStorageFill.Background = ConvertTo-Brush '#F0F0F7'
+    $track.Child = $script:StatusStorageFill
+    [void]$script:StatusStorageTile.Child.Children.Add($track)
+    $script:StatusStorageTile.Tag.Title.Margin = '0,8,0,2'
+    $tiles += $script:StatusStorageTile
+    $script:StatusNightTile = New-Tile ([string][char]0xE793) 'Night light' '' {
+        param($tile)
+        if (-not (Get-StatusNightLightData)) { Start-Process 'ms-settings:nightlight'; Set-Status 'Night light: not set up yet'; return }
+        $r = Switch-StatusNightLight
+        if (-not $r.Ok) { Start-Process 'ms-settings:nightlight' }
+        Set-Status $r.Message
+        Update-StatusTiles
+    }
+    $tiles += $script:StatusNightTile
+    $tiles
+}
+function Update-StatusTiles {
+    if ($script:StatusBatteryTile) {
+        $b = Get-StatusBattery
+        if ($b) {
+            $script:StatusBatteryTile.Tag.Icon.Child.Text = Get-StatusBatteryGlyph $b
+            $script:StatusBatteryTile.Tag.Title.Text = "$($b.Percent)%"
+            Set-TileOn $script:StatusBatteryTile $b.Charging (Get-StatusBatteryText $b)
+        }
+    }
+    $s = Get-StatusStorage
+    if ($s) {
+        $info = Get-StatusStorageInfo $s
+        $script:StatusStorageTile.Tag.Sub.Text = $info.Text
+        $script:StatusStorageFill.Background = ConvertTo-Brush $(if ($info.Warn) { '#F2A65A' } else { '#F0F0F7' })
+        $script:StatusStorageFill.Width = [Math]::Max(14, [Math]::Round(($script:StatusStorageTile.Width - 34) * $info.Fraction))
+    }
+    $data = Get-StatusNightLightData
+    $state = if ($data) { Get-StatusNightLightState $data } else { $null }
+    if (-not $data) { Set-TileOn $script:StatusNightTile $false 'Not set up yet' }
+    elseif ($null -eq $state) { Set-TileOn $script:StatusNightTile $false 'Open settings' }
+    else { Set-TileOn $script:StatusNightTile $state $(if ($state) { 'On' } else { 'Off' }) }
+}
+
 # === End widget: status tiles =============================================
 #
 #

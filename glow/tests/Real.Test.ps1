@@ -393,6 +393,11 @@ Check 'microphone: a bad -Mic value is refused' ($micRes.Code -eq 1) $micRes.Tex
 #
 # === Real: status tiles ===
 
+Write-Host 'Status: night light command'
+$nlRes = Invoke-Glow @('-NightLight', 'status')
+Check 'night light status answers' ($nlRes.Code -in 0, 1 -and $nlRes.Text -match 'Night light') $nlRes.Text.Trim()
+$nlBad = Invoke-Glow @('-NightLight', 'maybe')
+Check 'night light rejects a bad word' ($nlBad.Code -eq 1) $nlBad.Text.Trim()
 # === End real: status tiles ===
 #
 #

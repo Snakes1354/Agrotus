@@ -2426,6 +2426,83 @@ Test 'microphone: -Mic command with a stand-in microphone' {
 #
 # === Tests: status tiles ===
 
+
+function New-StatusSampleBlob([bool]$On) {
+    $b = [byte[]]::new($(if ($On) { 43 } else { 41 }))
+    $b[0] = 0x43; $b[1] = 0x42; $b[2] = 1
+    $b[18] = $(if ($On) { 0x15 } else { 0x13 })
+    if ($On) { $b[23] = 0x10; $b[24] = 0 }
+    $b[40] = 7
+    , $b
+}
+Test 'status tiles: battery text and glyph' {
+    $mk = { param($p, $c, $ac, $s, $m) [pscustomobject]@{ Percent = $p; Charging = $c; Plugged = $ac; Saver = $s; Minutes = $m } }
+    Assert ((Get-StatusBatteryText (& $mk 50 $true $true $false -1)) -eq 'Charging') 'charging'
+    Assert ((Get-StatusBatteryText (& $mk 50 $false $false $true 60)) -eq 'Battery saver on') 'saver'
+    Assert ((Get-StatusBatteryText (& $mk 50 $false $false $false 130)) -eq '2 h 10 min left') 'left'
+    Assert ((Get-StatusBatteryText (& $mk 50 $false $false $false 45)) -eq '45 min left') 'minutes'
+    Assert ((Get-StatusBatteryText (& $mk 100 $false $true $false -1)) -eq 'Plugged in') 'plugged'
+    Assert ((Get-StatusBatteryGlyph (& $mk 76 $false $false $false 5)) -eq [string][char]0xE857) 'glyph 76%'
+    Assert ((Get-StatusBatteryGlyph (& $mk 100 $false $false $false 5)) -eq [string][char]0xE83F) 'glyph 100%'
+    Assert ((Get-StatusBatteryGlyph (& $mk 20 $true $true $false 5)) -eq [string][char]0xE83E) 'glyph charging'
+}
+Test 'status tiles: storage text, fraction and warning' {
+    $i = Get-StatusStorageInfo ([pscustomobject]@{ Drive = 'C:'; Free = 212GB; Total = 476GB })
+    Assert ($i.Text -like '*free of*on C:') "text: $($i.Text)"
+    Assert ([Math]::Abs($i.Fraction - (264 / 476)) -lt 0.001) 'fraction'
+    Assert (-not $i.Warn) 'no warning'
+    $w = Get-StatusStorageInfo ([pscustomobject]@{ Drive = 'D:'; Free = 20GB; Total = 476GB })
+    Assert $w.Warn 'under 10% free warns'
+}
+Test 'status tiles: night light bytes' {
+    $off = New-StatusSampleBlob $false
+    $on = New-StatusSampleBlob $true
+    Assert ((Get-StatusNightLightState $off) -eq $false) 'off detected'
+    Assert ((Get-StatusNightLightState $on) -eq $true) 'on detected'
+    Assert ($null -eq (Get-StatusNightLightState ([byte[]]@(1, 2, 3)))) 'junk is unknown'
+    $bad = New-StatusSampleBlob $false
+    $bad[0] = 0
+    Assert ($null -eq (ConvertTo-StatusNightLightData $bad $true)) 'unknown shape is not changed'
+    $turnedOn = ConvertTo-StatusNightLightData $off $true 1700000000
+    Assert ($turnedOn.Length -eq 43 -and $turnedOn[18] -eq 0x15 -and $turnedOn[23] -eq 0x10 -and $turnedOn[24] -eq 0) 'turned on'
+    Assert ($turnedOn[40 + 2] -eq 7) 'tail kept'
+    Assert ((Get-StatusNightLightState $turnedOn) -eq $true) 'reads back on'
+    $turnedOff = ConvertTo-StatusNightLightData $on $false 1700000000
+    Assert ($turnedOff.Length -eq 41 -and (Get-StatusNightLightState $turnedOff) -eq $false) 'turned off'
+    $same = ConvertTo-StatusNightLightData $off $false 1700000000
+    Assert ($same.Length -eq 41) 'already off stays off'
+    # time varint: 1700000000 = 0x6553F100
+    $t = 0
+    for ($k = 0; $k -lt 5; $k++) { $t += ([long]($turnedOn[10 + $k] -band 0x7F)) -shl (7 * $k) }
+    Assert ($t -eq 1700000000) "timestamp $t"
+}
+Test 'status tiles: -NightLight command' {
+    $script:DataDir = Join-Path ([IO.Path]::GetTempPath()) ("glow-status-" + [guid]::NewGuid())
+    $script:statusBlob = $null
+    $script:statusSet = $null
+    function Get-StatusNightLightData { $script:statusBlob }
+    function Set-StatusNightLightData([byte[]]$Data) { $script:statusSet = $Data; $script:statusBlob = $Data }
+    try {
+        Assert ((Invoke-StatusCommand -NightLight 'status') -eq 1) 'not set up -> 1'
+        Assert ((Invoke-StatusCommand -NightLight 'on') -eq 1) 'on without setup -> 1'
+        $script:statusBlob = New-StatusSampleBlob $false
+        Assert ((Invoke-StatusCommand -NightLight 'status') -eq 0) 'status 0'
+        Assert ((Invoke-StatusCommand -NightLight 'on') -eq 0) 'on 0'
+        Assert ((Get-StatusNightLightState $script:statusSet) -eq $true) 'written on'
+        Assert (Test-Path (Join-Path $script:DataDir 'nightlight-backup.bin')) 'backup made'
+        Assert ((Invoke-StatusCommand -NightLight 'off') -eq 0) 'off 0'
+        Assert ((Get-StatusNightLightState $script:statusSet) -eq $false) 'written off'
+        Assert ((Invoke-StatusCommand -NightLight 'maybe') -eq 1) 'bad word -> 1'
+        $script:statusSet = $null
+        $script:statusBlob = [byte[]]@(9, 9, 9)
+        Assert ((Invoke-StatusCommand -NightLight 'on') -eq 1) 'odd bytes -> 1'
+        Assert ($null -eq $script:statusSet) 'odd bytes not written'
+    }
+    finally {
+        Remove-Item function:Get-StatusNightLightData, function:Set-StatusNightLightData -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $script:DataDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 # === End tests: status tiles ===
 #
 #
