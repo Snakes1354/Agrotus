@@ -329,7 +329,10 @@ Step 'Home: app launcher' {
         Wait-Ui
         if ($script:LauncherShown.Count -lt 1 -or $script:LauncherShown[0].Name -ne 'Spotify') { throw "first match for 'spo': $($script:LauncherShown[0].Name)" }
         Save-Picture '0e-launcher'
-        $e = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, [Windows.PresentationSource]::FromVisual($script:LauncherBox), 0, [Windows.Input.Key]::Return)
+        # The box's own source can be missing while it is scrolled out of view; the window's works the same.
+        $src = [Windows.PresentationSource]::FromVisual($script:LauncherBox)
+        if (-not $src) { $src = [Windows.PresentationSource]::FromVisual($script:Window) }
+        $e = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, $src, 0, [Windows.Input.Key]::Return)
         $e.RoutedEvent = [Windows.UIElement]::PreviewKeyDownEvent
         $script:LauncherBox.RaiseEvent($e)
         Wait-Ui
