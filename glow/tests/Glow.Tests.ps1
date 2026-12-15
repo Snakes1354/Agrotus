@@ -3160,6 +3160,26 @@ Test 'dock panels: only registered panels with a maker can open' {
 #
 #
 # === Tests: dock panel: apps ===
+Test 'dock apps: names are trimmed and rows counted' {
+    Assert ((Get-DockAppsShort 'Calc') -eq 'Calc') 'short name stays'
+    Assert ((Get-DockAppsShort 'Visual Studio Code Insiders' 12) -eq 'Visual Stu..') 'long name cut'
+    Assert ((Get-DockAppsShort '  Paint  ') -eq 'Paint') 'trimmed'
+    Assert ((Get-DockAppsRows 0) -eq 0) 'no apps, no rows'
+    Assert ((Get-DockAppsRows 4) -eq 1) 'four apps, one row'
+    Assert ((Get-DockAppsRows 5) -eq 2) 'five apps, two rows'
+    Assert ((Get-DockAppsRows 9 3) -eq 3) 'three per row'
+}
+
+Test 'dock apps: a search shows the best match first' {
+    $apps = @(
+        [pscustomobject]@{ Name = 'Notepad'; Id = 'n' },
+        [pscustomobject]@{ Name = 'My Spot Tool'; Id = 'm' },
+        [pscustomobject]@{ Name = 'Spotify'; Id = 's' })
+    $r = @(Get-DockAppsMatches $apps 'spo' @{})
+    Assert ($r.Count -eq 2 -and $r[0].Name -eq 'Spotify') "got: $($r.Name -join ',')"
+    $all = @(Get-DockAppsMatches $apps '' @{ n = 5 })
+    Assert ($all.Count -eq 3 -and $all[0].Name -eq 'Notepad') 'most used first with no search'
+}
 # === End tests: dock panel: apps ===
 #
 #

@@ -9943,6 +9943,255 @@ function New-DockPanelHeading([string]$Text) {
 #
 # === Dock panel: apps ==================================================
 # Code for this panel goes between this line and its End line.
+$script:DockAppsList = $null
+$script:DockAppsBox = $null
+$script:DockAppsGrid = $null
+$script:DockAppsShown = @()
+$script:DockAppsCols = 4
+
+# A name that fits under an icon: cut with '..' when too long.
+function Get-DockAppsShort([string]$Name, [int]$Max = 12) {
+    $n = "$Name".Trim()
+    if ($Max -lt 3) { $Max = 3 }
+    if ($n.Length -le $Max) { return $n }
+    $n.Substring(0, $Max - 2).TrimEnd() + '..'
+}
+# How many grid rows hold this many apps.
+function Get-DockAppsRows([int]$Count, [int]$Cols = 4) {
+    if ($Count -le 0 -or $Cols -le 0) { return 0 }
+    [int][Math]::Ceiling($Count / [double]$Cols)
+}
+# Apps that show for a search: best first; with no search, most used first.
+function Get-DockAppsMatches($Apps, [string]$Query, $Counts, [int]$Max = 48) {
+    @(Select-LauncherApps $Apps $Query $Counts $Max)
+}
+function Get-DockAppsAll {
+    if ($null -eq $script:DockAppsList) {
+        try { $script:DockAppsList = @(Get-LauncherApps) } catch { $script:DockAppsList = @() }
+    }
+    @($script:DockAppsList)
+}
+function Open-DockAppsApp($App) {
+    try {
+        Start-LauncherApp $App
+        Add-LauncherCount $App.Id
+        Hide-DockPanel
+    }
+    catch { Set-Status "Couldn't open $($App.Name): $($_.Exception.Message)" }
+}
+function New-DockAppsTile($App) {
+    $cell = [Windows.Controls.StackPanel]::new()
+    $cell.Width = 86
+    $cell.Margin = '0,0,0,10'
+    $cell.Cursor = 'Hand'
+    $cell.Background = [Windows.Media.Brushes]::Transparent
+    $cell.ToolTip = $App.Name
+    $box = [Windows.Controls.Border]::new()
+    $box.Width = 48
+    $box.Height = 48
+    $box.HorizontalAlignment = 'Center'
+    $img = $false
+    try { $img = Get-LauncherIconImage $App } catch { $img = $false }
+    if ($img) {
+        $pic = [Windows.Controls.Image]::new()
+        $pic.Source = $img
+        $pic.Width = 40
+        $pic.Height = 40
+        $pic.HorizontalAlignment = 'Center'
+        $pic.VerticalAlignment = 'Center'
+        $box.Child = $pic
+    }
+    else {
+        $box.CornerRadius = 24
+        $box.Background = ConvertTo-Brush '#26FFFFFF'
+        $box.BorderBrush = ConvertTo-Brush '#33FFFFFF'
+        $box.BorderThickness = 1
+        $l = [Windows.Controls.TextBlock]::new()
+        $l.Text = ("$($App.Name)" + '?').Substring(0, 1).ToUpperInvariant()
+        $l.FontSize = 20
+        $l.HorizontalAlignment = 'Center'
+        $l.VerticalAlignment = 'Center'
+        $box.Child = $l
+    }
+    [void]$cell.Children.Add($box)
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = Get-DockAppsShort $App.Name 12
+    $t.FontSize = 11
+    $t.Margin = '0,5,0,0'
+    $t.HorizontalAlignment = 'Center'
+    $t.Foreground = ConvertTo-Brush '#E6E6F0'
+    [void]$cell.Children.Add($t)
+    $cell.Tag = $App
+    $cell.Add_MouseEnter({ param($s, $e) $s.Background = ConvertTo-Brush '#1AFFFFFF' })
+    $cell.Add_MouseLeave({ param($s, $e) $s.Background = [Windows.Media.Brushes]::Transparent })
+    $cell.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; Open-DockAppsApp $s.Tag })
+    $cell
+}
+function Update-DockAppsGrid {
+    if (-not $script:DockAppsGrid) { return }
+    $q = ''
+    if ($script:DockAppsBox) { $q = [string]$script:DockAppsBox.Text }
+    $script:DockAppsGrid.Children.Clear()
+    try {
+        $script:DockAppsShown = @(Get-DockAppsMatches (Get-DockAppsAll) $q (Read-LauncherCounts))
+        foreach ($a in $script:DockAppsShown) { [void]$script:DockAppsGrid.Children.Add((New-DockAppsTile $a)) }
+        $script:DockAppsGrid.Rows = Get-DockAppsRows $script:DockAppsShown.Count $script:DockAppsCols
+    }
+    catch { Set-Status "Couldn't list apps: $($_.Exception.Message)" }
+}
+function New-DockAppsRound([string]$Glyph, [string]$Tip, [scriptblock]$OnClick) {
+    $b = [Windows.Controls.Border]::new()
+    $b.Width = 34
+    $b.Height = 34
+    $b.CornerRadius = 17
+    $b.Margin = '8,0,0,0'
+    $b.Cursor = 'Hand'
+    $b.ToolTip = $Tip
+    $b.Background = ConvertTo-Brush '#26FFFFFF'
+    $b.BorderBrush = ConvertTo-Brush '#33FFFFFF'
+    $b.BorderThickness = 1
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = $Glyph
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = 15
+    $g.HorizontalAlignment = 'Center'
+    $g.VerticalAlignment = 'Center'
+    $b.Child = $g
+    $b.Tag = $OnClick
+    $b.Add_MouseEnter({ param($s, $e) $s.Background = ConvertTo-Brush '#40FFFFFF' })
+    $b.Add_MouseLeave({ param($s, $e) $s.Background = ConvertTo-Brush '#26FFFFFF' })
+    $b.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; try { & $s.Tag $s } catch { Set-Status $_.Exception.Message } })
+    $b
+}
+function Invoke-DockAppsPower([string]$Action) {
+    try {
+        Hide-DockPanel
+        [void](Invoke-PowerAction -Action $Action)
+    }
+    catch { Set-Status $_.Exception.Message }
+}
+function Show-DockAppsPowerMenu($Anchor) {
+    $menu = [Windows.Controls.ContextMenu]::new()
+    $menu.PlacementTarget = $Anchor
+    $menu.Placement = 'Top'
+    foreach ($it in @(@('Lock', 'lock'), @('Sleep', 'sleep'), @('Restart', 'restart'), @('Shut down', 'shutdown'))) {
+        $mi = [Windows.Controls.MenuItem]::new()
+        $mi.Header = $it[0]
+        $mi.Tag = $it[1]
+        $mi.Add_Click({ param($s, $e) Invoke-DockAppsPower ([string]$s.Tag) })
+        [void]$menu.Items.Add($mi)
+    }
+    $menu.IsOpen = $true
+}
+function New-DockAppsPanel {
+    $root = [Windows.Controls.StackPanel]::new()
+    $root.Width = 348
+    # search box
+    $sb = [Windows.Controls.Border]::new()
+    $sb.CornerRadius = 18
+    $sb.Height = 36
+    $sb.Margin = '0,0,0,12'
+    $sb.Background = ConvertTo-Brush '#26FFFFFF'
+    $sb.BorderBrush = ConvertTo-Brush '#33FFFFFF'
+    $sb.BorderThickness = 1
+    $dock = [Windows.Controls.DockPanel]::new()
+    $gl = [Windows.Controls.TextBlock]::new()
+    $gl.Text = [string][char]0xE721
+    $gl.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $gl.FontSize = 14
+    $gl.Margin = '14,0,8,0'
+    $gl.VerticalAlignment = 'Center'
+    $gl.Foreground = ConvertTo-Brush '#C8C8DA'
+    [Windows.Controls.DockPanel]::SetDock($gl, 'Left')
+    [void]$dock.Children.Add($gl)
+    $hint = [Windows.Controls.TextBlock]::new()
+    $hint.Text = 'Search apps'
+    $hint.IsHitTestVisible = $false
+    $hint.Foreground = ConvertTo-Brush '#9A9AB0'
+    $hint.VerticalAlignment = 'Center'
+    $hint.Margin = '0,0,0,0'
+    $tb = [Windows.Controls.TextBox]::new()
+    $tb.Background = [Windows.Media.Brushes]::Transparent
+    $tb.BorderThickness = 0
+    $tb.Foreground = ConvertTo-Brush '#F0F0F7'
+    $tb.CaretBrush = ConvertTo-Brush '#F0F0F7'
+    $tb.VerticalContentAlignment = 'Center'
+    $tb.Margin = '0,0,10,0'
+    $tbHost = [Windows.Controls.Grid]::new()
+    [void]$tbHost.Children.Add($tb)
+    [void]$tbHost.Children.Add($hint)
+    [void]$dock.Children.Add($tbHost)
+    $sb.Child = $dock
+    [void]$root.Children.Add($sb)
+    $script:DockAppsBox = $tb
+    $tb.Tag = $hint
+    $tb.Add_TextChanged({ param($s, $e) $s.Tag.Visibility = $(if ($s.Text) { 'Collapsed' } else { 'Visible' }); Update-DockAppsGrid })
+    $tb.Add_KeyDown({
+            param($s, $e)
+            if ($e.Key -eq 'Return') {
+                $e.Handled = $true
+                if ($script:DockAppsShown.Count -gt 0) { Open-DockAppsApp $script:DockAppsShown[0] }
+            }
+            elseif ($e.Key -eq 'Escape' -and $s.Text) { $e.Handled = $true; $s.Text = '' }
+        })
+    # grid
+    $grid = [Windows.Controls.Primitives.UniformGrid]::new()
+    $grid.Columns = $script:DockAppsCols
+    $grid.VerticalAlignment = 'Top'
+    $script:DockAppsGrid = $grid
+    $sv = [Windows.Controls.ScrollViewer]::new()
+    $sv.Height = 300
+    $sv.VerticalScrollBarVisibility = 'Auto'
+    $sv.Content = $grid
+    [void]$root.Children.Add($sv)
+    Update-DockAppsGrid
+    # bottom bar
+    $bar = [Windows.Controls.DockPanel]::new()
+    $bar.Margin = '0,10,0,0'
+    $right = [Windows.Controls.StackPanel]::new()
+    $right.Orientation = 'Horizontal'
+    [Windows.Controls.DockPanel]::SetDock($right, 'Right')
+    [void]$right.Children.Add((New-DockAppsRound ([string][char]0xE701) 'Wi-Fi and sound' { Show-DockPanel 'control' | Out-Null }))
+    [void]$right.Children.Add((New-DockAppsRound ([string][char]0xE713) 'Glow settings' { Hide-DockPanel; Start-Glow }))
+    [void]$right.Children.Add((New-DockAppsRound ([string][char]0xE7E8) 'Power' { param($s) Show-DockAppsPowerMenu $s }))
+    [void]$bar.Children.Add($right)
+    $phone = [Windows.Controls.Border]::new()
+    $phone.CornerRadius = 17
+    $phone.Height = 34
+    $phone.HorizontalAlignment = 'Left'
+    $phone.Cursor = 'Hand'
+    $phone.Background = ConvertTo-Brush '#26FFFFFF'
+    $phone.BorderBrush = ConvertTo-Brush '#33FFFFFF'
+    $phone.BorderThickness = 1
+    $ps = [Windows.Controls.StackPanel]::new()
+    $ps.Orientation = 'Horizontal'
+    $ps.Margin = '14,0,16,0'
+    $pg = [Windows.Controls.TextBlock]::new()
+    $pg.Text = [string][char]0xE8EA
+    $pg.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $pg.FontSize = 15
+    $pg.VerticalAlignment = 'Center'
+    $pg.Margin = '0,0,8,0'
+    $pt = [Windows.Controls.TextBlock]::new()
+    $pt.Text = 'Link a phone'
+    $pt.FontSize = 12
+    $pt.VerticalAlignment = 'Center'
+    [void]$ps.Children.Add($pg)
+    [void]$ps.Children.Add($pt)
+    $phone.Child = $ps
+    $phone.Add_MouseEnter({ param($s, $e) $s.Background = ConvertTo-Brush '#40FFFFFF' })
+    $phone.Add_MouseLeave({ param($s, $e) $s.Background = ConvertTo-Brush '#26FFFFFF' })
+    $phone.Add_MouseLeftButtonUp({
+            param($s, $e)
+            $e.Handled = $true
+            if (Test-DockPanel 'phone') { [void](Show-DockPanel 'phone') } else { Set-Status 'Linking a phone is not ready yet.' }
+        })
+    [void]$bar.Children.Add($phone)
+    [void]$root.Children.Add($bar)
+    $tb.Dispatcher.BeginInvoke([Action] { try { [void]$script:DockAppsBox.Focus() } catch { } }, [Windows.Threading.DispatcherPriority]::Input) | Out-Null
+    $root
+}
+Register-DockPanel 'apps' 'New-DockAppsPanel'
 # === End dock panel: apps ==============================================
 #
 #
