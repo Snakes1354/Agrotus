@@ -251,6 +251,19 @@ Step 'Home: big tiles' {
 #
 # === Smoke: lighter glow ===
 
+Step 'Glow itself: memory tile' {
+    $gm = $script:GlowMemoryTile
+    if (-not $gm -or $gm.Tag.Title.Text -ne 'Glow itself') { throw 'the Glow itself tile is missing' }
+    if ($gm.Tag.Sub.Text -notmatch '^Uses \d+ MB$') { throw "tile text: $($gm.Tag.Sub.Text)" }
+    Note "Glow itself: $($gm.Tag.Sub.Text), working set $(Format-GlowMemoryMb (Get-GlowMemoryUse).WorkingSetBytes)"
+    $script:GlowMemoryLastTrim = [datetime]::MinValue
+    Invoke-TileClick $gm
+    if ((Get-Status) -notlike 'Glow now uses*') { throw "status: $(Get-Status)" }
+    Note (Get-Status)
+    if ($gm.Tag.Sub.Text -notmatch '^Uses \d+ MB$') { throw "tile text after: $($gm.Tag.Sub.Text)" }
+    Save-Picture '0l-glow-memory'
+}
+
 # === End smoke: lighter glow ===
 #
 #
