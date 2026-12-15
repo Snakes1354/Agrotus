@@ -5963,6 +5963,7 @@ function New-ClockTile {
     [void]$panel.Children.Add($script:ClockTime)
     [void]$panel.Children.Add($script:ClockDate)
     $tile.Child = $panel
+    $tile.Tag = [pscustomobject]@{ Icon = $null; Title = $script:ClockTime; Sub = $script:ClockDate; Click = {} }
     $tile
 }
 function New-MemoryTile {
