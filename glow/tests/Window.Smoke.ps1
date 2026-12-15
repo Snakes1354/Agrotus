@@ -771,6 +771,41 @@ Step 'dock apps: typing filters the grid and Spotify comes first' {
 #
 #
 # === Smoke: dock panel: control centre ===
+Step 'dock panel: control centre shows its blocks' {
+    $names = 'Get-NetworkWifi', 'Get-NetworkWired', 'Get-NetworkBluetooth', 'Get-NowPlaying', 'Get-SoundVolume', 'Get-SoundBrightness', 'Set-SoundVolume', 'Set-SoundBrightness', 'Set-SoundMute'
+    $real = @{}
+    foreach ($n in $names) { $real[$n] = Get-Item "function:$n" }
+    function script:Get-NetworkWifi { @{ Connected = $true; Ssid = 'Home Wi-Fi'; Signal = 84 } }
+    function script:Get-NetworkWired { $false }
+    function script:Get-NetworkBluetooth { 'on' }
+    function script:Get-NowPlaying { @{ Title = 'Night Drive'; Artist = 'Somebody'; App = 'Player'; Status = 'Playing'; PositionSeconds = 10; LengthSeconds = 200; Art = $null } }
+    function script:Get-SoundVolume { @{ Level = 60; Muted = $false } }
+    function script:Get-SoundBrightness { @{ Level = 40; Source = 'wmi' } }
+    function script:Set-SoundVolume([int]$Level) { $true }
+    function script:Set-SoundBrightness([int]$Level, [string]$Source = 'wmi') { $true }
+    function script:Set-SoundMute([bool]$Muted) { $true }
+    $script:DockPanelKeepOpen = $true
+    try {
+        if (-not (Show-DockPanel 'control')) { throw 'Show-DockPanel said no' }
+        Wait-Ui
+        $c = $script:DockControl
+        if ($c.WifiTitle.Text -ne 'Home Wi-Fi') { throw "wifi: $($c.WifiTitle.Text)" }
+        if ($c.PlayTitle.Text -ne 'Night Drive') { throw "playing: $($c.PlayTitle.Text)" }
+        if ($c.Volume.Level -ne 60 -or $c.Brightness.Level -ne 40) { throw 'slider levels' }
+        Start-DockControlTimer 5
+        Wait-Ui
+        if ($c.TimerBig.Visibility -ne 'Visible') { throw 'the timer should show the time left' }
+        Save-Picture '0r-panel-control' $script:DockPanelHost.Window
+        Stop-DockControlTimer
+        if ($script:DockControlTimer.State -ne 'Idle') { throw 'cancel did not stop the timer' }
+    }
+    finally {
+        foreach ($n in $names) { Set-Item "function:script:$n" $real[$n].ScriptBlock }
+        Stop-DockControlTicker
+        Hide-DockPanel
+        $script:DockPanelKeepOpen = $false
+    }
+}
 # === End smoke: dock panel: control centre ===
 #
 #

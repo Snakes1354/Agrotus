@@ -3185,6 +3185,27 @@ Test 'dock apps: a search shows the best match first' {
 #
 #
 # === Tests: dock panel: control centre ===
+Test 'control panel: slider level from Y, labels and timer text' {
+    Assert ((Get-DockControlLevel 0 150) -eq 100) 'top is full'
+    Assert ((Get-DockControlLevel 150 150) -eq 0) 'bottom is empty'
+    Assert ((Get-DockControlLevel 75 150) -eq 50) 'middle'
+    Assert ((Get-DockControlLevel -20 150) -eq 100 -and (Get-DockControlLevel 400 150) -eq 0) 'clamped'
+    Assert ((Get-DockControlLevelText 'Volume' 40) -eq 'Volume 40%') 'level text'
+    Assert ((Get-DockControlLevelText 'Volume' 40 $true) -eq 'Volume muted') 'muted text'
+    Assert ((Get-DockControlVolumeGlyph 50 $true) -eq [string][char]0xE74F) 'muted glyph'
+    Assert ((Get-DockControlVolumeGlyph 50 $false) -eq [string][char]0xE767) 'speaker glyph'
+    $now = [datetime]'2026-01-01T10:00:00'
+    $t = New-CalendarTimerState
+    $x = Get-DockControlTimerText $t $now
+    Assert (-not $x.Running -and $x.Sub -eq 'Pick a time (minutes)') 'idle timer'
+    Start-CalendarTimerState $t 5 $now
+    $x = Get-DockControlTimerText $t $now.AddSeconds(30)
+    Assert ($x.Running -and $x.Big -eq '04:30' -and $x.Sub -eq '5 minute timer') "running: $($x.Big) $($x.Sub)"
+    $p = Get-DockControlPlayingText $null
+    Assert ($p.Title -eq 'Nothing playing' -and -not $p.Playing) 'nothing playing'
+    $p = Get-DockControlPlayingText @{ Title = 'Song'; Artist = 'Me'; Status = 'Playing' }
+    Assert ($p.Title -eq 'Song' -and $p.Artist -eq 'Me' -and $p.Playing) 'playing'
+}
 # === End tests: dock panel: control centre ===
 #
 #
