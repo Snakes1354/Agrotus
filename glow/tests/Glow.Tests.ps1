@@ -2317,6 +2317,46 @@ Test "Glow's own variables never share a name with a command-line option" {
 #
 # === Tests: glass bubbles ===
 
+
+Test 'bubbles: layout is deterministic, in bounds, sized 12-46' {
+    $a = Get-BubblesLayout -Count 9 -Width 800 -Height 600 -Seed 5
+    $b = Get-BubblesLayout -Count 9 -Width 800 -Height 600 -Seed 5
+    $c = Get-BubblesLayout -Count 9 -Width 800 -Height 600 -Seed 6
+    Assert ($a.Count -eq 9) "count $($a.Count)"
+    Assert (($a | ForEach-Object { "$($_.X),$($_.Y),$($_.Size)" }) -join ';' -eq (($b | ForEach-Object { "$($_.X),$($_.Y),$($_.Size)" }) -join ';')) 'same seed, same bubbles'
+    Assert ($a[0].X -ne $c[0].X -or $a[0].Y -ne $c[0].Y) 'different seed differs'
+    foreach ($x in $a) {
+        Assert ($x.Size -ge 12 -and $x.Size -le 46) "size $($x.Size)"
+        Assert ($x.X -ge 0 -and $x.Y -ge 0 -and ($x.X + $x.Size) -le 800.001 -and ($x.Y + $x.Size) -le 600.001) 'in bounds'
+        Assert ($x.Drift -ge 6 -and $x.Drift -le 14 -and $x.Seconds -ge 6 -and $x.Seconds -le 12) 'drift range'
+    }
+}
+Test 'bubbles: little overlap' {
+    foreach ($seed in 1..5) {
+        $l = Get-BubblesLayout -Count 8 -Width 760 -Height 640 -Seed $seed
+        $overlaps = 0
+        for ($i = 0; $i -lt $l.Count; $i++) { for ($j = $i + 1; $j -lt $l.Count; $j++) {
+                $d = [Math]::Sqrt([Math]::Pow($l[$i].X + $l[$i].Size / 2 - $l[$j].X - $l[$j].Size / 2, 2) + [Math]::Pow($l[$i].Y + $l[$i].Size / 2 - $l[$j].Y - $l[$j].Size / 2, 2))
+                if ($d -lt ($l[$i].Size + $l[$j].Size) / 2) { $overlaps++ }
+            } }
+        Assert ($overlaps -eq 0) "seed $seed has $overlaps overlaps"
+    }
+}
+Test 'bubbles: on by default in Sunset, off in Night, saved choice wins, broken file ignored' {
+    $keep = $script:UiTheme
+    try {
+        if (Test-Path -LiteralPath (Get-BubblesPath)) { Remove-Item -LiteralPath (Get-BubblesPath) }
+        $script:UiTheme = 'sunset'; Assert (Get-BubblesEnabled) 'sunset default on'
+        $script:UiTheme = 'night'; Assert (-not (Get-BubblesEnabled)) 'night default off'
+        Save-BubblesEnabled $true; Assert (Get-BubblesEnabled) 'saved on in night'
+        $script:UiTheme = 'sunset'; Save-BubblesEnabled $false; Assert (-not (Get-BubblesEnabled)) 'saved off in sunset'
+        Set-Content -LiteralPath (Get-BubblesPath) -Value '{ not json'
+        Assert (Get-BubblesEnabled) 'broken file falls back to the theme default'
+        Set-Content -LiteralPath (Get-BubblesPath) -Value '{"enabled":"yes"}'
+        Assert (Get-BubblesEnabled) 'wrong type falls back'
+    }
+    finally { $script:UiTheme = $keep; if (Test-Path -LiteralPath (Get-BubblesPath)) { Remove-Item -LiteralPath (Get-BubblesPath) } }
+}
 # === End tests: glass bubbles ===
 #
 #
