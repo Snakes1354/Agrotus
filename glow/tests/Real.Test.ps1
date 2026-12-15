@@ -399,6 +399,23 @@ Write-Host "        $($r.Text.Trim())"
 #
 #
 # === Real: quick search ===
+Write-Host 'Quick search'
+$qsRun = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+function Get-QsProcess { @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*-QuickSearch start*' -and $_.ProcessId -ne $PID }) }
+$qsRes = Invoke-Glow @('-QuickSearch', 'status')
+Check 'quick search status' ($qsRes.Code -eq 0 -and $qsRes.Text -like '*Quick search is*') $qsRes.Text
+$qsRes = Invoke-Glow @('-QuickSearch', 'on')
+Check 'quick search on' ($qsRes.Code -eq 0 -and $qsRes.Text -like '*Quick search is on*') $qsRes.Text
+Check 'quick search starts at sign-in' ((Get-RegValue $qsRun 'Glow quick search').Exists -and (Get-RegValue $qsRun 'Glow quick search').Value -like '*-QuickSearch start*')
+$qsFound = @()
+for ($qsI = 0; $qsI -lt 16 -and -not $qsFound.Count; $qsI++) { Start-Sleep -Milliseconds 500; $qsFound = @(Get-QsProcess) }
+Check 'quick search process runs' ($qsFound.Count -ge 1) 'no process with -QuickSearch start'
+$qsRes = Invoke-Glow @('-QuickSearch', 'off')
+Check 'quick search off' ($qsRes.Code -eq 0 -and $qsRes.Text -like '*off*') $qsRes.Text
+Check 'quick search sign-in entry removed' (-not (Get-RegValue $qsRun 'Glow quick search').Exists)
+$qsGone = $false
+for ($qsI = 0; $qsI -lt 12 -and -not $qsGone; $qsI++) { Start-Sleep -Milliseconds 500; $qsGone = (@(Get-QsProcess).Count -eq 0) }
+Check 'quick search process stops' $qsGone 'still running'
 
 # === End real: quick search ===
 #

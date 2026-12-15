@@ -2322,6 +2322,116 @@ Test "Glow's own variables never share a name with a command-line option" {
 #
 #
 # === Tests: quick search ===
+function New-QsApp([string]$Name, [string]$Kind = 'App') { [pscustomobject]@{ Name = $Name; Kind = $Kind; Launch = "shell:AppsFolder\$Name" } }
+
+Test 'quick search: keys' {
+    $k = ConvertTo-QuickSearchKey 'Ctrl+Alt+Space'
+    Assert ($k.Mod -eq 3 -and $k.Vk -eq 0x20) "ctrl+alt: $($k.Mod) $($k.Vk)"
+    $k = ConvertTo-QuickSearchKey 'alt + shift + space'
+    Assert ($k.Id -eq 'alt+shift+space' -and $k.Mod -eq 5) 'alt+shift'
+    Assert ((ConvertTo-QuickSearchKey 'alt').Id -eq 'alt+shift+space') 'alt shortcut'
+    Assert ($null -eq (ConvertTo-QuickSearchKey 'win+q')) 'unknown key'
+}
+
+Test 'quick search: junk and dedupe' {
+    foreach ($j in 'Uninstall Foo', 'Foo Help', 'Foo Readme', 'Foo Documentation', 'Microsoft Visual C++ Redistributable', '') { Assert (Test-QuickSearchJunk $j) "junk: $j" }
+    foreach ($ok in 'Spotify', 'Microsoft Edge', 'Discord', 'Helpful Notes') { Assert (-not (Test-QuickSearchJunk $ok)) "not junk: $ok" }
+    $apps = @((New-QsApp 'Portal 2'), (New-QsApp 'Spotify'), (New-QsApp 'Uninstall Spotify'), (New-QsApp 'spotify'))
+    $games = @((New-QsApp 'Portal 2' 'Game'))
+    $m = @(Merge-QuickSearchApps $apps $games)
+    Assert ($m.Count -eq 2) "merged: $($m.Count)"
+    Assert (($m | Where-Object Name -eq 'Portal 2').Kind -eq 'Game') 'a game wins over an app'
+}
+
+Test 'quick search: ranking' {
+    $apps = @((New-QsApp 'Microsoft Sports'), (New-QsApp 'Spotify'), (New-QsApp 'Discord'), (New-QsApp 'Microsoft Edge'), (New-QsApp 'Windows Spotlight'), (New-QsApp 'Cospot'))
+    $r = @(Select-QuickSearchResults -Apps $apps -Query 'spo' -Counts @{})
+    Assert ($r[0].Name -eq 'Spotify') "prefix first: $($r[0].Name)"
+    Assert ($r[1].Name -eq 'Microsoft Sports') "word prefix next: $($r[1].Name)"
+    Assert ($r[-1].Name -eq 'Cospot') "contains last: $($r[-1].Name)"
+    Assert ($r.Count -eq 4) "count $($r.Count)"
+    # Open counts break ties within a group.
+    $r = @(Select-QuickSearchResults -Apps $apps -Query 'spo' -Counts @{ 'windows spotlight' = 5; 'microsoft sports' = 1 })
+    Assert ($r[1].Name -eq 'Windows Spotlight') "counts: $($r[1].Name)"
+    Assert ($r[0].Name -eq 'Spotify') 'a better match beats a higher count'
+    # No more than six.
+    $many = 1..10 | ForEach-Object { New-QsApp "App $_" }
+    Assert (@(Select-QuickSearchResults -Apps $many -Query 'app' -Counts @{}).Count -eq 6) 'six at most'
+    Assert (@(Select-QuickSearchResults -Apps $many -Query 'zzz' -Counts @{}).Count -eq 0) 'no match'
+    # Nothing typed: the ones you open most.
+    $r = @(Select-QuickSearchResults -Apps $apps -Query '' -Counts @{ 'discord' = 3; 'spotify' = 7 })
+    Assert ($r.Count -eq 2 -and $r[0].Name -eq 'Spotify') 'most used first'
+    Assert (@(Select-QuickSearchResults -Apps $apps -Query '' -Counts @{}).Count -eq 0) 'nothing used yet'
+}
+
+Test 'quick search: remembered state and open counts' {
+    Reset-Fake
+    $s = Read-QuickSearchState
+    Assert (-not $s.On -and $s.Key -eq 'ctrl+alt+space' -and -not $s.Error) 'defaults'
+    Add-QuickSearchCount 'Spotify'
+    Add-QuickSearchCount 'Spotify'
+    $s = Read-QuickSearchState
+    Assert ($s.Counts['spotify'] -eq 2) "count $($s.Counts['spotify'])"
+    $s.On = $true; $s.Key = 'alt+shift+space'; $s.Error = 'taken'
+    Save-QuickSearchState $s
+    $s = Read-QuickSearchState
+    Assert ($s.On -and $s.Key -eq 'alt+shift+space' -and $s.Error -eq 'taken' -and $s.Counts['spotify'] -eq 2) 'round trip'
+    Set-Content -LiteralPath (Get-QuickSearchPath) -Value '{ broken'
+    Assert (-not (Read-QuickSearchState).On) 'a broken file reads as the defaults'
+}
+
+Test 'quick search: command line' {
+    Reset-Fake
+    $script:QsCalls = @()
+    function Stop-QuickSearchProcess { $script:QsCalls += 'stop' }
+    function Start-QuickSearchProcess { $script:QsCalls += 'start' }
+    function Test-QuickSearchRunning { $false }
+    function Get-GlowLaunch { param([string]$Arguments) @{ File = 'C:\Glow\Glow.exe'; Arguments = $Arguments } }
+    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $out = @(Invoke-QuickSearchCommand -Action 'on')
+    Assert ($out[-1] -eq 0) "on: $out"
+    Assert ((Read-QuickSearchState).On) 'saved on'
+    $v = Get-RegValue $run 'Glow quick search'
+    Assert ($v.Exists -and $v.Value -like '*-QuickSearch start*') "run value: $($v.Value)"
+    Assert ($script:QsCalls -contains 'start') 'process started'
+    $out = @(Invoke-QuickSearchCommand -Action 'alt')
+    Assert ((Read-QuickSearchState).Key -eq 'alt+shift+space') 'key changed'
+    $out = @(Invoke-QuickSearchCommand -Action 'status')
+    Assert ($out[-1] -eq 0) 'status ok'
+    $script:QsCalls = @()
+    $out = @(Invoke-QuickSearchCommand -Action 'off')
+    Assert ($out[-1] -eq 0 -and -not (Read-QuickSearchState).On) 'off'
+    Assert (-not (Get-RegValue $run 'Glow quick search').Exists) 'run value removed'
+    Assert ($script:QsCalls -contains 'stop' -and $script:QsCalls -notcontains 'start') 'process stopped'
+    $out = @(Invoke-QuickSearchCommand -Action 'nonsense' 3>$null)
+    Assert ($out[-1] -eq 1) 'a bad action fails'
+    Remove-Item function:Stop-QuickSearchProcess, function:Start-QuickSearchProcess, function:Test-QuickSearchRunning, function:Get-GlowLaunch
+}
+
+Test 'quick search: status text and tile text' {
+    Reset-Fake
+    function Test-QuickSearchRunning { $true }
+    Assert ((Format-QuickSearchStatus) -eq 'Quick search is off.') 'off'
+    Save-QuickSearchState @{ On = $true; Key = 'ctrl+alt+space'; Error = ''; Counts = @{} }
+    Assert ((Format-QuickSearchStatus) -eq 'Quick search is on (Ctrl+Alt+Space), running.') (Format-QuickSearchStatus)
+    Assert ((Get-QuickSearchTileText).Sub -eq 'Ctrl+Alt+Space') 'tile shows the key'
+    Save-QuickSearchState @{ On = $true; Key = 'ctrl+alt+space'; Error = 'Another program already uses Ctrl+Alt+Space.'; Counts = @{} }
+    Assert ((Format-QuickSearchStatus) -like '*Another program*') 'error shown'
+    Assert (-not (Get-QuickSearchTileText).On) 'tile not lit on error'
+    Remove-Item function:Test-QuickSearchRunning
+}
+
+Test 'quick search: opening an app counts it' {
+    Reset-Fake
+    $script:QsStarted = @()
+    function Start-Process { param($FilePath, $ArgumentList) $script:QsStarted += "$FilePath $ArgumentList" }
+    Start-QuickSearchApp (New-QsApp 'Spotify')
+    Start-QuickSearchApp ([pscustomobject]@{ Name = 'Portal 2'; Kind = 'Game'; Launch = 'steam://rungameid/620' })
+    Remove-Item function:Start-Process
+    Assert ($script:QsStarted[0] -like 'explorer.exe "shell:AppsFolder\Spotify"') $script:QsStarted[0]
+    Assert ($script:QsStarted[1] -like 'steam://rungameid/620*') $script:QsStarted[1]
+    Assert ((Read-QuickSearchState).Counts['portal 2'] -eq 1) 'counted'
+}
 
 # === End tests: quick search ===
 #
