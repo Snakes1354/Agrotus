@@ -6275,7 +6275,10 @@ function Get-StatusBatteryText($Battery) {
 }
 function Get-StatusBatteryGlyph($Battery) {
     if ($Battery.Charging) { return [string][char]0xE83E }
-    [string][char](0xE850 + [Math]::Min(10, [int][Math]::Floor($Battery.Percent / 10)))
+    $level = [int][Math]::Floor($Battery.Percent / 10)
+    # Battery0..Battery9 are E850..E859; the full battery is E83F.
+    if ($level -ge 10) { return [string][char]0xE83F }
+    [string][char](0xE850 + $level)
 }
 function Get-StatusStorage {
     try {

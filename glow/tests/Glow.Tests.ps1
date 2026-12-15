@@ -2316,7 +2316,7 @@ Test 'status tiles: battery text and glyph' {
     Assert ((Get-StatusBatteryText (& $mk 50 $false $false $false 45)) -eq '45 min left') 'minutes'
     Assert ((Get-StatusBatteryText (& $mk 100 $false $true $false -1)) -eq 'Plugged in') 'plugged'
     Assert ((Get-StatusBatteryGlyph (& $mk 76 $false $false $false 5)) -eq [string][char]0xE857) 'glyph 76%'
-    Assert ((Get-StatusBatteryGlyph (& $mk 100 $false $false $false 5)) -eq [string][char]0xE860) 'glyph 100%'
+    Assert ((Get-StatusBatteryGlyph (& $mk 100 $false $false $false 5)) -eq [string][char]0xE83F) 'glyph 100%'
     Assert ((Get-StatusBatteryGlyph (& $mk 20 $true $true $false 5)) -eq [string][char]0xE83E) 'glyph charging'
 }
 Test 'status tiles: storage text, fraction and warning' {
