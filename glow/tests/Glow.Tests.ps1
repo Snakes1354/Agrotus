@@ -2210,7 +2210,8 @@ Test "Glow's theme: Sunset glass unless you pick Night, and the window XAML swap
     Assert ((Get-GlowTheme) -eq 'night') 'night picked'
     Assert ((Invoke-GlowCommand -Theme 'Sunset glass' 6>$null) -eq 0 -and (Get-GlowTheme) -eq 'sunset') '-Theme by name'
     Assert ((Invoke-GlowCommand -Theme 'pink' 3>$null 6>$null) -eq 1) 'unknown theme'
-    $script:Theme = 'sunset'
+
+    $script:UiTheme = 'sunset'
     try {
         foreach ($glass in $false, $true) {
             $x = Get-WindowXaml -Glass:$glass
@@ -2223,10 +2224,10 @@ Test "Glow's theme: Sunset glass unless you pick Night, and the window XAML swap
         }
         Assert ((Get-WindowXaml -Glass).Contains('#59FF7A30')) 'the page is see-through amber in glass'
         Assert ((Get-ThemeColor '#9a9ab0') -eq '#E8C2AA' -and (Get-ThemeColor '#0078D4') -eq '#0078D4') 'text swaps, Windows accents stay'
-        $script:Theme = 'night'
+        $script:UiTheme = 'night'
         Assert ((Get-WindowXaml).Contains('#7C6CF2') -and (Get-ThemeColor '#9A9AB0') -eq '#9A9AB0') 'Night unchanged'
     }
-    finally { $script:Theme = 'night' }
+    finally { $script:UiTheme = 'night' }
 }
 
 Test 'Sunset glass look: amber taskbar glass, orange accent' {
@@ -2236,6 +2237,16 @@ Test 'Sunset glass look: amber taskbar glass, orange accent' {
     Assert (($script:GlassStrengths | Where-Object Id -eq 'sunset').Name -eq 'Sunset amber') 'strength'
     $j = ConvertTo-TranslucentTBSettings '{}' $script:TtbStyles['sunset'] | ConvertFrom-Json
     Assert ($j.desktop_appearance.accent -eq 'acrylic' -and $j.desktop_appearance.color -eq '#FF6A2A40') "TranslucentTB: $($j.desktop_appearance | Out-String)"
+}
+
+Test "Glow's own variables never share a name with a command-line option" {
+    $file = Join-Path $PSScriptRoot '..\Glow.ps1'
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
+    $params = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+    $clash = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                $n.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.Left.VariablePath.UserPath -like 'script:*' }, $true) |
+        ForEach-Object { $_.Left.VariablePath.UserPath.Substring(7) } | Where-Object { $params -contains $_ } | Select-Object -Unique)
+    Assert (-not $clash) "these would overwrite what you typed on the command line: $($clash -join ', ')"
 }
 
 Write-Host ""

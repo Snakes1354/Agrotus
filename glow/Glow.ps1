@@ -4055,7 +4055,7 @@ function Set-GlassStrength {
 # --- Glow's own theme ----------------------------------------------------------------
 # Night is the dark purple look; Sunset is warm amber glass over your
 # wallpaper. Each Night color is swapped for its Sunset partner.
-$script:Theme = 'night'
+$script:UiTheme = 'night'
 $script:GlowThemes = @(
     [pscustomobject]@{ Id = 'sunset'; Name = 'Sunset glass'; Description = 'Warm amber glass over your own wallpaper.' }
     [pscustomobject]@{ Id = 'night'; Name = 'Night'; Description = 'The dark purple look.' }
@@ -4101,7 +4101,7 @@ function Set-GlowTheme([string]$Theme) {
 }
 # A Night color as the theme shows it.
 function Get-ThemeColor([string]$Color) {
-    if ($script:Theme -ne 'sunset' -or -not $Color) { return $Color }
+    if ($script:UiTheme -ne 'sunset' -or -not $Color) { return $Color }
     $swap = $script:SunsetColors[$Color.ToUpperInvariant()]
     if ($swap) { $swap } else { $Color }
 }
@@ -4184,7 +4184,7 @@ function Enable-GlassBackdrop($Window) {
         }
         if (-not $how) {
             # A light dark tint; Glow's own panels add the rest.
-            $tint = if ($script:Theme -eq 'sunset') { 0x40081238 } else { 0x20150E0E }
+            $tint = if ($script:UiTheme -eq 'sunset') { 0x40081238 } else { 0x20150E0E }
             if ([GlowNative.Win32]::AccentBlur($handle, 3, $tint)) { $how = 'blur' }
         }
         if (-not $how) { return '' }
@@ -4571,7 +4571,7 @@ function Get-WindowXaml {
 </Window>
 '@
     if ($Glass) { $xaml = ConvertTo-GlassXaml $xaml }
-    ConvertTo-ThemeXaml $xaml $script:Theme
+    ConvertTo-ThemeXaml $xaml $script:UiTheme
 }
 
 function ConvertTo-Brush([string]$Color, [switch]$Exact) {
@@ -6048,9 +6048,9 @@ function New-ThemeCard {
     $shell = New-CardShell "Glow's theme" "How Glow itself looks. Sunset glass is warm amber glass over your own wallpaper; Night is the dark purple look. Glow opens again in the new theme. Your Windows look doesn't change: for that, pick the Sunset glass look above."
     $buttons = @()
     foreach ($th in $script:GlowThemes) {
-        $b = New-SmallButton $Window $(if ($th.Id -eq $script:Theme) { "$($th.Name) (now)" } else { $th.Name })
+        $b = New-SmallButton $Window $(if ($th.Id -eq $script:UiTheme) { "$($th.Name) (now)" } else { $th.Name })
         $b.Tag = $th.Id
-        $b.IsEnabled = $th.Id -ne $script:Theme
+        $b.IsEnabled = $th.Id -ne $script:UiTheme
         $b.Add_Click({
                 param($src, $e)
                 try { Set-GlowTheme ([string]$src.Tag); Restart-Glow }
@@ -7119,7 +7119,7 @@ function Initialize-GlowWindow {
         try { if (Initialize-Native) { [void][GlowNative.Win32]::SetCurrentProcessExplicitAppUserModelID($script:AppId) } } catch { }
     }
     $script:GlassUi = Test-GlassWindow
-    $script:Theme = Get-GlowTheme
+    $script:UiTheme = Get-GlowTheme
     Set-GlowJumpList
     $script:Window = [Windows.Markup.XamlReader]::Parse((Get-WindowXaml -Glass:$script:GlassUi))
     $icon = Join-Path (Split-Path -Parent $script:GlowPath) 'Glow.ico'

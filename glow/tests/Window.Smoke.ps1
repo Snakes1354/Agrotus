@@ -171,7 +171,7 @@ function Invoke-TileClick($Tile) {
 
 Step 'Home: big tiles' {
     if ($script:CurrentGroup -ne 'Home' -or $script:HomeCard.Visibility -ne 'Visible') { throw "Glow should open on Home (showing $script:CurrentGroup)" }
-    if ($script:Theme -ne 'sunset') { throw "the theme should be Sunset glass, is $script:Theme" }
+    if ($script:UiTheme -ne 'sunset') { throw "the theme should be Sunset glass, is $script:UiTheme" }
     if ($script:HomeTiles.Count -lt 10) { throw "tiles: $($script:HomeTiles.Count)" }
     if (-not $script:ClockTime.Text) { throw 'the clock should show the time' }
     if ($script:MemoryTileFill.Width -le 0 -or $script:MemoryTile.Tag.Sub.Text -notlike '* in use, *') { throw "memory tile: $($script:MemoryTile.Tag.Sub.Text)" }
@@ -197,10 +197,10 @@ Step "Glow's theme switch" {
     function script:Restart-Glow { $script:SmokeRestarts++ }
     $night.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
     if ((Get-GlowTheme) -ne 'night' -or $script:SmokeRestarts -ne 1) { throw "theme: $(Get-GlowTheme), restarts: $script:SmokeRestarts" }
-    $keep = $script:Theme
-    $script:Theme = 'night'
+    $keep = $script:UiTheme
+    $script:UiTheme = 'night'
     [void][Windows.Markup.XamlReader]::Parse((Get-WindowXaml -Glass:$script:GlassUi))
-    $script:Theme = $keep
+    $script:UiTheme = $keep
     Set-GlowTheme 'sunset'
     Set-Item function:script:Restart-Glow $realRestart
     $script:ThemeCard.BringIntoView()
