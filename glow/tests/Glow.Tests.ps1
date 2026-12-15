@@ -2275,6 +2275,40 @@ Test "Glow's own variables never share a name with a command-line option" {
 #
 # === Tests: network and bluetooth ===
 
+Test 'network: netsh parser' {
+    $ok = "Name : Wi-Fi`n    SSID                   : Salon 5G`n    BSSID                  : aa:bb:cc`n    State                  : connected`n    Signal                 : 84%"
+    $r = ConvertFrom-NetworkNetsh $ok
+    Assert ($r.Connected -and $r.Ssid -eq 'Salon 5G' -and $r.Signal -eq 84) "parsed: $($r | Out-String)"
+    $off = ConvertFrom-NetworkNetsh "    State                  : disconnected`n    SSID : Old"
+    Assert ($off.Present -and -not $off.Connected -and $off.Ssid -eq '') 'disconnected'
+    $none = ConvertFrom-NetworkNetsh 'There is no wireless interface on the system.'
+    Assert (-not $none.Present -and -not $none.Connected) 'no adapter'
+}
+Test 'network: tile text' {
+    $w = Get-NetworkWifiText ([pscustomobject]@{ Connected = $true; Ssid = 'Salon 5G'; Signal = 84 }) $false
+    Assert ($w.Title -eq 'Salon 5G' -and $w.Sub -eq 'Wi-Fi - 84%' -and $w.Lit) 'wifi'
+    $e = Get-NetworkWifiText ([pscustomobject]@{ Connected = $false; Ssid = ''; Signal = 0 }) $true
+    Assert ($e.Title -eq 'Ethernet' -and $e.Sub -eq 'Connected' -and $e.Lit) 'wired'
+    $n = Get-NetworkWifiText ([pscustomobject]@{ Connected = $false; Ssid = ''; Signal = 0 }) $false
+    Assert ($n.Title -eq 'Wi-Fi' -and $n.Sub -eq 'Not connected' -and -not $n.Lit) 'none'
+    Assert ((Get-NetworkBluetoothText 'on').Sub -eq 'On' -and (Get-NetworkBluetoothText 'off').Sub -eq 'Off' -and (Get-NetworkBluetoothText 'none').Sub -eq 'Not on this PC') 'bt text'
+}
+Test 'network: -Bluetooth command' {
+    $script:NetSet = @()
+    function Get-NetworkWifi { [pscustomobject]@{ Present = $true; Connected = $true; Ssid = 'Salon 5G'; Signal = 84 } }
+    function Get-NetworkBluetooth { 'off' }
+    function Set-NetworkBluetooth([bool]$On) { $script:NetSet += $On; $true }
+    $out = & { Invoke-NetworkCommand -Bluetooth 'status' } 6>&1 | Out-String
+    Assert ($out -match 'Wi-Fi: Salon 5G \(84%\)' -and $out -match 'Bluetooth: off') "status: $out"
+    $res = @(Invoke-NetworkCommand -Bluetooth 'on' 6>$null)
+    Assert ($res[-1] -eq 0 -and $script:NetSet[-1] -eq $true) 'on'
+    $bad = @(Invoke-NetworkCommand -Bluetooth 'sideways' 3>$null 6>$null)
+    Assert ($bad[-1] -eq 1) 'bad word'
+    function Get-NetworkBluetooth { 'none' }
+    $none = @(Invoke-NetworkCommand -Bluetooth 'on' 3>$null 6>$null)
+    Assert ($none[-1] -eq 1) 'no bluetooth'
+}
+
 # === End tests: network and bluetooth ===
 #
 #

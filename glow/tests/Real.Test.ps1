@@ -352,6 +352,10 @@ Write-Host "        $($r.Text.Trim())"
 #
 # === Real: network and bluetooth ===
 
+Write-Host 'Network and Bluetooth'
+$netRes = Invoke-Glow @('-Bluetooth', 'status')
+Check 'network: -Bluetooth status answers' (($netRes.Code -eq 0 -or $netRes.Code -eq 1) -and $netRes.Text -match 'Wi-Fi:' -and $netRes.Text -match 'Bluetooth:') "code $($netRes.Code): $($netRes.Text)"
+
 # === End real: network and bluetooth ===
 #
 #
