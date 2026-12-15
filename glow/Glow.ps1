@@ -6121,7 +6121,19 @@ function New-HomeCard {
         Set-Status 'The taskbar restarted.'
     }
     $tiles += New-Tile ([string][char]0xE790) 'Looks' 'Sunset glass and more' { Show-Card 'Looks' $null }
-    foreach ($t in $tiles) { [void]$wrap.Children.Add($t) }
+    # Every tile gets a Tag with Icon, Title, Sub and Click, so code that looks tiles up by title works on all of them.
+    $tiles = @($tiles | Where-Object { $_ -is [Windows.UIElement] })
+    foreach ($t in $tiles) {
+        if ($null -eq $t.Tag) { $t.Tag = [pscustomobject]@{ Icon = $null; Title = [Windows.Controls.TextBlock]::new(); Sub = [Windows.Controls.TextBlock]::new(); Click = {} } }
+        elseif ($t.Tag -is [pscustomobject]) {
+            foreach ($name in 'Icon', 'Title', 'Sub', 'Click') {
+                if (-not $t.Tag.PSObject.Properties[$name]) { $t.Tag | Add-Member -NotePropertyName $name -NotePropertyValue $null }
+            }
+            # A tile without its own title or sub line gets a blank one that is not shown.
+            foreach ($name in 'Title', 'Sub') { if ($null -eq $t.Tag.$name) { $t.Tag.$name = [Windows.Controls.TextBlock]::new() } }
+        }
+        [void]$wrap.Children.Add($t)
+    }
     $script:HomeTiles = $tiles
     $timer = [Windows.Threading.DispatcherTimer]::new()
     $timer.Interval = [TimeSpan]::FromSeconds(5)

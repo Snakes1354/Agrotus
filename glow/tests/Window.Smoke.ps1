@@ -689,7 +689,7 @@ Step 'Home layout: hide, move, reset' {
     if ($dark.ContextMenu.Items.Count -ne 4) { throw 'the tile should have a 4 item menu' }
     Invoke-HomeLayoutAction 'Dark mode' 'Hide'
     Wait-Ui
-    if ($dark.Visibility -ne 'Collapsed') { throw 'Dark mode should be hidden' }
+    if ($dark.Visibility -ne 'Collapsed') { throw "Dark mode should be hidden. Status: $($script:StatusText.Text)" }
     if (-not (Test-Path (Get-HomeLayoutPath)) -or (Get-Content (Get-HomeLayoutPath) -Raw) -notlike '*Dark mode*') { throw 'the layout was not saved' }
     Invoke-HomeLayoutAction 'Use less' 'Start'
     Wait-Ui
