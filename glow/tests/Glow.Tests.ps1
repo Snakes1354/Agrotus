@@ -3245,6 +3245,25 @@ Test 'dock calendar: titles and week line' {
 #
 #
 # === Tests: dock panel: discord ===
+Test 'dock discord: in a call from mic entries, timer and button text' {
+    $e = @([pscustomobject]@{ Path = 'C:\Users\a\Discord\Discord.exe'; Start = 133000000000000000L; Stop = 0L },
+        [pscustomobject]@{ Path = 'C:\x\other.exe'; Start = 133000000000000500L; Stop = 0L })
+    $r = Test-DockDiscordInCall $e
+    Assert ($r.InCall -and $r.Start -eq 133000000000000000L) 'in a call'
+    Assert (-not (Test-DockDiscordInCall @([pscustomobject]@{ Path = 'Discord.exe'; Start = 5L; Stop = 9L })).InCall) 'stopped means no call'
+    Assert (-not (Test-DockDiscordInCall @()).InCall) 'no entries'
+    Assert ((Format-DockDiscordTimer 754) -eq '12:34') 'mm:ss'
+    Assert ((Format-DockDiscordTimer 3723) -eq '1:02:03') 'hours'
+    Assert ((Format-DockDiscordTimer -5) -eq '00:00') 'never negative'
+    Assert ((Get-DockDiscordCallTime 1000L (1000L + 754 * 10000000L)) -eq '12:34') 'from filetime'
+    Assert ((Get-DockDiscordMuteLook $true).Label -eq 'Mic muted' -and (Get-DockDiscordMuteLook $true).Fill -eq '#E5484D') 'muted look'
+    Assert ((Get-DockDiscordMuteLook $false).Label -eq 'Mute mic') 'unmuted look'
+    Assert ((Get-DockDiscordLevelFromX 85 170) -eq 50 -and (Get-DockDiscordLevelFromX -4 170) -eq 0 -and (Get-DockDiscordLevelFromX 999 170) -eq 100) 'slider'
+    Assert ((Get-DockDiscordHeaderText $false $false '') -eq 'Not running') 'not running'
+    Assert ((Get-DockDiscordHeaderText $true $false '') -eq 'Open, not in a call') 'open'
+    Assert ((Get-DockDiscordHeaderText $true $true '12:34') -eq '12:34') 'timer'
+    Assert ($script:DockPanels.Contains('discord')) 'registered'
+}
 # === End tests: dock panel: discord ===
 #
 #

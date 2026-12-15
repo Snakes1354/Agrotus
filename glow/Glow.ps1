@@ -8468,6 +8468,1908 @@ function New-MicTile {
     $script:MicMuted = $false
 
     # Setting the level from a mouse position or the wheel.
+    $track.Add_MouseLeftButtonDown({ param($s, $e) $script:DockDiscordDragging = $true; [void]$s.CaptureMouse(); Set-DockDiscordLevelFromMouse $e })
+    $track.Add_MouseMove({ param($s, $e) if ($script:DockDiscordDragging) { Set-DockDiscordLevelFromMouse $e } })
+    $track.Add_MouseLeftButtonUp({
+            param($src, $e)
+            try {
+                $s = $script:SoundSliders[$src.Tag]
+                if (-not $s.Dragging) { return }
+                $s.Dragging = $false
+                $src.ReleaseMouseCapture()
+                Set-SoundSliderLevel $s (Get-SoundLevelFromY $e.GetPosition($src).Y $src.Height) $true
+            }
+            catch { Set-Status $_.Exception.Message }
+        })
+    $tile.Add_MouseWheel({
+            param($src, $e)
+            try {
+                $s = $script:SoundSliders[$src.Child.Children[2].Tag]
+                if (-not $s.Available) { return }
+                $step = 5 * [Math]::Sign($e.Delta)
+                Set-SoundSliderLevel $s ([Math]::Max(0, [Math]::Min(100, $s.Level + $step))) $true
+                $e.Handled = $true
+            }
+            catch { Set-Status $_.Exception.Message }
+        })
+    if ($Key -eq 'volume') {
+        # The speaker toggles mute; it must not start a drag.
+        $icon.Cursor = 'Hand'
+        $icon.Tag = 'volume'
+        $icon.Add_MouseLeftButtonDown({
+                param($src, $e)
+                $e.Handled = $true
+                try {
+                    $s = $script:SoundSliders['volume']
+                    if (-not $s.Available) { return }
+                    $want = -not $s.Muted
+                    if (-not (Set-SoundMute $want)) { Set-Status "Windows wouldn't change the volume."; return }
+                    $s.Muted = $want
+                    Show-SoundSlider $s
+                }
+                catch { Set-Status $_.Exception.Message }
+            })
+        $icon.Add_MouseLeftButtonUp({ param($src, $e) $e.Handled = $true })
+    }
+    $tile
+}
+
+# Redraws a slider from its level.
+function Show-SoundSlider($S) {
+    $S.Fill.Height = [Math]::Round($script:SoundTrackHeight * $S.Level / 100)
+    $S.Pct.Text = if ($S.Available) { "$($S.Level)%" } else { '--' }
+    if ($S.Key -eq 'volume') {
+        $S.Icon.Text = if ($S.Muted -or $S.Level -eq 0) { [string][char]0xE74F } else { [string][char]0xE767 }
+        if ($S.Muted -and $S.Available) { $S.Fill.Opacity = 0.45 } else { $S.Fill.Opacity = 1 }
+    }
+    $S.Note.Visibility = if ($S.Available) { 'Collapsed' } else { 'Visible' }
+    $S.Fill.Visibility = if ($S.Available) { 'Visible' } else { 'Collapsed' }
+    $S.Tile.Opacity = if ($S.Available) { 1 } else { 0.55 }
+    $S.Tile.Cursor = if ($S.Available) { 'Hand' } else { 'Arrow' }
+}
+
+# Moves a slider and, if it isn't too soon after the last time, tells Windows.
+function Set-SoundSliderLevel($S, [int]$Level, [bool]$Final) {
+    $S.Level = $Level
+    if ($S.Key -eq 'volume' -and $Level -gt 0) { $S.Muted = $false }
+    Show-SoundSlider $S
+    $gap = if ($S.Key -eq 'volume') { 60 } else { 250 }
+    if (-not $Final -and $S.Last.ElapsedMilliseconds -lt $gap) { $S.Pending = $true; return }
+    $S.Last.Restart()
+    $S.Pending = $false
+    if ($S.Key -eq 'volume') {
+        $wasMuted = $false
+        if (-not (Set-SoundVolume $Level)) { Set-Status "Windows wouldn't change the volume."; return }
+        if ($Level -gt 0) { [void](Set-SoundMute $false) }
+    }
+    else {
+        if (-not (Set-SoundBrightness $Level $S.Source)) { Set-Status "Windows wouldn't change the brightness." }
+    }
+}
+
+function New-SoundTiles {
+    @((New-SoundSlider 'volume' 'Volume'), (New-SoundSlider 'brightness' 'Brightness'))
+}
+
+# Reads both levels again (every few seconds), unless one is being dragged.
+function Update-SoundTiles {
+    if (-not $script:SoundSliders.ContainsKey('volume')) { return }
+    $v = $script:SoundSliders['volume']
+    if (-not $v.Dragging) {
+        $now = Get-SoundVolume
+        if ($now) { $v.Available = $true; $v.Level = [int]$now.Level; $v.Muted = [bool]$now.Muted } else { $v.Available = $false; $v.Level = 0 }
+        Show-SoundSlider $v
+        if (-not $now) { $v.Note.Text = 'No sound device found' }
+    }
+    $b = $script:SoundSliders['brightness']
+    if (-not $b.Dragging) {
+        $now = Get-SoundBrightness
+        if ($now) { $b.Available = $true; $b.Level = [int]$now.Level; $b.Source = [string]$now.Source } else { $b.Available = $false; $b.Level = 0 }
+        Show-SoundSlider $b
+    }
+}
+
+# === End widget: volume and brightness =============================================
+#
+#
+#
+# === Widget: now playing (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# Media keys as a fallback when Windows won't tell us about the player.
+$script:NowPlayingSource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace GlowNowPlaying {
+    public static class Keys {
+        [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+        public static void Press(byte vk) {
+            keybd_event(vk, 0, 0, UIntPtr.Zero);
+            keybd_event(vk, 0, 2, UIntPtr.Zero);
+        }
+    }
+}
+'@
+function Initialize-NowPlayingNative {
+    if ('GlowNowPlaying.Keys' -as [type]) { return $true }
+    if ($env:OS -ne 'Windows_NT') { return $false }
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:NowPlayingSource))[0..5] | ForEach-Object { $_.ToString('x2') })
+        $dll = Join-Path $script:DataDir "GlowNowPlaying-$hash.dll"
+        if (-not (Test-Path -LiteralPath $dll)) {
+            if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+            Add-Type -TypeDefinition $script:NowPlayingSource -OutputAssembly $dll -OutputType Library
+        }
+        if (-not ('GlowNowPlaying.Keys' -as [type])) { Add-Type -Path $dll }
+        return $true
+    }
+    catch {
+        try { Add-Type -TypeDefinition $script:NowPlayingSource; return $true } catch { return $false }
+    }
+}
+
+# "Spotify.exe", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify" -> "Spotify".
+function Get-NowPlayingAppName([string]$AppId) {
+    if (-not $AppId) { return '' }
+    $known = @(
+        @('spotify', 'Spotify'), @('msedge', 'Edge'), @('chrome', 'Chrome'), @('firefox', 'Firefox'), @('brave', 'Brave'),
+        @('opera', 'Opera'), @('vivaldi', 'Vivaldi'), @('zunemusic', 'Media Player'), @('media.player', 'Media Player'),
+        @('zunevideo', 'Movies & TV'), @('itunes', 'iTunes'), @('vlc', 'VLC'), @('foobar', 'foobar2000'),
+        @('musicbee', 'MusicBee'), @('tidal', 'TIDAL'), @('deezer', 'Deezer'), @('amazonmusic', 'Amazon Music'),
+        @('applemusic', 'Apple Music'), @('groove', 'Groove Music'), @('youtube', 'YouTube'))
+    $low = $AppId.ToLowerInvariant()
+    foreach ($k in $known) { if ($low.Contains($k[0])) { return $k[1] } }
+    $name = $AppId
+    if ($name.Contains('!')) { $name = $name.Substring($name.LastIndexOf('!') + 1) }
+    $name = $name -replace '\.exe$', ''
+    if ($name.Contains('.')) { $name = $name.Substring($name.LastIndexOf('.') + 1) }
+    if (-not $name) { return '' }
+    $name.Substring(0, 1).ToUpperInvariant() + $name.Substring(1)
+}
+function Format-NowPlayingTime([double]$Seconds) {
+    if ($Seconds -lt 0 -or [double]::IsNaN($Seconds) -or [double]::IsInfinity($Seconds)) { $Seconds = 0 }
+    $s = [int][Math]::Floor($Seconds)
+    if ($s -ge 3600) { return '{0}:{1:00}:{2:00}' -f [Math]::Floor($s / 3600), [Math]::Floor(($s % 3600) / 60), ($s % 60) }
+    '{0}:{1:00}' -f [Math]::Floor($s / 60), ($s % 60)
+}
+function Get-NowPlayingProgress([double]$Position, [double]$Length) {
+    if ($Length -le 0) { return 0.0 }
+    [Math]::Max(0.0, [Math]::Min(1.0, $Position / $Length))
+}
+# What the status command says.
+function Get-NowPlayingSummary($Now) {
+    if (-not $Now -or -not $Now.Title) { return 'Nothing is playing.' }
+    $text = $Now.Title
+    if ($Now.Artist) { $text += " - $($Now.Artist)" }
+    if ($Now.App) { $text += " ($($Now.App))" }
+    $word = if ($Now.Status -eq 'Playing') { 'Playing' } else { 'Paused' }
+    "${word}: $text"
+}
+# Turns a typed action into one we know, or $null.
+function ConvertTo-NowPlayingAction([string]$Action) {
+    $a = ([string]$Action).Trim().ToLowerInvariant() -replace '[\s_-]', ''
+    switch ($a) {
+        { $_ -in 'playpause', 'toggle' } { return 'playpause' }
+        { $_ -in 'play', 'pause', 'next', 'previous', 'status' } { return $a }
+        { $_ -in 'prev', 'back' } { return 'previous' }
+        { $_ -in 'skip', 'forward' } { return 'next' }
+    }
+    $null
+}
+
+# Waits for a Windows async call (works from Windows PowerShell 5.1).
+function Wait-NowPlayingAsync($Operation, [Type]$ResultType) {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $method = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+    $task = $method.MakeGenericMethod($ResultType).Invoke($null, @($Operation))
+    if (-not $task.Wait(1500)) { throw 'Windows took too long to answer.' }
+    $task.Result
+}
+function Get-NowPlayingSession {
+    $mgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+    $mgr = Wait-NowPlayingAsync ($mgrType::RequestAsync()) $mgrType
+    if ($mgr) { $mgr.GetCurrentSession() }
+}
+function Get-NowPlayingArt($Props) {
+    if (-not $Props.Thumbnail) { return $null }
+    $key = "$($Props.Title)|$($Props.Artist)"
+    if ($script:NowPlayingArtKey -eq $key) { return $script:NowPlayingArtImage }
+    $script:NowPlayingArtKey = $key
+    $script:NowPlayingArtImage = $null
+    try {
+        $rasType = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime]
+        $ras = Wait-NowPlayingAsync ($Props.Thumbnail.OpenReadAsync()) $rasType
+        $stream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($ras)
+        $mem = [IO.MemoryStream]::new()
+        $stream.CopyTo($mem)
+        $mem.Position = 0
+        if ($mem.Length -gt 0) {
+            $img = [Windows.Media.Imaging.BitmapImage]::new()
+            $img.BeginInit()
+            $img.CacheOption = 'OnLoad'
+            $img.StreamSource = $mem
+            $img.EndInit()
+            $img.Freeze()
+            $script:NowPlayingArtImage = $img
+        }
+    }
+    catch { Write-Verbose "No cover art: $($_.Exception.Message)" }
+    $script:NowPlayingArtImage
+}
+# What is playing now: @{Title;Artist;App;Status;PositionSeconds;LengthSeconds;Art}, or $null.
+function Get-NowPlaying {
+    if ($env:OS -ne 'Windows_NT') { return $null }
+    try {
+        $session = Get-NowPlayingSession
+        if (-not $session) { return $null }
+        $propType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
+        $props = Wait-NowPlayingAsync ($session.TryGetMediaPropertiesAsync()) $propType
+        $status = [string]$session.GetPlaybackInfo().PlaybackStatus
+        $pos = 0.0
+        $len = 0.0
+        try {
+            $tl = $session.GetTimelineProperties()
+            $pos = $tl.Position.TotalSeconds
+            $len = $tl.EndTime.TotalSeconds - $tl.StartTime.TotalSeconds
+            if ($status -eq 'Playing') {
+                $pos += [Math]::Max(0, ([DateTimeOffset]::Now - $tl.LastUpdatedTime).TotalSeconds)
+            }
+        }
+        catch { }
+        if ($len -gt 0 -and $pos -gt $len) { $pos = $len }
+        @{
+            Title = [string]$props.Title; Artist = [string]$props.Artist
+            App = Get-NowPlayingAppName ([string]$session.SourceAppUserModelId)
+            Status = $status; PositionSeconds = $pos; LengthSeconds = $len; Art = (Get-NowPlayingArt $props)
+        }
+    }
+    catch { Write-Verbose "Now playing: $($_.Exception.Message)"; $null }
+}
+# Sends playpause/play/pause/next/previous to the player. Returns $true if sent.
+function Send-NowPlayingAction([string]$Action) {
+    if ($env:OS -ne 'Windows_NT') { return $false }
+    try {
+        $session = Get-NowPlayingSession
+        if ($session) {
+            $op = switch ($Action) {
+                'playpause' { $session.TryTogglePlayPauseAsync() }
+                'play' { $session.TryPlayAsync() }
+                'pause' { $session.TryPauseAsync() }
+                'next' { $session.TrySkipNextAsync() }
+                'previous' { $session.TrySkipPreviousAsync() }
+            }
+            if ($op) { [void](Wait-NowPlayingAsync $op ([bool])); return $true }
+        }
+    }
+    catch { Write-Verbose "Media session failed: $($_.Exception.Message)" }
+    # No player Windows can talk to: press the keyboard media keys instead.
+    try {
+        if (-not (Initialize-NowPlayingNative)) { return $false }
+        $vk = switch ($Action) { 'next' { 0xB0 } 'previous' { 0xB1 } default { 0xB3 } }
+        [GlowNowPlaying.Keys]::Press([byte]$vk)
+        return $true
+    }
+    catch { return $false }
+}
+function Invoke-MediaCommand([string]$Action) {
+    $act = ConvertTo-NowPlayingAction $Action
+    if (-not $act) {
+        Write-Warning "Unknown media action '$Action'. Use playpause, play, pause, next, previous or status."
+        return 1
+    }
+    if ($act -eq 'status') {
+        Write-Host (Get-NowPlayingSummary (Get-NowPlaying))
+        return 0
+    }
+    if (-not (Send-NowPlayingAction $act)) {
+        Write-Warning "Couldn't send '$act' to the media player."
+        return 1
+    }
+    Write-Host "Sent: $act."
+    return 0
+}
+
+# --- The tile ---
+function New-NowPlayingText([double]$Size, [string]$Color, [string]$Weight) {
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.FontSize = $Size
+    $t.TextTrimming = 'CharacterEllipsis'
+    if ($Color) { $t.Foreground = ConvertTo-Brush $Color }
+    if ($Weight) { $t.FontWeight = $Weight }
+    $t
+}
+function New-NowPlayingButton([string]$Glyph, [double]$Size, [bool]$Solid, [string]$Action) {
+    $b = [Windows.Controls.Border]::new()
+    $b.Width = $Size
+    $b.Height = $Size
+    $b.CornerRadius = $Size / 2
+    $b.Margin = '8,0'
+    $b.Cursor = 'Hand'
+    $b.Background = if ($Solid) { ConvertTo-Brush '#F0F0F7' } else { ConvertTo-Brush '#00FFFFFF' }
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = $Glyph
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = $(if ($Solid) { 22 } else { 18 })
+    $g.Foreground = if ($Solid) { ConvertTo-Brush '#1B1B26' } else { ConvertTo-Brush '#FFFFFF' }
+    $g.HorizontalAlignment = 'Center'
+    $g.VerticalAlignment = 'Center'
+    $b.Child = $g
+    $b.Tag = $Action
+    $b.Add_MouseLeftButtonUp({
+            param($src, $e)
+            $e.Handled = $true
+            Invoke-NowPlayingButton ([string]$src.Tag)
+        })
+    $b
+}
+function Invoke-NowPlayingButton([string]$Action) {
+    try {
+        if (-not (Send-NowPlayingAction $Action)) { Set-Status "Couldn't reach the media player."; return }
+        $ui = $script:NowPlayingUi
+        # Show the change at once; the next check confirms it.
+        if ($Action -eq 'playpause' -and $ui.State) {
+            $ui.State.Status = $(if ($ui.State.Status -eq 'Playing') { 'Paused' } else { 'Playing' })
+            Set-NowPlayingView $ui.State
+        }
+        $timer = [Windows.Threading.DispatcherTimer]::new()
+        $timer.Interval = [TimeSpan]::FromMilliseconds(700)
+        $timer.Add_Tick({ param($src, $e) $src.Stop(); try { Update-NowPlayingTile } catch { } })
+        $timer.Start()
+    }
+    catch { Set-Status $_.Exception.Message }
+}
+function New-NowPlayingTile {
+    $tile = New-TileShell 2
+    $tile.Height = 276
+    $ui = @{ State = $null; Fetched = [DateTime]::Now }
+    $root = [Windows.Controls.StackPanel]::new()
+
+    $top = [Windows.Controls.Grid]::new()
+    $c1 = [Windows.Controls.ColumnDefinition]::new()
+    $c1.Width = 110
+    $c2 = [Windows.Controls.ColumnDefinition]::new()
+    $c2.Width = '*'
+    [void]$top.ColumnDefinitions.Add($c1)
+    [void]$top.ColumnDefinitions.Add($c2)
+    $artBox = [Windows.Controls.Border]::new()
+    $artBox.Width = 110
+    $artBox.Height = 110
+    $artBox.CornerRadius = 14
+    $artBox.Background = ConvertTo-Brush '#26FFFFFF'
+    $artBox.ClipToBounds = $true
+    $ui.ArtGlyph = [Windows.Controls.TextBlock]::new()
+    $ui.ArtGlyph.Text = [string][char]0xE8D6
+    $ui.ArtGlyph.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $ui.ArtGlyph.FontSize = 40
+    $ui.ArtGlyph.Foreground = ConvertTo-Brush '#9A9AB0'
+    $ui.ArtGlyph.HorizontalAlignment = 'Center'
+    $ui.ArtGlyph.VerticalAlignment = 'Center'
+    $ui.ArtImage = [Windows.Controls.Image]::new()
+    $ui.ArtImage.Stretch = 'UniformToFill'
+    $ui.ArtImage.Visibility = 'Collapsed'
+    $artGrid = [Windows.Controls.Grid]::new()
+    [void]$artGrid.Children.Add($ui.ArtGlyph)
+    [void]$artGrid.Children.Add($ui.ArtImage)
+    $artBox.Child = $artGrid
+    [Windows.Controls.Grid]::SetColumn($artBox, 0)
+    [void]$top.Children.Add($artBox)
+    $texts = [Windows.Controls.StackPanel]::new()
+    $texts.Margin = '12,2,0,0'
+    $ui.Title = New-NowPlayingText 15 '' 'Bold'
+    $ui.Title.TextWrapping = 'Wrap'
+    $ui.Title.TextTrimming = 'None'
+    $ui.Title.MaxHeight = 40
+    $ui.Artist = New-NowPlayingText 13 '#9A9AB0' ''
+    $ui.Artist.Margin = '0,2,0,0'
+    $ui.App = New-NowPlayingText 11 '#7E7E96' ''
+    $ui.App.Margin = '0,6,0,0'
+    foreach ($x in @($ui.Title, $ui.Artist, $ui.App)) { [void]$texts.Children.Add($x) }
+    [Windows.Controls.Grid]::SetColumn($texts, 1)
+    [void]$top.Children.Add($texts)
+    [void]$root.Children.Add($top)
+
+    $ui.TrackWidth = $tile.Width - 34
+    $track = [Windows.Controls.Border]::new()
+    $track.Height = 6
+    $track.CornerRadius = 3
+    $track.Margin = '0,18,0,0'
+    $track.Background = ConvertTo-Brush '#26FFFFFF'
+    $ui.Fill = [Windows.Controls.Border]::new()
+    $ui.Fill.CornerRadius = 3
+    $ui.Fill.HorizontalAlignment = 'Left'
+    $ui.Fill.Width = 0
+    $ui.Fill.Background = ConvertTo-Brush '#F0F0F7'
+    $track.Child = $ui.Fill
+    [void]$root.Children.Add($track)
+
+    $times = [Windows.Controls.Grid]::new()
+    $times.Margin = '0,4,0,0'
+    $ui.Elapsed = New-NowPlayingText 11 '#7E7E96' ''
+    $ui.Total = New-NowPlayingText 11 '#7E7E96' ''
+    $ui.Total.HorizontalAlignment = 'Right'
+    [void]$times.Children.Add($ui.Elapsed)
+    [void]$times.Children.Add($ui.Total)
+    [void]$root.Children.Add($times)
+
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $row.HorizontalAlignment = 'Center'
+    $row.Margin = '0,8,0,0'
+    [void]$row.Children.Add((New-NowPlayingButton ([string][char]0xE892) 40 $false 'previous'))
+    $ui.PlayButton = New-NowPlayingButton ([string][char]0xE768) 54 $true 'playpause'
+    [void]$row.Children.Add($ui.PlayButton)
+    [void]$row.Children.Add((New-NowPlayingButton ([string][char]0xE893) 40 $false 'next'))
+    [void]$root.Children.Add($row)
+
+    $tile.Child = $root
+    $tile.Tag = [pscustomobject]@{ Icon = $null; Title = $ui.Title; Sub = $ui.Artist; Click = {} }
+    $script:NowPlayingUi = $ui
+    $script:NowPlayingTile = $tile
+    Set-NowPlayingView $null
+    # Moves the bar once a second without asking Windows anything.
+    $timer = [Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval = [TimeSpan]::FromSeconds(1)
+    $timer.Add_Tick({
+            if ($script:CurrentGroup -eq 'Home' -and $script:Window.IsVisible) { try { Update-NowPlayingProgress } catch { } }
+        })
+    $timer.Start()
+    $script:NowPlayingTimer = $timer
+    $tile
+}
+# Shows what Get-NowPlaying returned (or $null for nothing).
+function Set-NowPlayingView($Now) {
+    $ui = $script:NowPlayingUi
+    if (-not $ui) { return }
+    $ui.State = $Now
+    $ui.Fetched = [DateTime]::Now
+    $has = [bool]($Now -and $Now.Title)
+    if ($has) {
+        $ui.Title.Text = $Now.Title
+        $ui.Artist.Text = $Now.Artist
+        $ui.App.Text = $Now.App
+        $ui.PlayButton.Child.Text = $(if ($Now.Status -eq 'Playing') { [string][char]0xE769 } else { [string][char]0xE768 })
+        if ($Now.Art) {
+            $ui.ArtImage.Source = $Now.Art
+            $ui.ArtImage.Visibility = 'Visible'
+            $ui.ArtGlyph.Visibility = 'Collapsed'
+        }
+        else {
+            $ui.ArtImage.Visibility = 'Collapsed'
+            $ui.ArtGlyph.Visibility = 'Visible'
+        }
+    }
+    else {
+        $ui.Title.Text = 'Nothing playing'
+        $ui.Artist.Text = 'Play something in Spotify, YouTube or any music app'
+        $ui.Artist.TextWrapping = 'Wrap'
+        $ui.Artist.TextTrimming = 'None'
+        $ui.App.Text = ''
+        $ui.PlayButton.Child.Text = [string][char]0xE768
+        $ui.ArtImage.Visibility = 'Collapsed'
+        $ui.ArtGlyph.Visibility = 'Visible'
+    }
+    if ($has) { $ui.Artist.TextWrapping = 'NoWrap'; $ui.Artist.TextTrimming = 'CharacterEllipsis' }
+    Update-NowPlayingProgress
+}
+function Update-NowPlayingProgress {
+    $ui = $script:NowPlayingUi
+    if (-not $ui) { return }
+    $n = $ui.State
+    if (-not $n -or -not $n.Title) {
+        $ui.Fill.Width = 0
+        $ui.Elapsed.Text = ''
+        $ui.Total.Text = ''
+        return
+    }
+    $pos = [double]$n.PositionSeconds
+    if ($n.Status -eq 'Playing') { $pos += ([DateTime]::Now - $ui.Fetched).TotalSeconds }
+    $len = [double]$n.LengthSeconds
+    if ($len -gt 0 -and $pos -gt $len) { $pos = $len }
+    $ui.Fill.Width = [Math]::Round($ui.TrackWidth * (Get-NowPlayingProgress $pos $len))
+    $ui.Elapsed.Text = Format-NowPlayingTime $pos
+    $ui.Total.Text = $(if ($len -gt 0) { Format-NowPlayingTime $len } else { '' })
+}
+function Update-NowPlayingTile {
+    if (-not $script:NowPlayingUi) { return }
+    Set-NowPlayingView (Get-NowPlaying)
+}
+# === End widget: now playing =============================================
+#
+#
+#
+# === Widget: calendar and timer (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+# Two tiles for Home: a month calendar and a timer. The date and timer maths
+# is plain PowerShell (testable anywhere); only the alarm touches Windows.
+$script:CalendarMonth = $null      # first day of the month on show
+$script:CalendarToday = $null      # the date "today" was last drawn for
+$script:CalendarCells = @()
+$script:CalendarAlarmTimer = $null
+$script:CalendarNativeSource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace GlowCalendar {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FLASHWINFO {
+        public uint cbSize; public IntPtr hwnd; public uint dwFlags; public uint uCount; public uint dwTimeout;
+    }
+    public static class Win32 {
+        [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FLASHWINFO pwfi);
+        // Flashes the taskbar button until the window is used (or 5 times).
+        public static void Flash(IntPtr hwnd) {
+            FLASHWINFO f = new FLASHWINFO();
+            f.cbSize = (uint)Marshal.SizeOf(typeof(FLASHWINFO));
+            f.hwnd = hwnd; f.dwFlags = 3 | 12; f.uCount = 5; f.dwTimeout = 0;
+            FlashWindowEx(ref f);
+        }
+    }
+}
+'@
+
+# --- Pure logic -------------------------------------------------------------------
+# 42 days (6 weeks) for the month holding $Month, starting on weekday $FirstDay
+# (0 = Sunday ... 6 = Saturday).
+function Get-CalendarMonthGrid([datetime]$Month, [int]$FirstDay, [datetime]$Today) {
+    $first = [datetime]::new($Month.Year, $Month.Month, 1)
+    $back = ([int]$first.DayOfWeek - $FirstDay + 7) % 7
+    $start = $first.AddDays(-$back)
+    for ($i = 0; $i -lt 42; $i++) {
+        $d = $start.AddDays($i)
+        [pscustomobject]@{ Date = $d; InMonth = ($d.Month -eq $first.Month -and $d.Year -eq $first.Year); IsToday = ($d.Date -eq $Today.Date) }
+    }
+}
+function Step-CalendarMonth([datetime]$Month, [int]$Months) {
+    ([datetime]::new($Month.Year, $Month.Month, 1)).AddMonths($Months)
+}
+# The seven weekday numbers in column order.
+function Get-CalendarWeekdayOrder([int]$FirstDay) {
+    0..6 | ForEach-Object { ($FirstDay + $_) % 7 }
+}
+function Format-CalendarTime([double]$Seconds) {
+    $s = [int][Math]::Ceiling([Math]::Max(0.0, $Seconds))
+    if ($s -ge 3600) { '{0}:{1:00}:{2:00}' -f [int][Math]::Floor($s / 3600), [int][Math]::Floor(($s % 3600) / 60), ($s % 60) }
+    else { '{0:00}:{1:00}' -f [int][Math]::Floor($s / 60), ($s % 60) }
+}
+# Timer state: Idle, Running, Paused or Done. End is when it rings.
+function New-CalendarTimerState { @{ State = 'Idle'; Total = 0.0; End = $null; Left = 0.0 } }
+function Start-CalendarTimerState($Timer, [double]$Minutes, [datetime]$Now) {
+    $Timer.Total = $Minutes * 60
+    $Timer.Left = $Timer.Total
+    $Timer.End = $Now.AddSeconds($Timer.Total)
+    $Timer.State = 'Running'
+}
+function Suspend-CalendarTimerState($Timer, [datetime]$Now) {
+    if ($Timer.State -ne 'Running') { return }
+    $Timer.Left = [Math]::Max(0.0, ($Timer.End - $Now).TotalSeconds)
+    $Timer.State = 'Paused'
+}
+function Resume-CalendarTimerState($Timer, [datetime]$Now) {
+    if ($Timer.State -ne 'Paused') { return }
+    $Timer.End = $Now.AddSeconds($Timer.Left)
+    $Timer.State = 'Running'
+}
+function Stop-CalendarTimerState($Timer) {
+    $Timer.State = 'Idle'
+    $Timer.Total = 0.0
+    $Timer.Left = 0.0
+    $Timer.End = $null
+}
+# Moves a running timer to Done when its time is up. Returns $true that one time.
+function Step-CalendarTimerState($Timer, [datetime]$Now) {
+    if ($Timer.State -eq 'Running' -and $Now -ge $Timer.End) {
+        $Timer.State = 'Done'
+        $Timer.Left = 0.0
+        return $true
+    }
+    $false
+}
+function Get-CalendarTimerLeft($Timer, [datetime]$Now) {
+    switch ($Timer.State) {
+        'Running' { [Math]::Max(0.0, ($Timer.End - $Now).TotalSeconds) }
+        'Paused' { [double]$Timer.Left }
+        default { 0.0 }
+    }
+}
+# How much of the timer has gone, 0 to 1.
+function Get-CalendarTimerProgress($Timer, [datetime]$Now) {
+    if ($Timer.State -eq 'Done') { return 1.0 }
+    if ($Timer.State -eq 'Idle' -or $Timer.Total -le 0) { return 0.0 }
+    [Math]::Min(1.0, [Math]::Max(0.0, 1.0 - (Get-CalendarTimerLeft $Timer $Now) / $Timer.Total))
+}
+function Get-CalendarDoneText($Timer) {
+    $m = [Math]::Round($Timer.Total / 60, 1)
+    "Your $m minute timer is done."
+}
+
+# --- Alarm (the only part that needs Windows) -------------------------------------
+function Initialize-CalendarNative {
+    if ('GlowCalendar.Win32' -as [type]) { return $true }
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:CalendarNativeSource))[0..5] | ForEach-Object { $_.ToString('x2') })
+        $dll = Join-Path $script:DataDir "GlowCalendar-$hash.dll"
+        if (-not (Test-Path -LiteralPath $dll)) {
+            if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+            Add-Type -TypeDefinition $script:CalendarNativeSource -OutputAssembly $dll -OutputType Library
+        }
+        if (-not ('GlowCalendar.Win32' -as [type])) { Add-Type -Path $dll }
+        return $true
+    }
+    catch {
+        try { Add-Type -TypeDefinition $script:CalendarNativeSource; return $true } catch { return $false }
+    }
+}
+function Invoke-CalendarSoundOnce {
+    $wav = Join-Path $env:SystemRoot 'Media\Alarm01.wav'
+    if ($env:SystemRoot -and (Test-Path -LiteralPath $wav)) { ([Media.SoundPlayer]::new($wav)).Play() }
+    else { [Media.SystemSounds]::Exclamation.Play() }
+}
+# Sound a few times and flash the taskbar button. Never throws.
+function Invoke-CalendarAlarm([int]$Times = 3) {
+    try { Invoke-CalendarSoundOnce } catch { }
+    try {
+        if ($script:Window -and (Initialize-CalendarNative)) {
+            [GlowCalendar.Win32]::Flash([Windows.Interop.WindowInteropHelper]::new($script:Window).Handle)
+        }
+    }
+    catch { }
+    if ($Times -gt 1) {
+        if ($script:CalendarAlarmTimer) { $script:CalendarAlarmTimer.Stop() }
+        $t = [Windows.Threading.DispatcherTimer]::new()
+        $t.Interval = [TimeSpan]::FromSeconds(3)
+        $t.Tag = $Times - 1
+        $t.Add_Tick({
+                param($src, $e)
+                try { Invoke-CalendarSoundOnce } catch { }
+                $src.Tag = $src.Tag - 1
+                if ($src.Tag -le 0) { $src.Stop() }
+            })
+        $t.Start()
+        $script:CalendarAlarmTimer = $t
+    }
+}
+
+# --- Tiles ------------------------------------------------------------------------
+function New-CalendarRoundButton([string]$Glyph, [scriptblock]$OnClick) {
+    $b = [Windows.Controls.Border]::new()
+    $b.Width = 26
+    $b.Height = 26
+    $b.CornerRadius = 13
+    $b.Margin = '4,0,0,0'
+    $b.Cursor = 'Hand'
+    $b.Background = ConvertTo-Brush '#26FFFFFF'
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = $Glyph
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = 11
+    $g.HorizontalAlignment = 'Center'
+    $g.VerticalAlignment = 'Center'
+    $b.Child = $g
+    $b.Tag = $OnClick
+    $b.Add_MouseLeftButtonUp({ param($src, $e) try { & $src.Tag } catch { Set-Status $_.Exception.Message }; $e.Handled = $true })
+    $b
+}
+function Update-CalendarMonthView {
+    $fmt = [Globalization.CultureInfo]::CurrentCulture.DateTimeFormat
+    $today = Get-Date
+    $script:CalendarToday = $today.Date
+    $script:CalendarHeader.Text = $script:CalendarMonth.ToString('MMMM yyyy', [Globalization.CultureInfo]::CurrentCulture)
+    $grid = @(Get-CalendarMonthGrid $script:CalendarMonth ([int]$fmt.FirstDayOfWeek) $today)
+    for ($i = 0; $i -lt 42; $i++) {
+        $cell = $script:CalendarCells[$i]
+        $g = $grid[$i]
+        $cell.Text.Text = [string]$g.Date.Day
+        if ($g.IsToday) {
+            $cell.Border.Background = ConvertTo-Brush '#F0F0F7'
+            $cell.Text.Foreground = ConvertTo-Brush '#14141C'
+            $cell.Text.FontWeight = 'SemiBold'
+        }
+        else {
+            $cell.Border.Background = [Windows.Media.Brushes]::Transparent
+            $cell.Text.Foreground = if ($g.InMonth) { ConvertTo-Brush '#FFFFFF' } else { ConvertTo-Brush '#7E7E96' }
+            $cell.Text.FontWeight = 'Normal'
+        }
+        $cell.Border.Tag = $g.Date
+    }
+}
+function New-CalendarMonthTile {
+    $tile = New-TileShell 2
+    $tile.Height = 276
+    $tile.Padding = '14,12'
+    $fmt = [Globalization.CultureInfo]::CurrentCulture.DateTimeFormat
+    $root = [Windows.Controls.StackPanel]::new()
+    $head = [Windows.Controls.DockPanel]::new()
+    $head.LastChildFill = $false
+    $head.Margin = '2,0,0,6'
+    $next = New-CalendarRoundButton ([string][char]0xE76C) { $script:CalendarMonth = Step-CalendarMonth $script:CalendarMonth 1; Update-CalendarMonthView }
+    $prev = New-CalendarRoundButton ([string][char]0xE76B) { $script:CalendarMonth = Step-CalendarMonth $script:CalendarMonth -1; Update-CalendarMonthView }
+    [Windows.Controls.DockPanel]::SetDock($next, 'Right')
+    [Windows.Controls.DockPanel]::SetDock($prev, 'Right')
+    [void]$head.Children.Add($next)
+    [void]$head.Children.Add($prev)
+    $script:CalendarHeader = [Windows.Controls.TextBlock]::new()
+    $script:CalendarHeader.FontSize = 15
+    $script:CalendarHeader.FontWeight = 'Bold'
+    $script:CalendarHeader.VerticalAlignment = 'Center'
+    $script:CalendarHeader.Cursor = 'Hand'
+    $script:CalendarHeader.Add_MouseLeftButtonUp({ $script:CalendarMonth = [datetime]::new((Get-Date).Year, (Get-Date).Month, 1); Update-CalendarMonthView })
+    [void]$head.Children.Add($script:CalendarHeader)
+    [void]$root.Children.Add($head)
+    $days = [Windows.Controls.Primitives.UniformGrid]::new()
+    $days.Columns = 7
+    $days.Rows = 1
+    $days.Height = 16
+    foreach ($dow in (Get-CalendarWeekdayOrder ([int]$fmt.FirstDayOfWeek))) {
+        $d = [Windows.Controls.TextBlock]::new()
+        $d.Text = $fmt.GetAbbreviatedDayName([DayOfWeek]$dow).Substring(0, 1).ToUpper()
+        $d.FontSize = 11
+        $d.HorizontalAlignment = 'Center'
+        $d.Foreground = ConvertTo-Brush '#7E7E96'
+        [void]$days.Children.Add($d)
+    }
+    [void]$root.Children.Add($days)
+    $grid = [Windows.Controls.Primitives.UniformGrid]::new()
+    $grid.Columns = 7
+    $grid.Rows = 6
+    $grid.Height = 186
+    $grid.Margin = '0,4,0,0'
+    $script:CalendarCells = @()
+    for ($i = 0; $i -lt 42; $i++) {
+        $b = [Windows.Controls.Border]::new()
+        $b.Width = 28
+        $b.Height = 28
+        $b.CornerRadius = 14
+        $t = [Windows.Controls.TextBlock]::new()
+        $t.FontSize = 12
+        $t.HorizontalAlignment = 'Center'
+        $t.VerticalAlignment = 'Center'
+        $b.Child = $t
+        [void]$grid.Children.Add($b)
+        $script:CalendarCells += [pscustomobject]@{ Border = $b; Text = $t }
+    }
+    [void]$root.Children.Add($grid)
+    $tile.Child = $root
+    $script:CalendarMonth = [datetime]::new((Get-Date).Year, (Get-Date).Month, 1)
+    Update-CalendarMonthView
+    $tile.Tag = [pscustomobject]@{ Icon = $null; Title = $script:CalendarHeader; Sub = $null; Click = {} }
+    $tile
+}
+function New-CalendarPill([string]$Text, [scriptblock]$OnClick) {
+    $b = [Windows.Controls.Border]::new()
+    $b.CornerRadius = 14
+    $b.Padding = '0,5'
+    $b.Margin = '0,0,5,0'
+    $b.Cursor = 'Hand'
+    $b.Background = ConvertTo-Brush '#26FFFFFF'
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Text
+    $t.FontSize = 12
+    $t.HorizontalAlignment = 'Center'
+    $b.Child = $t
+    $b.Tag = $OnClick
+    $b.Add_MouseLeftButtonUp({ param($src, $e) try { & $src.Tag } catch { Set-Status $_.Exception.Message }; $e.Handled = $true })
+    $b
+}
+# Draws the timer from its state.
+function Update-CalendarTimerView {
+    $now = Get-Date
+    $st = $script:CalendarTimer
+    switch ($st.State) {
+        'Idle' { $script:CalendarTimerText.Text = 'Pick a time'; $script:CalendarTimerText.FontSize = 26 }
+        'Done' { $script:CalendarTimerText.Text = 'Done!'; $script:CalendarTimerText.FontSize = 40 }
+        default { $script:CalendarTimerText.Text = Format-CalendarTime (Get-CalendarTimerLeft $st $now); $script:CalendarTimerText.FontSize = 40 }
+    }
+    $track = $script:CalendarTimerTrack.ActualWidth
+    if ($track -le 0) { $track = 250 }
+    $script:CalendarTimerFill.Width = [Math]::Round($track * (Get-CalendarTimerProgress $st $now))
+    $busy = $st.State -in 'Running', 'Paused'
+    $script:CalendarPauseButton.Visibility = if ($busy) { 'Visible' } else { 'Collapsed' }
+    $script:CalendarPauseButton.Child.Text = if ($st.State -eq 'Paused') { 'Resume' } else { 'Pause' }
+    $script:CalendarCancelButton.Visibility = if ($busy -or $st.State -eq 'Done') { 'Visible' } else { 'Collapsed' }
+    $script:CalendarCancelButton.Child.Text = if ($st.State -eq 'Done') { 'Close' } else { 'Cancel' }
+}
+function Start-CalendarTimer([double]$Minutes) {
+    if ($script:CalendarAlarmTimer) { $script:CalendarAlarmTimer.Stop() }
+    Start-CalendarTimerState $script:CalendarTimer $Minutes (Get-Date)
+    Update-CalendarTimerView
+}
+function Invoke-CalendarTimerTick {
+    try {
+        $st = $script:CalendarTimer
+        if ($st.State -ne 'Running') { return }
+        if (Step-CalendarTimerState $st (Get-Date)) {
+            Invoke-CalendarAlarm 3
+            Set-Status (Get-CalendarDoneText $st)
+        }
+        Update-CalendarTimerView
+    }
+    catch { Write-Verbose "Timer tick failed: $($_.Exception.Message)" }
+}
+function New-CalendarTimerTile {
+    $tile = New-TileShell 2
+    $tile.Height = 276
+    $script:CalendarTimer = New-CalendarTimerState
+    $root = [Windows.Controls.StackPanel]::new()
+    $title = [Windows.Controls.StackPanel]::new()
+    $title.Orientation = 'Horizontal'
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = [string][char]0xE916
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = 16
+    $g.VerticalAlignment = 'Center'
+    $g.Margin = '0,0,8,0'
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = 'Timer'
+    $t.FontSize = 14
+    $t.FontWeight = 'SemiBold'
+    [void]$title.Children.Add($g)
+    [void]$title.Children.Add($t)
+    [void]$root.Children.Add($title)
+    $script:CalendarTimerText = [Windows.Controls.TextBlock]::new()
+    $script:CalendarTimerText.FontFamily = 'Segoe UI Variable Display, Segoe UI'
+    $script:CalendarTimerText.FontWeight = 'Light'
+    $script:CalendarTimerText.Margin = '0,14,0,10'
+    $script:CalendarTimerText.Height = 54
+    [void]$root.Children.Add($script:CalendarTimerText)
+    $script:CalendarTimerTrack = [Windows.Controls.Border]::new()
+    $script:CalendarTimerTrack.Height = 6
+    $script:CalendarTimerTrack.CornerRadius = 3
+    $script:CalendarTimerTrack.Background = ConvertTo-Brush '#26FFFFFF'
+    $script:CalendarTimerFill = [Windows.Controls.Border]::new()
+    $script:CalendarTimerFill.CornerRadius = 3
+    $script:CalendarTimerFill.HorizontalAlignment = 'Left'
+    $script:CalendarTimerFill.Width = 0
+    $script:CalendarTimerFill.Background = ConvertTo-Brush '#F0F0F7'
+    $script:CalendarTimerTrack.Child = $script:CalendarTimerFill
+    [void]$root.Children.Add($script:CalendarTimerTrack)
+    $pills = [Windows.Controls.Primitives.UniformGrid]::new()
+    $pills.Columns = 6
+    $pills.Margin = '0,16,0,0'
+    $script:CalendarPills = @()
+    foreach ($m in 1, 5, 10, 15, 30, 60) {
+        $p = New-CalendarPill ([string]$m) ([scriptblock]::Create("Start-CalendarTimer $m"))
+        [void]$pills.Children.Add($p)
+        $script:CalendarPills += $p
+    }
+    [void]$root.Children.Add($pills)
+    $cap = [Windows.Controls.TextBlock]::new()
+    $cap.Text = 'minutes'
+    $cap.FontSize = 11
+    $cap.Margin = '0,4,0,0'
+    $cap.Foreground = ConvertTo-Brush '#7E7E96'
+    [void]$root.Children.Add($cap)
+    $row = [Windows.Controls.Primitives.UniformGrid]::new()
+    $row.Columns = 2
+    $row.Margin = '0,14,0,0'
+    $script:CalendarPauseButton = New-CalendarPill 'Pause' {
+        if ($script:CalendarTimer.State -eq 'Running') { Suspend-CalendarTimerState $script:CalendarTimer (Get-Date) }
+        else { Resume-CalendarTimerState $script:CalendarTimer (Get-Date) }
+        Update-CalendarTimerView
+    }
+    $script:CalendarCancelButton = New-CalendarPill 'Cancel' {
+        if ($script:CalendarAlarmTimer) { $script:CalendarAlarmTimer.Stop() }
+        Stop-CalendarTimerState $script:CalendarTimer
+        Update-CalendarTimerView
+    }
+    [void]$row.Children.Add($script:CalendarPauseButton)
+    [void]$row.Children.Add($script:CalendarCancelButton)
+    [void]$root.Children.Add($row)
+    $tile.Child = $root
+    Update-CalendarTimerView
+    # Runs on every page: the time comes from the stored end time, so it stays right.
+    $timer = [Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval = [TimeSpan]::FromMilliseconds(250)
+    $timer.Add_Tick({ Invoke-CalendarTimerTick })
+    $timer.Start()
+    $script:CalendarTickTimer = $timer
+    $tile.Tag = [pscustomobject]@{ Icon = $null; Title = $t; Sub = $null; Click = {} }
+    $tile
+}
+function New-CalendarTiles {
+    @((New-CalendarMonthTile), (New-CalendarTimerTile))
+}
+# Moves "today" on at midnight.
+function Update-CalendarTiles {
+    if (-not $script:CalendarHeader) { return }
+    if ($script:CalendarToday -and $script:CalendarToday -ne (Get-Date).Date) {
+        $wasCurrent = ($script:CalendarMonth.Year -eq $script:CalendarToday.Year -and $script:CalendarMonth.Month -eq $script:CalendarToday.Month)
+        if ($wasCurrent) { $script:CalendarMonth = [datetime]::new((Get-Date).Year, (Get-Date).Month, 1) }
+        Update-CalendarMonthView
+    }
+    Update-CalendarTimerView
+}
+
+# === End widget: calendar and timer =============================================
+#
+#
+#
+# === Widget: app launcher (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+# Apps and games you can open from the Home page: a search box above a grid of icons.
+$script:LauncherApps = @()          # everything found, sorted by name
+$script:LauncherScanTime = $null    # when we last looked
+$script:LauncherIcons = @{}         # app id -> picture (or $false when it has none)
+$script:LauncherLinks = $null       # Start menu shortcut name -> file, built on first use
+$script:LauncherBox = $null
+$script:LauncherGrid = $null
+$script:LauncherShown = @()
+$script:LauncherShownKey = ''
+
+# Things in the Start menu that are not apps you would open.
+function Test-LauncherJunk([string]$Name, [string]$Id) {
+    if (-not $Name -or -not $Id) { return $true }
+    if ($Id -match '^[a-z][a-z0-9+.-]*://') { return $true }   # a web link
+    if ($Id -match '\.url$') { return $true }
+    if ($Name -match '(?i)\b(uninstall|readme|read me|help|website|documentation|release notes|license)\b') { return $true }
+    $false
+}
+# Start menu apps plus games, without junk or doubles. A game wins over an app with the same name.
+function Merge-LauncherApps($StartApps, $Games) {
+    $seen = @{}
+    $out = [Collections.Generic.List[object]]::new()
+    foreach ($g in @($Games)) {
+        if (-not $g -or -not $g.Name) { continue }
+        $key = ([string]$g.Name).ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $folder = ''
+        if ($g.PSObject.Properties['Folder']) { $folder = [string]$g.Folder }
+        $out.Add([pscustomobject]@{ Name = [string]$g.Name; Id = [string]$g.Launch; Kind = 'game'; Launch = [string]$g.Launch; Folder = $folder })
+    }
+    foreach ($a in @($StartApps)) {
+        if (-not $a) { continue }
+        $name = ([string]$a.Name).Trim()
+        $id = [string]$a.AppID
+        if (Test-LauncherJunk $name $id) { continue }
+        $key = $name.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $out.Add([pscustomobject]@{ Name = $name; Id = $id; Kind = 'app'; Launch = ''; Folder = '' })
+    }
+    @($out | Sort-Object Name)
+}
+# 0 = name starts with it, 1 = a word starts with it, 2 = contains it, $null = no match.
+function Get-LauncherRank([string]$Name, [string]$Query) {
+    $n = $Name.ToLowerInvariant()
+    $q = $Query.Trim().ToLowerInvariant()
+    if (-not $q) { return 0 }
+    if ($n.StartsWith($q)) { return 0 }
+    if ($n -match ('(^|[^a-z0-9])' + [regex]::Escape($q))) { return 1 }
+    if ($n.Contains($q)) { return 2 }
+    $null
+}
+# Apps that match, best first. With no search: most used first, then A to Z.
+function Select-LauncherApps($Apps, [string]$Query, $Counts, [int]$Max = 60) {
+    if (-not $Counts) { $Counts = @{} }
+    $rows = foreach ($a in @($Apps)) {
+        $rank = Get-LauncherRank $a.Name $Query
+        if ($null -eq $rank) { continue }
+        $c = 0
+        if ($Counts.ContainsKey($a.Id)) { $c = [int]$Counts[$a.Id] }
+        [pscustomobject]@{ App = $a; Rank = $rank; Count = $c; Name = $a.Name }
+    }
+    @($rows | Sort-Object @{ Expression = 'Rank' }, @{ Expression = 'Count'; Descending = $true }, @{ Expression = 'Name' } |
+            Select-Object -First $Max | ForEach-Object { $_.App })
+}
+function Get-LauncherCountsPath { Join-Path $script:DataDir 'launcher.json' }
+# How often each app was opened. A missing or broken file means nobody has opened anything yet.
+function Read-LauncherCounts {
+    $counts = @{}
+    try {
+        $path = Get-LauncherCountsPath
+        if (Test-Path -LiteralPath $path) {
+            $data = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+            foreach ($p in $data.PSObject.Properties) { $counts[[string]$p.Name] = [int]$p.Value }
+        }
+    }
+    catch { $counts = @{} }
+    $counts
+}
+function Add-LauncherCount([string]$Id) {
+    try {
+        $counts = Read-LauncherCounts
+        $n = 0
+        if ($counts.ContainsKey($Id)) { $n = $counts[$Id] }
+        $counts[$Id] = $n + 1
+        New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+        ConvertTo-Json -InputObject $counts | Set-Content -LiteralPath (Get-LauncherCountsPath) -Encoding UTF8
+    }
+    catch { }
+}
+# Looks at the Start menu and the games Glow knows. Slow (about a second), so use Get-LauncherAppList.
+function Get-LauncherApps {
+    $start = @()
+    if (Get-Command Get-StartApps -ErrorAction SilentlyContinue) {
+        try { $start = @(Get-StartApps) } catch { $start = @() }
+    }
+    $games = @()
+    try { $games = @(Get-InstalledGames) } catch { $games = @() }
+    Merge-LauncherApps $start $games
+}
+# The list, looked up at most every few minutes.
+function Get-LauncherAppList([switch]$Force) {
+    $stale = (-not $script:LauncherScanTime) -or (([datetime]::Now - $script:LauncherScanTime).TotalMinutes -gt 5)
+    if ($Force -or $stale) {
+        try { $script:LauncherApps = @(Get-LauncherApps) } catch { }
+        $script:LauncherScanTime = [datetime]::Now
+    }
+    @($script:LauncherApps)
+}
+function Start-LauncherApp($App) {
+    if ($App.Kind -eq 'game') { Start-Process $App.Launch }
+    else { Start-Process -FilePath 'explorer.exe' -ArgumentList ('shell:AppsFolder\' + $App.Id) }
+}
+function Open-LauncherApp($App) {
+    try {
+        Start-LauncherApp $App
+        Add-LauncherCount $App.Id
+        Set-Status "Opening $($App.Name)..."
+    }
+    catch { Set-Status "Couldn't open $($App.Name): $($_.Exception.Message)" }
+}
+# The program file behind a Start menu shortcut with this name ('' when unknown).
+function Get-LauncherIconFile($App) {
+    if ($App.Kind -eq 'game') { if ($App.Folder) { return (Get-GameIcon $App.Folder) } else { return '' } }
+    if ($null -eq $script:LauncherLinks) {
+        $script:LauncherLinks = @{}
+        $roots = @([Environment]::GetFolderPath('CommonPrograms'), [Environment]::GetFolderPath('Programs')) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+        foreach ($root in $roots) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $root -Filter '*.lnk' -Recurse -File -ErrorAction SilentlyContinue)) {
+                $k = $f.BaseName.ToLowerInvariant()
+                if (-not $script:LauncherLinks.ContainsKey($k)) { $script:LauncherLinks[$k] = $f.FullName }
+            }
+        }
+    }
+    $link = $script:LauncherLinks[$App.Name.ToLowerInvariant()]
+    if (-not $link) { return '' }
+    $target = [string](New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+    if ($target -and (Test-Path -LiteralPath $target)) { $target } else { '' }
+}
+function Get-LauncherIconImage($App) {
+    if ($script:LauncherIcons.ContainsKey($App.Id)) { return $script:LauncherIcons[$App.Id] }
+    $img = $false
+    try {
+        $file = Get-LauncherIconFile $App
+        if ($file) {
+            Add-Type -AssemblyName System.Drawing
+            $icon = [Drawing.Icon]::ExtractAssociatedIcon($file)
+            if ($icon) {
+                $img = [Windows.Interop.Imaging]::CreateBitmapSourceFromHIcon($icon.Handle, [Windows.Int32Rect]::Empty,
+                    [Windows.Media.Imaging.BitmapSizeOptions]::FromEmptyOptions())
+                $img.Freeze()
+                $icon.Dispose()
+            }
+        }
+    }
+    catch { $img = $false }
+    $script:LauncherIcons[$App.Id] = $img
+    $img
+}
+function New-LauncherItem($App) {
+    $item = [Windows.Controls.StackPanel]::new()
+    $item.Width = 84
+    $item.Margin = '0,0,0,8'
+    $item.Cursor = 'Hand'
+    $item.Background = [Windows.Media.Brushes]::Transparent
+    $item.ToolTip = $App.Name
+    $box = [Windows.Controls.Border]::new()
+    $box.Width = 44
+    $box.Height = 44
+    $box.CornerRadius = 12
+    $box.HorizontalAlignment = 'Center'
+    $img = Get-LauncherIconImage $App
+    if ($img) {
+        $pic = [Windows.Controls.Image]::new()
+        $pic.Source = $img
+        $pic.Width = 28
+        $pic.Height = 28
+        $box.Background = ConvertTo-Brush '#26FFFFFF'
+        $box.Child = $pic
+    }
+    else {
+        $box.Background = $script:Window.FindResource('AccentGlow')
+        $letter = [Windows.Controls.TextBlock]::new()
+        $letter.Text = ([string]$App.Name).Substring(0, 1).ToUpperInvariant()
+        $letter.FontSize = 20
+        $letter.FontWeight = 'SemiBold'
+        $letter.Foreground = ConvertTo-Brush '#FFFFFF'
+        $letter.HorizontalAlignment = 'Center'
+        $letter.VerticalAlignment = 'Center'
+        $box.Child = $letter
+    }
+    [void]$item.Children.Add($box)
+    $label = [Windows.Controls.TextBlock]::new()
+    $label.Text = $App.Name
+    $label.FontSize = 11
+    $label.Margin = '0,5,0,0'
+    $label.TextAlignment = 'Center'
+    $label.TextTrimming = 'CharacterEllipsis'
+    $label.Foreground = ConvertTo-Brush '#9A9AB0'
+    [void]$item.Children.Add($label)
+    $item.Tag = $App
+    $item.Add_MouseLeftButtonUp({ param($src, $e) Open-LauncherApp $src.Tag })
+    $item
+}
+# Fills the grid for what is typed in the box (only the first 60 matches).
+function Update-LauncherGrid {
+    if (-not $script:LauncherGrid) { return }
+    $query = [string]$script:LauncherBox.Text
+    $script:LauncherShown = @(Select-LauncherApps (Get-LauncherAppList) $query (Read-LauncherCounts))
+    $key = $query + '|' + (($script:LauncherShown | ForEach-Object { $_.Id }) -join ';')
+    if ($key -eq $script:LauncherShownKey) { return }
+    $script:LauncherShownKey = $key
+    $script:LauncherGrid.Children.Clear()
+    foreach ($app in $script:LauncherShown) { [void]$script:LauncherGrid.Children.Add((New-LauncherItem $app)) }
+    if (-not $script:LauncherShown.Count) {
+        $none = [Windows.Controls.TextBlock]::new()
+        $none.Text = if ($query) { "No app called '$query'." } else { 'No apps found.' }
+        $none.Foreground = ConvertTo-Brush '#9A9AB0'
+        $none.Margin = '4,8,0,0'
+        [void]$script:LauncherGrid.Children.Add($none)
+    }
+}
+function New-LauncherTile {
+    $tile = New-TileShell 4
+    $tile.Height = 300
+    $tile.Padding = '16,14,10,6'
+    $grid = [Windows.Controls.Grid]::new()
+    [void]$grid.RowDefinitions.Add([Windows.Controls.RowDefinition]::new())
+    $grid.RowDefinitions[0].Height = 'Auto'
+    [void]$grid.RowDefinitions.Add([Windows.Controls.RowDefinition]::new())
+    # The search box.
+    $search = [Windows.Controls.Border]::new()
+    $search.Height = 38
+    $search.CornerRadius = 19
+    $search.Margin = '0,0,6,10'
+    $search.Background = ConvertTo-Brush '#26FFFFFF'
+    $row = [Windows.Controls.DockPanel]::new()
+    $glyph = [Windows.Controls.TextBlock]::new()
+    $glyph.Text = [string][char]0xE721
+    $glyph.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $glyph.FontSize = 14
+    $glyph.Foreground = ConvertTo-Brush '#9A9AB0'
+    $glyph.VerticalAlignment = 'Center'
+    $glyph.Margin = '16,0,8,0'
+    [Windows.Controls.DockPanel]::SetDock($glyph, 'Left')
+    [void]$row.Children.Add($glyph)
+    $box = [Windows.Controls.TextBox]::new()
+    $box.BorderThickness = 0
+    $box.Background = [Windows.Media.Brushes]::Transparent
+    $box.Foreground = ConvertTo-Brush '#FFFFFF'
+    $box.CaretBrush = ConvertTo-Brush '#FFFFFF'
+    $box.FontSize = 14
+    $box.VerticalContentAlignment = 'Center'
+    $box.Margin = '0,0,12,0'
+    $box.ToolTip = 'Search apps and games'
+    [void]$row.Children.Add($box)
+    $hint = [Windows.Controls.TextBlock]::new()
+    $hint.Text = 'Search apps and games'
+    $hint.FontSize = 14
+    $hint.Foreground = ConvertTo-Brush '#7E7E96'
+    $hint.IsHitTestVisible = $false
+    $hint.VerticalAlignment = 'Center'
+    $hint.Margin = '40,0,0,0'
+    $search.Child = $row
+    $hintHost = [Windows.Controls.Grid]::new()
+    [void]$hintHost.Children.Add($search)
+    [void]$hintHost.Children.Add($hint)
+    [Windows.Controls.Grid]::SetRow($hintHost, 0)
+    [void]$grid.Children.Add($hintHost)
+    # The icons.
+    $scroll = [Windows.Controls.ScrollViewer]::new()
+    $scroll.VerticalScrollBarVisibility = 'Auto'
+    $wrap = [Windows.Controls.WrapPanel]::new()
+    $scroll.Content = $wrap
+    [Windows.Controls.Grid]::SetRow($scroll, 1)
+    [void]$grid.Children.Add($scroll)
+    $tile.Child = $grid
+    $script:LauncherBox = $box
+    $script:LauncherGrid = $wrap
+    $script:LauncherShownKey = ''
+    $box.Tag = $hint
+    $box.Add_TextChanged({
+            param($src, $e)
+            $src.Tag.Visibility = if ($src.Text) { 'Collapsed' } else { 'Visible' }
+            try { Update-LauncherGrid } catch { Set-Status $_.Exception.Message }
+        })
+    $box.Add_PreviewKeyDown({
+            param($src, $e)
+            if ($e.Key -eq 'Return') {
+                if ($script:LauncherShown.Count) { Open-LauncherApp $script:LauncherShown[0] }
+                $e.Handled = $true
+            }
+            elseif ($e.Key -eq 'Escape') { $src.Text = ''; $e.Handled = $true }
+        })
+    # A mouse wheel over the grid scrolls it, not the page.
+    $scroll.Add_PreviewMouseWheel({
+            param($src, $e)
+            $src.ScrollToVerticalOffset($src.VerticalOffset - $e.Delta / 3)
+            $e.Handled = $true
+        })
+    $tile
+}
+# Cheap: only looks at the Start menu again every few minutes, and redraws only if something changed.
+function Update-LauncherTile {
+    if (-not $script:LauncherGrid) { return }
+    if ($script:LauncherBox.IsKeyboardFocusWithin -and $script:LauncherBox.Text) { return }
+    try { Update-LauncherGrid } catch { }
+}
+# -ListApps and -Launch on the command line.
+function Invoke-LauncherCommand {
+    param([switch]$List, [string]$Launch)
+    $apps = @(Get-LauncherAppList -Force)
+    if ($List) {
+        foreach ($a in $apps) { Write-Host "$($a.Name)  ($($a.Kind))" }
+        if (-not $apps.Count) { Write-Host 'No apps found.' }
+    }
+    if ($Launch) {
+        $best = @(Select-LauncherApps $apps $Launch (Read-LauncherCounts) 1)
+        if (-not $best.Count) { Write-Warning "No app called '$Launch'."; return 1 }
+        try { Start-LauncherApp $best[0] }
+        catch { Write-Warning "Couldn't open $($best[0].Name): $($_.Exception.Message)"; return 1 }
+        Add-LauncherCount $best[0].Id
+        Write-Host "Opening $($best[0].Name)."
+    }
+    0
+}
+
+# === End widget: app launcher =============================================
+#
+#
+#
+# --- Glow's own theme card -------------------------------------------------------------
+function New-ThemeCard {
+    param($Window)
+    $shell = New-CardShell "Glow's theme" "How Glow itself looks. Sunset glass is warm amber glass over your own wallpaper; Night is the dark purple look. Glow opens again in the new theme. Your Windows look doesn't change: for that, pick the Sunset glass look above."
+    $buttons = @()
+    foreach ($th in $script:GlowThemes) {
+        $b = New-SmallButton $Window $(if ($th.Id -eq $script:UiTheme) { "$($th.Name) (now)" } else { $th.Name })
+        $b.Tag = $th.Id
+        $b.IsEnabled = $th.Id -ne $script:UiTheme
+        $b.Add_Click({
+                param($src, $e)
+                try { Set-GlowTheme ([string]$src.Tag); Restart-GlowExtrasForTheme; Restart-Glow }
+                catch { Set-Status "Couldn't change the theme: $($_.Exception.Message)" }
+            })
+        $buttons += $b
+    }
+    [void]$shell.Panel.Children.Add((New-CardRow $buttons))
+    $script:ThemeButtons = $buttons
+    $shell.Card
+}
+
+# === Widget: network and bluetooth (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+# Wi-Fi, Bluetooth and Settings tiles for Home, and the -Bluetooth command.
+
+# Reads the output of "netsh wlan show interfaces". Pure, so it can be tested
+# anywhere. Returns Present (is there a Wi-Fi adapter), Connected, Ssid, Signal.
+function ConvertFrom-NetworkNetsh([string]$Text) {
+    $r = [pscustomobject]@{ Present = $false; Connected = $false; Ssid = ''; Signal = 0 }
+    if (-not $Text -or $Text -match 'no wireless interface') { return $r }
+    $r.Present = $true
+    foreach ($line in ($Text -split "`r?`n")) {
+        # "SSID" lines only; "BSSID" is the access point's address.
+        if ($line -match '^\s*SSID\s*:\s*(.*?)\s*$') { $r.Ssid = $Matches[1] }
+        elseif ($line -match '^\s*Signal\s*:\s*(\d+)\s*%') { $r.Signal = [int]$Matches[1] }
+        elseif ($line -match '^\s*State\s*:\s*(.*?)\s*$') { $r.Connected = ($Matches[1] -eq 'connected') }
+    }
+    if (-not $r.Connected) { $r.Ssid = ''; $r.Signal = 0 }
+    $r
+}
+function Get-NetworkWifi {
+    try {
+        if (-not (Get-Command netsh.exe -ErrorAction SilentlyContinue)) { return (ConvertFrom-NetworkNetsh '') }
+        ConvertFrom-NetworkNetsh ((& netsh.exe wlan show interfaces 2>&1) | Out-String)
+    } catch { ConvertFrom-NetworkNetsh '' }
+}
+# Is a cable (or any non Wi-Fi adapter) connected?
+function Get-NetworkWired {
+    try {
+        $up = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' -and $_.PhysicalMediaType -notlike '*802.11*' -and $_.PhysicalMediaType -notlike '*Native 802*' -and $_.PhysicalMediaType -notlike '*Bluetooth*' })
+        $up.Count -gt 0
+    } catch { $false }
+}
+function Get-NetworkWinRtTask($Operation, [Type]$ResultType) {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $asTask = @([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+    $task = $asTask.MakeGenericMethod($ResultType).Invoke($null, @($Operation))
+    if (-not $task.Wait(5000)) { throw 'Windows took too long to answer.' }
+    $task.Result
+}
+function Get-NetworkBluetoothRadio {
+    [void][Windows.Devices.Radios.Radio, Windows.System.Devices, ContentType = WindowsRuntime]
+    $radios = Get-NetworkWinRtTask ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
+    @($radios | Where-Object { [string]$_.Kind -eq 'Bluetooth' })[0]
+}
+# 'on', 'off' or 'none' (no Bluetooth on this PC).
+function Get-NetworkBluetooth {
+    try {
+        if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) { return 'none' }
+        $radio = Get-NetworkBluetoothRadio
+        if (-not $radio) { return 'none' }
+        if ([string]$radio.State -eq 'On') { 'on' } else { 'off' }
+    } catch { 'none' }
+}
+# Returns $true when it worked.
+function Set-NetworkBluetooth([bool]$On) {
+    try {
+        $radio = Get-NetworkBluetoothRadio
+        if (-not $radio) { return $false }
+        $state = if ($On) { [Windows.Devices.Radios.RadioState]::On } else { [Windows.Devices.Radios.RadioState]::Off }
+        $res = Get-NetworkWinRtTask ($radio.SetStateAsync($state)) ([Windows.Devices.Radios.RadioAccessStatus])
+        [string]$res -eq 'Allowed'
+    } catch { $false }
+}
+
+# What the Wi-Fi tile says: Lit, Title, Sub.
+function Get-NetworkWifiText($Wifi, [bool]$Wired) {
+    if ($Wifi.Connected) {
+        $title = if ($Wifi.Ssid) { $Wifi.Ssid } else { 'Wi-Fi' }
+        return @{ Lit = $true; Glyph = [string][char]0xE701; Title = $title; Sub = ('Wi-Fi - {0}%' -f $Wifi.Signal) }
+    }
+    if ($Wired) { return @{ Lit = $true; Glyph = [string][char]0xE839; Title = 'Ethernet'; Sub = 'Connected' } }
+    @{ Lit = $false; Glyph = [string][char]0xE701; Title = 'Wi-Fi'; Sub = 'Not connected' }
+}
+function Get-NetworkBluetoothText([string]$State) {
+    switch ($State) {
+        'on' { @{ Lit = $true; Sub = 'On' } }
+        'off' { @{ Lit = $false; Sub = 'Off' } }
+        default { @{ Lit = $false; Sub = 'Not on this PC' } }
+    }
+}
+function Open-NetworkSettings([string]$Uri, [string]$Fallback) {
+    try { Start-Process $Uri } catch {
+        if ($Fallback) { try { Start-Process $Fallback } catch { Set-Status "Couldn't open Windows settings: $($_.Exception.Message)" } }
+        else { Set-Status "Couldn't open Windows settings: $($_.Exception.Message)" }
+    }
+}
+
+function New-NetworkTiles {
+    $script:NetworkWifiTile = New-Tile ([string][char]0xE701) 'Wi-Fi' 'Checking...' {
+        Open-NetworkSettings 'ms-availablenetworks:' 'ms-settings:network-wifi'
+    }
+    $script:NetworkBluetoothTile = New-Tile ([string][char]0xE702) 'Bluetooth' 'Checking...' {
+        param($tile)
+        $now = Get-NetworkBluetooth
+        if ($now -eq 'none' -or -not (Set-NetworkBluetooth ($now -ne 'on'))) {
+            Open-NetworkSettings 'ms-settings:bluetooth' ''
+        }
+        Update-NetworkTiles
+    }
+    $settings = New-Tile ([string][char]0xE713) 'Settings' 'Windows settings' { Open-NetworkSettings 'ms-settings:' '' }
+    $script:NetworkSettingsTile = $settings
+    Update-NetworkTiles
+    @($script:NetworkWifiTile, $script:NetworkBluetoothTile, $settings)
+}
+function Update-NetworkTiles {
+    if (-not (Get-Variable NetworkWifiTile -Scope Script -ErrorAction SilentlyContinue) -or -not $script:NetworkWifiTile) { return }
+    $w = Get-NetworkWifiText (Get-NetworkWifi) (Get-NetworkWired)
+    $script:NetworkWifiTile.Tag.Icon.Child.Text = $w.Glyph
+    $script:NetworkWifiTile.Tag.Title.Text = $w.Title
+    Set-TileOn $script:NetworkWifiTile $w.Lit $w.Sub
+    $b = Get-NetworkBluetoothText (Get-NetworkBluetooth)
+    Set-TileOn $script:NetworkBluetoothTile $b.Lit $b.Sub
+}
+
+# -Bluetooth on|off|status: also says which Wi-Fi network is in use.
+function Invoke-NetworkCommand([string]$Bluetooth) {
+    try {
+        $what = $Bluetooth.Trim().ToLower()
+        if ($what -notin 'on', 'off', 'status') { Write-Warning "Say -Bluetooth on, off or status (not '$Bluetooth')."; return 1 }
+        $code = 0
+        if ($what -ne 'status') {
+            if ((Get-NetworkBluetooth) -eq 'none') { Write-Warning 'There is no Bluetooth on this PC.'; $code = 1 }
+            elseif (-not (Set-NetworkBluetooth ($what -eq 'on'))) { Write-Warning "Couldn't switch Bluetooth $what. Try it in Windows settings."; $code = 1 }
+        }
+        $wifi = Get-NetworkWifi
+        if ($wifi.Connected) { Write-Host ('Wi-Fi: {0} ({1}%)' -f $(if ($wifi.Ssid) { $wifi.Ssid } else { 'connected' }), $wifi.Signal) }
+        else { Write-Host 'Wi-Fi: not connected' }
+        $bt = Get-NetworkBluetooth
+        Write-Host ('Bluetooth: ' + $(if ($bt -eq 'none') { 'not on this PC' } else { $bt }))
+        $code
+    } catch { Write-Warning "Network: $($_.Exception.Message)"; 1 }
+}
+
+# === End widget: network and bluetooth =============================================
+#
+#
+#
+# === Widget: quick actions (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# The quick actions row on Home: screenshot, lock, sleep, restart, shut down.
+# Every real OS call goes through Invoke-QuickActionsRun so tests can stub it.
+$script:QuickActionsList = @(
+    @{ Id = 'screenshot'; Label = 'Screenshot'; Glyph = 0xE722; Ask = $false }
+    @{ Id = 'lock'; Label = 'Lock'; Glyph = 0xE72E; Ask = $false }
+    @{ Id = 'sleep'; Label = 'Sleep'; Glyph = 0xE708; Ask = $true }
+    @{ Id = 'restart'; Label = 'Restart'; Glyph = 0xE777; Ask = $true }
+    @{ Id = 'shutdown'; Label = 'Shut down'; Glyph = 0xE7E8; Ask = $true }
+)
+
+# Turns what a person typed into an action id, or $null.
+function ConvertTo-QuickActionsId([string]$Text) {
+    $t = ($Text -replace '[\s_-]+', '').ToLowerInvariant()
+    if (@('screenshot', 'lock', 'sleep', 'restart', 'shutdown') -contains $t) { return $t }
+    $null
+}
+
+function Initialize-QuickActionsNative {
+    if ('GlowQuickActions.Power' -as [type]) { return $true }
+    try {
+        Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+namespace GlowQuickActions {
+    public static class Power {
+        [DllImport("powrprof.dll", SetLastError = true)]
+        public static extern bool SetSuspendState(bool hibernate, bool force, bool disableWakeEvent);
+    }
+}
+'@
+        return $true
+    }
+    catch { return $false }
+}
+
+# The one place that really does something to the PC.
+function Invoke-QuickActionsRun([string]$Action) {
+    switch ($Action) {
+        'screenshot' {
+            try { Start-Process 'ms-screenclip:' -ErrorAction Stop }
+            catch { Start-Process 'SnippingTool.exe' -ArgumentList '/clip' }
+        }
+        'lock' { Start-Process 'rundll32.exe' -ArgumentList 'user32.dll,LockWorkStation' }
+        'sleep' {
+            if (-not (Initialize-QuickActionsNative)) { throw 'Sleep is not available on this PC.' }
+            [void][GlowQuickActions.Power]::SetSuspendState($false, $false, $false)
+        }
+        'restart' { Start-Process 'shutdown.exe' -ArgumentList '/r /t 0' -WindowStyle Hidden }
+        'shutdown' { Start-Process 'shutdown.exe' -ArgumentList '/s /t 0' -WindowStyle Hidden }
+        default { throw "Unknown action: $Action" }
+    }
+}
+
+# Does one action. $Confirm asks first for sleep, restart and shut down.
+# Returns $true when it ran.
+function Invoke-PowerAction {
+    param([string]$Action, [bool]$Confirm = $true)
+    $id = ConvertTo-QuickActionsId $Action
+    if (-not $id) { throw "Unknown action: $Action" }
+    $def = @($script:QuickActionsList | Where-Object { $_.Id -eq $id })[0]
+    if ($Confirm -and $def.Ask) {
+        $what = @{ sleep = 'Put the PC to sleep'; restart = 'Restart the PC'; shutdown = 'Shut down the PC' }[$id]
+        $text = "$what now?"
+        $pending = 0
+        try { $pending = [int](Get-PendingCount) } catch { $pending = 0 }
+        if ($pending -gt 0) { $text += " You have Glow changes you haven't applied yet." }
+        if (-not (Confirm-Glow $text $def.Label)) { return $false }
+    }
+    Invoke-QuickActionsRun $id
+    $true
+}
+
+function Invoke-PowerCommand {
+    param([string]$Action)
+    $id = ConvertTo-QuickActionsId $Action
+    if (-not $id) {
+        Write-Warning "Don't know '$Action'. Use one of: screenshot, lock, sleep, restart, shutdown."
+        return 1
+    }
+    try { [void](Invoke-PowerAction -Action $id -Confirm $false) }
+    catch { Write-Warning $_.Exception.Message; return 1 }
+    Write-Host "Done: $id."
+    return 0
+}
+
+function New-QuickActionsTile {
+    $tile = New-TileShell 4
+    $tile.Height = 104
+    $tile.Padding = '16,10'
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $row.HorizontalAlignment = 'Center'
+    $buttons = @()
+    foreach ($def in $script:QuickActionsList) {
+        $cell = [Windows.Controls.StackPanel]::new()
+        $cell.Width = 100
+        $cell.Cursor = 'Hand'
+        $circle = [Windows.Controls.Border]::new()
+        $circle.Width = 48
+        $circle.Height = 48
+        $circle.CornerRadius = 24
+        $circle.Background = ConvertTo-Brush '#26FFFFFF'
+        $g = [Windows.Controls.TextBlock]::new()
+        $g.Text = [string][char]$def.Glyph
+        $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+        $g.FontSize = 18
+        $g.Foreground = ConvertTo-Brush '#FFFFFF'
+        $g.HorizontalAlignment = 'Center'
+        $g.VerticalAlignment = 'Center'
+        $circle.Child = $g
+        $lab = [Windows.Controls.TextBlock]::new()
+        $lab.Text = $def.Label
+        $lab.FontSize = 11
+        $lab.Margin = '0,4,0,0'
+        $lab.HorizontalAlignment = 'Center'
+        $lab.Foreground = ConvertTo-Brush '#9A9AB0'
+        [void]$cell.Children.Add($circle)
+        [void]$cell.Children.Add($lab)
+        $cell.Tag = [pscustomobject]@{ Id = $def.Id; Circle = $circle }
+        $cell.Add_MouseEnter({ param($s, $e) $s.Tag.Circle.Background = ConvertTo-Brush '#40FFFFFF' })
+        $cell.Add_MouseLeave({ param($s, $e) $s.Tag.Circle.Background = ConvertTo-Brush '#26FFFFFF' })
+        $cell.Add_MouseLeftButtonUp({
+                param($s, $e)
+                try {
+                    $ran = Invoke-PowerAction -Action $s.Tag.Id
+                    if ($ran -and $s.Tag.Id -eq 'screenshot') { Set-Status 'Pick an area to copy, or press Esc.' }
+                }
+                catch { Set-Status $_.Exception.Message }
+            })
+        [void]$row.Children.Add($cell)
+        $buttons += $cell
+    }
+    $tile.Child = $row
+    $title = [Windows.Controls.TextBlock]::new()
+    $title.Text = 'Quick actions'
+    $tile.Tag = [pscustomobject]@{ Title = $title; Buttons = $buttons }
+    $tile
+}
+
+# === End widget: quick actions =============================================
+#
+#
+#
+# === Widget: microphone (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# Native code for the microphone: the default capture device's volume and mute
+# (Core Audio), and bringing a window to the front. Compiled on first use.
+$script:MicNativeSource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace GlowMic {
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMicEnumerator {
+        int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+        int GetDefaultAudioEndpoint(int dataFlow, int role, out IMicDevice device);
+    }
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMicDevice {
+        int Activate(ref Guid iid, int context, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+        int OpenPropertyStore(int access, out IMicPropertyStore store);
+    }
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMicPropertyStore {
+        int GetCount(out int count);
+        int GetAt(int index, out PropKey key);
+        int GetValue(ref PropKey key, out PropVar value);
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct PropKey { public Guid fmtid; public int pid; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct PropVar { public ushort vt; public ushort r1; public ushort r2; public ushort r3; public IntPtr p; public IntPtr p2; }
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMicVolume {
+        int RegisterControlChangeNotify(IntPtr notify);
+        int UnregisterControlChangeNotify(IntPtr notify);
+        int GetChannelCount(out int count);
+        int SetMasterVolumeLevel(float level, ref Guid ctx);
+        int SetMasterVolumeLevelScalar(float level, ref Guid ctx);
+        int GetMasterVolumeLevel(out float level);
+        int GetMasterVolumeLevelScalar(out float level);
+        int SetChannelVolumeLevel(int channel, float level, ref Guid ctx);
+        int SetChannelVolumeLevelScalar(int channel, float level, ref Guid ctx);
+        int GetChannelVolumeLevel(int channel, out float level);
+        int GetChannelVolumeLevelScalar(int channel, out float level);
+        int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid ctx);
+        int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+    }
+    public static class Mic {
+        [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVar v);
+        static IMicDevice Device() {
+            Type t = Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"));
+            IMicEnumerator e = (IMicEnumerator)Activator.CreateInstance(t);
+            IMicDevice d;
+            if (e.GetDefaultAudioEndpoint(1, 2, out d) != 0 || d == null) {
+                if (e.GetDefaultAudioEndpoint(1, 0, out d) != 0) return null;
+            }
+            return d;
+        }
+        static IMicVolume Volume(IMicDevice d) {
+            Guid iid = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
+            object o;
+            if (d.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) return null;
+            return (IMicVolume)o;
+        }
+        static string FriendlyName(IMicDevice d) {
+            try {
+                IMicPropertyStore s;
+                if (d.OpenPropertyStore(0, out s) != 0) return "";
+                PropKey k = new PropKey();
+                k.fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0");
+                k.pid = 14;
+                PropVar v;
+                if (s.GetValue(ref k, out v) != 0) return "";
+                string name = v.vt == 31 ? Marshal.PtrToStringUni(v.p) : "";
+                PropVariantClear(ref v);
+                return name ?? "";
+            } catch { return ""; }
+        }
+        // Returns null when there is no microphone, else { name, muted (0/1), level (0-100) }.
+        public static string[] Read() {
+            IMicDevice d = Device();
+            if (d == null) return null;
+            IMicVolume v = Volume(d);
+            if (v == null) return null;
+            bool muted; float level;
+            v.GetMute(out muted);
+            v.GetMasterVolumeLevelScalar(out level);
+            return new string[] { FriendlyName(d), muted ? "1" : "0", ((int)Math.Round(level * 100)).ToString() };
+        }
+        public static bool SetMute(bool mute) {
+            IMicDevice d = Device(); if (d == null) return false;
+            IMicVolume v = Volume(d); if (v == null) return false;
+            Guid g = Guid.Empty;
+            return v.SetMute(mute, ref g) == 0;
+        }
+        public static bool SetLevel(int percent) {
+            IMicDevice d = Device(); if (d == null) return false;
+            IMicVolume v = Volume(d); if (v == null) return false;
+            Guid g = Guid.Empty;
+            return v.SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, percent)) / 100f, ref g) == 0;
+        }
+    }
+    public static class Win {
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        public static void Front(IntPtr h) { ShowWindow(h, 9); SetForegroundWindow(h); }
+    }
+}
+'@
+
+function Initialize-MicNative {
+    if ('GlowMic.Mic' -as [type]) { return $true }
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:MicNativeSource))[0..5] | ForEach-Object { $_.ToString('x2') })
+        $dll = Join-Path $script:DataDir "GlowMic-$hash.dll"
+        if (-not (Test-Path -LiteralPath $dll)) {
+            if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+            Add-Type -TypeDefinition $script:MicNativeSource -OutputAssembly $dll -OutputType Library
+        }
+        if (-not ('GlowMic.Mic' -as [type])) { Add-Type -Path $dll }
+        return $true
+    }
+    catch {
+        try { Add-Type -TypeDefinition $script:MicNativeSource; return $true } catch { return $false }
+    }
+}
+
+# The default microphone: @{ Present; Name; Muted; Level 0-100 }.
+function Get-MicState {
+    $none = @{ Present = $false; Name = ''; Muted = $false; Level = 0 }
+    try {
+        if (-not (Initialize-MicNative)) { return $none }
+        $r = [GlowMic.Mic]::Read()
+        if (-not $r) { return $none }
+        $level = 0
+        [void][int]::TryParse([string]$r[2], [ref]$level)
+        return @{ Present = $true; Name = [string]$r[0]; Muted = ([string]$r[1] -eq '1'); Level = $level }
+    }
+    catch { return $none }
+}
+function Set-MicMute([bool]$Muted) {
+    try { return ((Initialize-MicNative) -and [GlowMic.Mic]::SetMute($Muted)) } catch { return $false }
+}
+function Set-MicLevel([int]$Level) {
+    try { return ((Initialize-MicNative) -and [GlowMic.Mic]::SetLevel([Math]::Max(0, [Math]::Min(100, $Level)))) } catch { return $false }
+}
+
+# Chat and meeting apps worth a shortcut: process names to the name people know.
+$script:MicCallApps = @(
+    @{ Name = 'Discord'; Processes = @('Discord') }
+    @{ Name = 'Teams'; Processes = @('ms-teams', 'Teams') }
+    @{ Name = 'Zoom'; Processes = @('Zoom') }
+    @{ Name = 'Slack'; Processes = @('slack') }
+)
+# Picks the first known call app among the running process names, or $null.
+function Select-MicCallApp([string[]]$ProcessNames) {
+    foreach ($app in $script:MicCallApps) {
+        foreach ($p in $app.Processes) {
+            if (@($ProcessNames) -contains $p) { return $app.Name }
+        }
+    }
+    $null
+}
+function Get-MicCallApp {
+    try { Select-MicCallApp @(Get-Process -ErrorAction Stop | ForEach-Object { $_.ProcessName }) } catch { $null }
+}
+# Brings the call app's main window to the front. Returns $true if it found one.
+function Show-MicCallApp([string]$App) {
+    try {
+        $names = @($script:MicCallApps | Where-Object { $_.Name -eq $App } | ForEach-Object { $_.Processes })
+        $p = @(Get-Process -ErrorAction Stop | Where-Object { $names -contains $_.ProcessName -and $_.MainWindowHandle -ne [IntPtr]::Zero }) | Select-Object -First 1
+        if (-not $p -or -not (Initialize-MicNative)) { return $false }
+        [GlowMic.Win]::Front($p.MainWindowHandle)
+        return $true
+    }
+    catch { return $false }
+}
+
+# Reads what -Mic asked for: mute, unmute, toggle, status or a level 0 to 100.
+function ConvertTo-MicRequest([string]$Text) {
+    $t = ([string]$Text).Trim().TrimEnd('%').ToLowerInvariant()
+    if ($t -in 'mute', 'unmute', 'toggle', 'status') { return @{ Kind = $t } }
+    $n = 0
+    if ([int]::TryParse($t, [ref]$n) -and $n -ge 0 -and $n -le 100) { return @{ Kind = 'level'; Level = $n } }
+    $null
+}
+function Format-MicStatus($State) {
+    if (-not $State.Present) { return 'No microphone found.' }
+    if ($State.Muted) { return 'Microphone: muted' }
+    'Microphone: {0}% (on)' -f $State.Level
+}
+
+function Invoke-MicCommand {
+    param([string]$Mic)
+    $req = ConvertTo-MicRequest $Mic
+    if (-not $req) { Write-Warning 'Use -Mic mute, unmute, toggle, status or a number from 0 to 100.'; return 1 }
+    $state = Get-MicState
+    if (-not $state.Present) { Write-Host (Format-MicStatus $state); return 1 }
+    $ok = $true
+    switch ($req.Kind) {
+        'mute' { $ok = Set-MicMute $true }
+        'unmute' { $ok = Set-MicMute $false }
+        'toggle' { $ok = Set-MicMute (-not $state.Muted) }
+        'level' { $ok = Set-MicLevel $req.Level }
+    }
+    if (-not $ok) { Write-Warning 'Could not change the microphone.'; return 1 }
+    if ($req.Kind -ne 'status') { $state = Get-MicState }
+    Write-Host (Format-MicStatus $state)
+    return 0
+}
+
+# --- The tile ---------------------------------------------------------------
+function New-MicButton([string]$Glyph, [string]$Text) {
+    $b = [Windows.Controls.Border]::new()
+    $b.Height = 56
+    $b.CornerRadius = 18
+    $b.Cursor = 'Hand'
+    $b.Background = ConvertTo-Brush '#26FFFFFF'
+    $sp = [Windows.Controls.StackPanel]::new()
+    $sp.VerticalAlignment = 'Center'
+    $sp.HorizontalAlignment = 'Center'
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = $Glyph
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = 16
+    $g.HorizontalAlignment = 'Center'
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Text
+    $t.FontSize = 12
+    $t.FontWeight = 'SemiBold'
+    $t.HorizontalAlignment = 'Center'
+    $t.Margin = '0,3,0,0'
+    [void]$sp.Children.Add($g)
+    [void]$sp.Children.Add($t)
+    $b.Child = $sp
+    $b.Tag = [pscustomobject]@{ Glyph = $g; Text = $t }
+    $b
+}
+
+function Set-MicLevelFill([int]$Level) {
+    if (-not $script:MicTile) { return }
+    $script:MicSliderLevel = $Level
+    $script:MicPercent.Text = "$Level%"
+    $w = [Math]::Max(0, $script:MicTrack.ActualWidth)
+    $script:MicFill.Width = [Math]::Round($w * $Level / 100)
+}
+
+function New-MicTile {
+    $tile = New-TileShell 2
+    $tile.Height = 276
+    $tile.Padding = '16,14'
+    $grid = [Windows.Controls.Grid]::new()
+    foreach ($h in 'Auto', '*', 'Auto') {
+        $row = [Windows.Controls.RowDefinition]::new()
+        $row.Height = $h
+        [void]$grid.RowDefinitions.Add($row)
+    }
+    # Top: which app, or the microphone's name.
+    $head = [Windows.Controls.StackPanel]::new()
+    $script:MicTitle = [Windows.Controls.TextBlock]::new()
+    $script:MicTitle.FontSize = 15
+    $script:MicTitle.FontWeight = 'SemiBold'
+    $script:MicTitle.TextTrimming = 'CharacterEllipsis'
+    $script:MicSub = [Windows.Controls.TextBlock]::new()
+    $script:MicSub.FontSize = 12
+    $script:MicSub.Foreground = ConvertTo-Brush '#9A9AB0'
+    $script:MicSub.TextTrimming = 'CharacterEllipsis'
+    [void]$head.Children.Add($script:MicTitle)
+    [void]$head.Children.Add($script:MicSub)
+    [Windows.Controls.Grid]::SetRow($head, 0)
+    [void]$grid.Children.Add($head)
+    # Middle: big buttons.
+    $buttons = [Windows.Controls.Grid]::new()
+    $buttons.VerticalAlignment = 'Center'
+    foreach ($i in 1..2) {
+        $col = [Windows.Controls.ColumnDefinition]::new()
+        $col.Width = '*'
+        [void]$buttons.ColumnDefinitions.Add($col)
+    }
+    $script:MicMuteButton = New-MicButton ([string][char]0xE720) 'Mute mic'
+    $script:MicBackButton = New-MicButton ([string][char]0xE717) 'Back to call'
+    $script:MicBackButton.Margin = '6,0,0,0'
+    $script:MicBackButton.Visibility = 'Collapsed'
+    [Windows.Controls.Grid]::SetColumn($script:MicMuteButton, 0)
+    [Windows.Controls.Grid]::SetColumn($script:MicBackButton, 1)
+    [void]$buttons.Children.Add($script:MicMuteButton)
+    [void]$buttons.Children.Add($script:MicBackButton)
+    [Windows.Controls.Grid]::SetRow($buttons, 1)
+    [void]$grid.Children.Add($buttons)
+    # Bottom: the slider and its caption.
+    $bottom = [Windows.Controls.StackPanel]::new()
+    $script:MicTrack = [Windows.Controls.Border]::new()
+    $script:MicTrack.Height = 22
+    $script:MicTrack.CornerRadius = 11
+    $script:MicTrack.Background = ConvertTo-Brush '#26FFFFFF'
+    $script:MicTrack.Cursor = 'Hand'
+    $over = [Windows.Controls.Grid]::new()
+    $script:MicFill = [Windows.Controls.Border]::new()
+    $script:MicFill.CornerRadius = 11
+    $script:MicFill.HorizontalAlignment = 'Left'
+    $script:MicFill.Width = 0
+    $script:MicFill.Background = ConvertTo-Brush '#F0F0F7'
+    [void]$over.Children.Add($script:MicFill)
+    $icon = [Windows.Controls.TextBlock]::new()
+    $icon.Text = [string][char]0xE720
+    $icon.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $icon.FontSize = 12
+    $icon.Margin = '8,0,0,0'
+    $icon.VerticalAlignment = 'Center'
+    $icon.HorizontalAlignment = 'Left'
+    $icon.Foreground = ConvertTo-Brush '#7E7E96'
+    $icon.IsHitTestVisible = $false
+    [void]$over.Children.Add($icon)
+    $script:MicPercent = [Windows.Controls.TextBlock]::new()
+    $script:MicPercent.FontSize = 11
+    $script:MicPercent.FontWeight = 'SemiBold'
+    $script:MicPercent.Margin = '0,0,10,0'
+    $script:MicPercent.VerticalAlignment = 'Center'
+    $script:MicPercent.HorizontalAlignment = 'Right'
+    $script:MicPercent.Foreground = ConvertTo-Brush '#7E7E96'
+    $script:MicPercent.IsHitTestVisible = $false
+    [void]$over.Children.Add($script:MicPercent)
+    $script:MicTrack.Child = $over
+    $cap = [Windows.Controls.TextBlock]::new()
+    $cap.Text = 'Microphone volume'
+    $cap.FontSize = 11
+    $cap.Margin = '2,6,0,0'
+    $cap.Foreground = ConvertTo-Brush '#9A9AB0'
+    [void]$bottom.Children.Add($script:MicTrack)
+    [void]$bottom.Children.Add($cap)
+    [Windows.Controls.Grid]::SetRow($bottom, 2)
+    [void]$grid.Children.Add($bottom)
+    $tile.Child = $grid
+    $tile.Tag = [pscustomobject]@{ Icon = $null; Title = $script:MicTitle; Sub = $script:MicSub; Click = {} }
+    $script:MicTile = $tile
+    $script:MicSliderLevel = 0
+    $script:MicDragging = $false
+    $script:MicApp = $null
+    $script:MicPresent = $false
+    $script:MicMuted = $false
+
+    # Setting the level from a mouse position or the wheel.
     $setFromMouse = {
         param($e)
         if (-not $script:MicPresent) { return }
@@ -10784,7 +12686,323 @@ Register-DockPanel 'calendar' 'New-DockCalendarPanel' 'Update-DockCalendarPanel'
 #
 #
 # === Dock panel: discord ===============================================
-# Code for this panel goes between this line and its End line.
+# Discord has no public call API, so "in a call" means Discord is using the
+# microphone right now (Windows keeps that per app in the registry).
+$script:DockDiscordMicKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged'
+$script:DockDiscordTimer = $null
+$script:DockDiscordMuteButton = $null
+$script:DockDiscordState = $null
+$script:DockDiscordHeader = $null
+$script:DockDiscordDot = $null
+$script:DockDiscordSub = $null
+$script:DockDiscordFill = $null
+$script:DockDiscordTrack = $null
+$script:DockDiscordPercent = $null
+$script:DockDiscordDragging = $false
+
+# Mic-use entries of Discord: objects with Path, Start, Stop (FILETIME numbers).
+function Get-DockDiscordMicEntries {
+    $out = @()
+    try {
+        foreach ($k in @(Get-ChildItem -Path $script:DockDiscordMicKey -ErrorAction Stop)) {
+            if ($k.PSChildName -notlike '*discord*') { continue }
+            $p = Get-ItemProperty -Path $k.PSPath -ErrorAction Stop
+            $start = 0L; $stop = 0L
+            if ($p.PSObject.Properties['LastUsedTimeStart']) { $start = [long]$p.LastUsedTimeStart }
+            if ($p.PSObject.Properties['LastUsedTimeStop']) { $stop = [long]$p.LastUsedTimeStop }
+            $out += [pscustomobject]@{ Path = ($k.PSChildName -replace '#', '\'); Start = $start; Stop = $stop }
+        }
+    }
+    catch { }
+    $out
+}
+
+# Pure: @{ InCall; Start } from entries. In use now = it started and has not stopped.
+function Test-DockDiscordInCall($Entries) {
+    $best = 0L
+    foreach ($e in @($Entries)) {
+        if (-not $e) { continue }
+        if ("$($e.Path)" -notlike '*discord*') { continue }
+        if ([long]$e.Start -gt 0 -and [long]$e.Stop -eq 0 -and [long]$e.Start -gt $best) { $best = [long]$e.Start }
+    }
+    @{ InCall = ($best -gt 0); Start = $best }
+}
+
+# Pure: "12:34", or "1:02:03" once it passes an hour.
+function Format-DockDiscordTimer([double]$Seconds) {
+    $s = [int][Math]::Max(0.0, [Math]::Floor($Seconds))
+    $h = [int][Math]::Floor($s / 3600)
+    $m = [int][Math]::Floor(($s % 3600) / 60)
+    $r = $s % 60
+    if ($h -gt 0) { return ('{0}:{1:00}:{2:00}' -f $h, $m, $r) }
+    '{0:00}:{1:00}' -f $m, $r
+}
+
+# Pure: the call time from a FILETIME start and the current FILETIME.
+function Get-DockDiscordCallTime([long]$Start, [long]$NowFileTime) {
+    Format-DockDiscordTimer (($NowFileTime - $Start) / 1e7)
+}
+
+# Pure: what the mute button shows.
+function Get-DockDiscordMuteLook([bool]$Muted) {
+    if ($Muted) { return @{ Glyph = [string][char]0xF781; Label = 'Mic muted'; Fill = '#E5484D' } }
+    @{ Glyph = [string][char]0xE720; Label = 'Mute mic'; Fill = '#33FFFFFF' }
+}
+
+# Pure: slider position to a level 0..100.
+function Get-DockDiscordLevelFromX([double]$X, [double]$Width) {
+    if ($Width -le 0) { return 0 }
+    [int][Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $X / $Width)) * 100)
+}
+
+# Pure: header lines from the facts. Returns @{ Running; InCall; Text }.
+function Get-DockDiscordHeaderText([bool]$Running, [bool]$InCall, [string]$CallTime) {
+    if (-not $Running) { return 'Not running' }
+    if ($InCall) { return $CallTime }
+    'Open, not in a call'
+}
+
+function Get-DockDiscordProcess {
+    try { @(Get-Process -Name 'Discord' -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero }) | Select-Object -First 1 } catch { $null }
+}
+function Test-DockDiscordRunning {
+    try { [bool]@(Get-Process -Name 'Discord' -ErrorAction Stop).Count } catch { $false }
+}
+
+function Set-DockDiscordMuteLook([bool]$Muted) {
+    if (-not $script:DockDiscordMuteButton) { return }
+    $look = Get-DockDiscordMuteLook $Muted
+    $b = $script:DockDiscordMuteButton
+    $b.Tag.Glyph.Text = $look.Glyph
+    $b.Tag.Label.Text = $look.Label
+    $b.Background = ConvertTo-Brush $look.Fill -Exact
+}
+
+function Set-DockDiscordLevelLook([int]$Level) {
+    if (-not $script:DockDiscordFill) { return }
+    $w = $script:DockDiscordTrack.ActualWidth
+    if ($w -le 0) { $w = 170 }
+    $script:DockDiscordFill.Width = $w * $Level / 100
+    $script:DockDiscordPercent.Text = "$Level%"
+}
+
+# Click on "Mute mic": flips Windows' microphone mute.
+function Switch-DockDiscordMute {
+    try {
+        $mic = Get-MicState
+        if (-not $mic.Present) { Set-Status 'No microphone found.'; return }
+        $want = -not $mic.Muted
+        if (Set-MicMute $want) { Set-DockDiscordMuteLook $want; Set-Status $(if ($want) { 'Microphone muted' } else { 'Microphone on' }) }
+        else { Set-Status 'Could not change the microphone.' }
+    }
+    catch { Set-Status $_.Exception.Message }
+}
+
+function Open-DockDiscordWindow {
+    try {
+        $p = Get-DockDiscordProcess
+        if (-not $p) { Set-Status 'Discord has no window to show.'; return }
+        Show-DockWindowOf ([int]$p.Id)
+        Hide-DockPanel
+    }
+    catch { Set-Status $_.Exception.Message }
+}
+
+function New-DockDiscordBigButton([string]$Glyph, [string]$Label, [string]$Fill, [scriptblock]$OnClick) {
+    $b = [Windows.Controls.Border]::new()
+    $b.Width = 150
+    $b.Height = 90
+    $b.CornerRadius = 18
+    $b.Margin = '0,0,10,0'
+    $b.Cursor = 'Hand'
+    $b.Background = ConvertTo-Brush $Fill -Exact
+    $b.BorderBrush = ConvertTo-Brush '#33FFFFFF'
+    $b.BorderThickness = 1
+    $sp = [Windows.Controls.StackPanel]::new()
+    $sp.VerticalAlignment = 'Center'
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = $Glyph
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = 26
+    $g.HorizontalAlignment = 'Center'
+    $g.Foreground = ConvertTo-Brush '#F0F0F7'
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Label
+    $t.FontSize = 13
+    $t.FontWeight = 'SemiBold'
+    $t.Margin = '0,6,0,0'
+    $t.HorizontalAlignment = 'Center'
+    $t.Foreground = ConvertTo-Brush '#F0F0F7'
+    [void]$sp.Children.Add($g)
+    [void]$sp.Children.Add($t)
+    $b.Child = $sp
+    $b.Tag = @{ Glyph = $g; Label = $t; Click = $OnClick }
+    $b.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; try { & $s.Tag.Click } catch { Set-Status $_.Exception.Message } })
+    $b
+}
+
+function Set-DockDiscordLevelFromMouse($e) {
+    try {
+        $lvl = Get-DockDiscordLevelFromX ($e.GetPosition($script:DockDiscordTrack).X) $script:DockDiscordTrack.ActualWidth
+        Set-DockDiscordLevelLook $lvl
+        [void](Set-MicLevel $lvl)
+    }
+    catch { Set-Status $_.Exception.Message }
+}
+
+function New-DockDiscordPanel {
+    $root = [Windows.Controls.StackPanel]::new()
+    $root.Width = 320
+
+    # Header: blue circle with a headset, name, call time
+    $head = [Windows.Controls.StackPanel]::new()
+    $head.Orientation = 'Horizontal'
+    $head.Margin = '0,0,0,14'
+    $circle = [Windows.Controls.Border]::new()
+    $circle.Width = 40
+    $circle.Height = 40
+    $circle.CornerRadius = 20
+    $circle.Background = ConvertTo-Brush '#5865F2' -Exact
+    $ig = [Windows.Controls.TextBlock]::new()
+    $ig.Text = [string][char]0xE7F6
+    $ig.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $ig.FontSize = 20
+    $ig.Foreground = [Windows.Media.Brushes]::White
+    $ig.HorizontalAlignment = 'Center'
+    $ig.VerticalAlignment = 'Center'
+    $circle.Child = $ig
+    [void]$head.Children.Add($circle)
+    $col = [Windows.Controls.StackPanel]::new()
+    $col.Margin = '12,0,0,0'
+    $col.VerticalAlignment = 'Center'
+    $name = [Windows.Controls.TextBlock]::new()
+    $name.Text = 'Discord'
+    $name.FontSize = 17
+    $name.FontWeight = 'Bold'
+    $name.Foreground = ConvertTo-Brush '#F0F0F7'
+    [void]$col.Children.Add($name)
+    $line = [Windows.Controls.StackPanel]::new()
+    $line.Orientation = 'Horizontal'
+    $dot = [Windows.Shapes.Ellipse]::new()
+    $dot.Width = 8
+    $dot.Height = 8
+    $dot.Margin = '0,0,6,0'
+    $dot.Fill = ConvertTo-Brush '#2FBF71' -Exact
+    $dot.Visibility = 'Collapsed'
+    $sub = [Windows.Controls.TextBlock]::new()
+    $sub.FontSize = 12
+    $sub.Text = 'Not running'
+    $sub.Foreground = ConvertTo-Brush '#9A9AB0'
+    [void]$line.Children.Add($dot)
+    [void]$line.Children.Add($sub)
+    [void]$col.Children.Add($line)
+    [void]$head.Children.Add($col)
+    [void]$root.Children.Add($head)
+    $script:DockDiscordDot = $dot
+    $script:DockDiscordSub = $sub
+
+    # Two big buttons
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $mute = New-DockDiscordBigButton ([string][char]0xE720) 'Mute mic' '#33FFFFFF' { Switch-DockDiscordMute }
+    $back = New-DockDiscordBigButton ([string][char]0xE717) 'Back to call' '#2FBF71' { Open-DockDiscordWindow }
+    $back.Margin = '0'
+    [void]$row.Children.Add($mute)
+    [void]$row.Children.Add($back)
+    [void]$root.Children.Add($row)
+    $script:DockDiscordMuteButton = $mute
+
+    # Microphone level row
+    $lv = [Windows.Controls.Grid]::new()
+    $lv.Margin = '0,16,0,0'
+    foreach ($w in @('Auto', '*', 'Auto')) {
+        $cd = [Windows.Controls.ColumnDefinition]::new()
+        $cd.Width = [Windows.GridLength]::Auto
+        if ($w -eq '*') { $cd.Width = [Windows.GridLength]::new(1, [Windows.GridUnitType]::Star) }
+        $lv.ColumnDefinitions.Add($cd)
+    }
+    $sg = [Windows.Controls.TextBlock]::new()
+    $sg.Text = [string][char]0xE767
+    $sg.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $sg.FontSize = 16
+    $sg.VerticalAlignment = 'Center'
+    $sg.Foreground = ConvertTo-Brush '#F0F0F7'
+    [Windows.Controls.Grid]::SetColumn($sg, 0)
+    [void]$lv.Children.Add($sg)
+    $track = [Windows.Controls.Grid]::new()
+    $track.Height = 24
+    $track.Margin = '10,0,10,0'
+    $track.Background = [Windows.Media.Brushes]::Transparent
+    $tb = [Windows.Controls.Border]::new()
+    $tb.Height = 6
+    $tb.CornerRadius = 3
+    $tb.Background = ConvertTo-Brush '#40FFFFFF'
+    $fill = [Windows.Controls.Border]::new()
+    $fill.Height = 6
+    $fill.CornerRadius = 3
+    $fill.HorizontalAlignment = 'Left'
+    $fill.Width = 0
+    $fill.Background = ConvertTo-Brush '#F0F0F7'
+    [void]$track.Children.Add($tb)
+    [void]$track.Children.Add($fill)
+    [Windows.Controls.Grid]::SetColumn($track, 1)
+    [void]$lv.Children.Add($track)
+    $pc = [Windows.Controls.TextBlock]::new()
+    $pc.Text = '0%'
+    $pc.FontSize = 13
+    $pc.MinWidth = 38
+    $pc.TextAlignment = 'Right'
+    $pc.VerticalAlignment = 'Center'
+    $pc.Foreground = ConvertTo-Brush '#F0F0F7'
+    [Windows.Controls.Grid]::SetColumn($pc, 2)
+    [void]$lv.Children.Add($pc)
+    [void]$root.Children.Add($lv)
+    $script:DockDiscordTrack = $track
+    $script:DockDiscordFill = $fill
+    $script:DockDiscordPercent = $pc
+    $setFromMouse = {
+        param($s, $e)
+        try {
+            $lvl = Get-DockDiscordLevelFromX ($e.GetPosition($script:DockDiscordTrack).X) $script:DockDiscordTrack.ActualWidth
+            Set-DockDiscordLevelLook $lvl
+            [void](Set-MicLevel $lvl)
+        }
+        catch { Set-Status $_.Exception.Message }
+    }
+    $track.Add_MouseLeftButtonDown({ param($s, $e) $script:DockDiscordDragging = $true; [void]$s.CaptureMouse(); & $setFromMouse $s $e }.GetNewClosure())
+    $track.Add_MouseMove({ param($s, $e) if ($script:DockDiscordDragging) { & $setFromMouse $s $e } }.GetNewClosure())
+    $track.Add_MouseLeftButtonUp({ param($s, $e) $script:DockDiscordDragging = $false; $s.ReleaseMouseCapture() })
+
+    $cap = [Windows.Controls.TextBlock]::new()
+    $cap.Text = 'Microphone level in Windows'
+    $cap.FontSize = 11
+    $cap.Margin = '26,2,0,0'
+    $cap.Foreground = ConvertTo-Brush '#9A9AB0'
+    [void]$root.Children.Add($cap)
+
+    try { Update-DockDiscordPanel } catch { Set-Status $_.Exception.Message }
+    $root
+}
+
+function Update-DockDiscordPanel {
+    if (-not $script:DockDiscordSub) { return }
+    try {
+        $running = Test-DockDiscordRunning
+        $call = Test-DockDiscordInCall (Get-DockDiscordMicEntries)
+        $inCall = ($running -and $call.InCall)
+        $time = ''
+        if ($inCall) { $time = Get-DockDiscordCallTime $call.Start ([datetime]::UtcNow.ToFileTimeUtc()) }
+        $script:DockDiscordSub.Text = Get-DockDiscordHeaderText $running $inCall $time
+        $script:DockDiscordDot.Visibility = $(if ($inCall) { 'Visible' } else { 'Collapsed' })
+        $script:DockDiscordSub.Foreground = ConvertTo-Brush $(if ($inCall) { '#F0F0F7' } else { '#9A9AB0' })
+        $mic = Get-MicState
+        Set-DockDiscordMuteLook ([bool]$mic.Muted)
+        if (-not $script:DockDiscordDragging) { Set-DockDiscordLevelLook ([int]$mic.Level) }
+    }
+    catch { Set-Status $_.Exception.Message }
+}
+
+Register-DockPanel 'discord' 'New-DockDiscordPanel' 'Update-DockDiscordPanel'
 # === End dock panel: discord ===========================================
 #
 #
