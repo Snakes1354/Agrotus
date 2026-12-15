@@ -3175,6 +3175,56 @@ Test 'dock panels: only registered panels with a maker can open' {
 #
 #
 # === Tests: dock panel: lyrics ===
+Test 'dock lyrics: LRC text becomes sorted timed lines' {
+    $l = @(ConvertFrom-DockLyricsLrc "[ar:Someone]`n[ti:Song]`n[00:12.50] Hello`n`n[00:05] Intro`n[01:02.345][00:30.5] Twice`n[00:40:25] Colon")
+    Assert ($l.Count -eq 5) "count $($l.Count)"
+    Assert ($l[0].Time -eq 5 -and $l[0].Text -eq 'Intro') 'first'
+    Assert ($l[1].Time -eq 12.5 -and $l[1].Text -eq 'Hello') 'fraction'
+    Assert ($l[2].Time -eq 30.5 -and $l[2].Text -eq 'Twice') 'multi stamp'
+    Assert ([Math]::Abs($l[4].Time - 62.345) -lt 0.0001) 'three digits'
+    Assert (@(ConvertFrom-DockLyricsLrc '').Count -eq 0) 'empty'
+}
+Test 'dock lyrics: the current line follows the position' {
+    $l = @(ConvertFrom-DockLyricsLrc "[00:05] a`n[00:10] b`n[00:20] c")
+    Assert ((Get-DockLyricsLine $l 2) -eq -1) 'before'
+    Assert ((Get-DockLyricsLine $l 5) -eq 0) 'first'
+    Assert ((Get-DockLyricsLine $l 19.9) -eq 1) 'second'
+    Assert ((Get-DockLyricsLine $l 500) -eq 2) 'last'
+    Assert ((Get-DockLyricsLine @() 5) -eq -1) 'none'
+}
+Test 'dock lyrics: position is extrapolated and resynced on a jump' {
+    $t0 = [DateTime]'2026-01-01T10:00:00'
+    Assert ((Get-DockLyricsPosition 10 $t0 $t0.AddSeconds(3) $true 100) -eq 13) 'playing'
+    Assert ((Get-DockLyricsPosition 10 $t0 $t0.AddSeconds(3) $false 100) -eq 10) 'paused'
+    Assert ((Get-DockLyricsPosition 10 $t0 $t0.AddSeconds(300) $true 100) -eq 100) 'clamped'
+    $b = @{ Position = 10; At = $t0; Playing = $true; Length = 100 }
+    $r = Get-DockLyricsRebase $b 13.4 $true 100 $t0.AddSeconds(3)
+    Assert ($r.Position -eq 10) 'small drift keeps base'
+    $r = Get-DockLyricsRebase $b 60 $true 100 $t0.AddSeconds(3)
+    Assert ($r.Position -eq 60) 'seek rebases'
+}
+Test 'dock lyrics: url and cache name' {
+    $u = Get-DockLyricsUrl 'AC/DC' 'Back In Black' 'Back In Black' 255.4
+    Assert ($u -eq 'https://lrclib.net/api/get?artist_name=AC%2FDC&track_name=Back%20In%20Black&album_name=Back%20In%20Black&duration=255') $u
+    Assert ((Get-DockLyricsUrl 'a' 'b' '' 0) -eq 'https://lrclib.net/api/get?artist_name=a&track_name=b') 'no album or duration'
+    $n = Get-DockLyricsCacheName 'A' 'B'
+    Assert ($n -match '^[0-9a-f]{24}\.json$') $n
+    Assert ($n -eq (Get-DockLyricsCacheName 'a' 'b')) 'case-insensitive'
+}
+Test 'dock lyrics: answers from the server' {
+    $r = ConvertFrom-DockLyricsResponse @{ Code = 404; Body = '' }
+    Assert ($r.Status -eq 'none') '404'
+    $r = ConvertFrom-DockLyricsResponse @{ Code = 0; Body = '' }
+    Assert ($r.Status -eq 'error') 'network'
+    $r = ConvertFrom-DockLyricsResponse @{ Code = 200; Body = '{"syncedLyrics":"[00:01.00] hi","plainLyrics":"hi"}' }
+    Assert ($r.Status -eq 'ok' -and $r.Synced -match 'hi') 'ok'
+}
+Test 'dock lyrics: the choice is remembered' {
+    Save-DockLyricsChoice $true
+    Assert (Get-DockLyricsChoice) 'on'
+    Save-DockLyricsChoice $false
+    Assert (-not (Get-DockLyricsChoice)) 'off'
+}
 # === End tests: dock panel: lyrics ===
 #
 #

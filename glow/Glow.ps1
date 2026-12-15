@@ -9961,6 +9961,368 @@ function New-DockPanelHeading([string]$Text) {
 #
 # === Dock panel: lyrics ================================================
 # Code for this panel goes between this line and its End line.
+# Live lyrics: a big click-through overlay (date, clock, current lyric line) above the dock.
+# Turned on from the music panel (Show-DockLyrics); the choice is remembered in lyrics.json.
+# The dock start code should call Restore-DockLyrics once.
+$script:DockLyricsOn = $false
+$script:DockLyricsWin = $null
+$script:DockLyricsTimer = $null
+$script:DockLyricsUi = $null
+$script:DockLyricsKey = ''
+$script:DockLyricsLines = @()
+$script:DockLyricsState = 'idle'      # idle | loading | ready | none
+$script:DockLyricsFetch = $null       # @{ Ps; Handle; Key }
+$script:DockLyricsCache = @{}
+$script:DockLyricsBase = $null        # @{ Position; At; Playing; Length }
+$script:DockLyricsLastRead = [DateTime]::MinValue
+$script:DockLyricsHideAt = $null
+$script:DockLyricsShownLine = [int]-2
+
+# LRC text -> sorted list of @{ Time = seconds; Text }. Tags like [ar:x] are ignored.
+function ConvertFrom-DockLyricsLrc([string]$Text) {
+    $out = New-Object System.Collections.ArrayList
+    if ([string]::IsNullOrEmpty($Text)) { return }
+    $stamp = '^\s*\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?\]'
+    foreach ($raw in ($Text -split "\r?\n")) {
+        $line = $raw
+        $times = New-Object System.Collections.ArrayList
+        while ($true) {
+            $m = [regex]::Match($line, $stamp)
+            if (-not $m.Success) { break }
+            $t = [double]$m.Groups[1].Value * 60 + [double]$m.Groups[2].Value
+            if ($m.Groups[3].Success) {
+                $f = $m.Groups[3].Value
+                $t += [double]$f / [Math]::Pow(10, $f.Length)
+            }
+            [void]$times.Add($t)
+            $line = $line.Substring($m.Length)
+        }
+        if ($times.Count -eq 0) { continue }
+        $txt = $line.Trim()
+        foreach ($t in $times) { [void]$out.Add(@{ Time = [double]$t; Text = $txt }) }
+    }
+    $sorted = @($out | Sort-Object { $_.Time })
+    $sorted
+}
+
+# Index of the line being sung at $Position seconds, -1 before the first line.
+function Get-DockLyricsLine($Lines, [double]$Position) {
+    $idx = -1
+    $arr = @($Lines)
+    for ($i = 0; $i -lt $arr.Count; $i++) {
+        if ($arr[$i].Time -le $Position) { $idx = $i } else { break }
+    }
+    $idx
+}
+
+# Position now, from the last reported position and when it was read.
+function Get-DockLyricsPosition([double]$Position, [DateTime]$ReadAt, [DateTime]$Now, [bool]$Playing, [double]$Length = 0) {
+    $p = $Position
+    if ($Playing) { $p += [Math]::Max(0, ($Now - $ReadAt).TotalSeconds) }
+    if ($Length -gt 0 -and $p -gt $Length) { $p = $Length }
+    [Math]::Max(0, $p)
+}
+
+# New base when Windows reports a position: keep ours unless it jumped (seek) or play/pause changed.
+function Get-DockLyricsRebase($Base, [double]$Reported, [bool]$Playing, [double]$Length, [DateTime]$Now) {
+    if ($Base) {
+        $expected = Get-DockLyricsPosition $Base.Position $Base.At $Now $Base.Playing $Base.Length
+        if ($Base.Playing -eq $Playing -and [Math]::Abs($expected - $Reported) -le 1.5) {
+            return @{ Position = $Base.Position; At = $Base.At; Playing = $Playing; Length = $Length }
+        }
+    }
+    @{ Position = $Reported; At = $Now; Playing = $Playing; Length = $Length }
+}
+
+function Get-DockLyricsUrl([string]$Artist, [string]$Title, [string]$Album, [double]$Duration) {
+    $u = 'https://lrclib.net/api/get?artist_name=' + [uri]::EscapeDataString($Artist) + '&track_name=' + [uri]::EscapeDataString($Title)
+    if ($Album) { $u += '&album_name=' + [uri]::EscapeDataString($Album) }
+    if ($Duration -gt 0) { $u += '&duration=' + [int][Math]::Round($Duration) }
+    $u
+}
+
+function Get-DockLyricsCacheName([string]$Artist, [string]$Title) {
+    $sha = [Security.Cryptography.SHA1]::Create()
+    try { $h = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(("$Artist|$Title").ToLowerInvariant())) } finally { $sha.Dispose() }
+    (($h | ForEach-Object { $_.ToString('x2') }) -join '').Substring(0, 24) + '.json'
+}
+
+# One HTTP GET. Returns @{ Code; Body }; Code 0 means the network failed. Also run inside a background runspace.
+function Invoke-DockLyricsHttp([string]$Url) {
+    try {
+        $wc = New-Object Net.WebClient
+        $wc.Headers['User-Agent'] = 'Glow-dock-lyrics'
+        $wc.Encoding = [Text.Encoding]::UTF8
+        try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch { }
+        $body = $wc.DownloadString($Url)
+        @{ Code = 200; Body = $body }
+    }
+    catch {
+        $code = 0
+        try { if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode } } catch { }
+        @{ Code = $code; Body = '' }
+    }
+}
+
+# Turns an HTTP answer into @{ Status = 'ok'|'none'|'error'; Synced; Plain }.
+function ConvertFrom-DockLyricsResponse($Http) {
+    if ($Http.Code -eq 404) { return @{ Status = 'none'; Synced = ''; Plain = '' } }
+    if ($Http.Code -ne 200) { return @{ Status = 'error'; Synced = ''; Plain = '' } }
+    try {
+        $j = $Http.Body | ConvertFrom-Json
+        $s = ''; $p = ''
+        if ($j.PSObject.Properties['syncedLyrics'] -and $j.syncedLyrics) { $s = [string]$j.syncedLyrics }
+        if ($j.PSObject.Properties['plainLyrics'] -and $j.plainLyrics) { $p = [string]$j.plainLyrics }
+        if (-not $s -and -not $p) { return @{ Status = 'none'; Synced = ''; Plain = '' } }
+        @{ Status = 'ok'; Synced = $s; Plain = $p }
+    }
+    catch { @{ Status = 'error'; Synced = ''; Plain = '' } }
+}
+
+# Synchronous fetch (used by tests and the Real check).
+function Get-DockLyricsFetch([string]$Artist, [string]$Title, [string]$Album, [double]$Duration) {
+    ConvertFrom-DockLyricsResponse (Invoke-DockLyricsHttp (Get-DockLyricsUrl $Artist $Title $Album $Duration))
+}
+
+function Read-DockLyricsCache([string]$Artist, [string]$Title) {
+    try {
+        $f = Join-Path (Join-Path $script:DataDir 'lyrics-cache') (Get-DockLyricsCacheName $Artist $Title)
+        if (Test-Path -LiteralPath $f) { return (Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json) }
+    } catch { }
+    $null
+}
+
+function Write-DockLyricsCache([string]$Artist, [string]$Title, $Result) {
+    try {
+        $dir = Join-Path $script:DataDir 'lyrics-cache'
+        if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir -Force) }
+        $o = @{ Status = $Result.Status; Synced = $Result.Synced; Plain = $Result.Plain }
+        Set-Content -LiteralPath (Join-Path $dir (Get-DockLyricsCacheName $Artist $Title)) -Value ($o | ConvertTo-Json) -Encoding UTF8
+    } catch { }
+}
+
+function Test-DockLyricsOn { [bool]$script:DockLyricsOn }
+
+function Save-DockLyricsChoice([bool]$On) {
+    try {
+        if (-not (Test-Path -LiteralPath $script:DataDir)) { [void](New-Item -ItemType Directory -Path $script:DataDir -Force) }
+        Set-Content -LiteralPath (Join-Path $script:DataDir 'lyrics.json') -Value (@{ on = $On } | ConvertTo-Json) -Encoding UTF8
+    } catch { }
+}
+
+function Get-DockLyricsChoice {
+    try {
+        $f = Join-Path $script:DataDir 'lyrics.json'
+        if (Test-Path -LiteralPath $f) {
+            $j = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($j.PSObject.Properties['on']) { return [bool]$j.on }
+        }
+    } catch { }
+    $false
+}
+
+# Called once from the dock start: brings the overlay back if it was on.
+function Restore-DockLyrics {
+    try { if (Get-DockLyricsChoice) { [void](Show-DockLyrics) } } catch { }
+}
+
+# Click-through, no-activate, tool window styles on the overlay.
+function Set-DockLyricsClickThrough($Window) {
+    try {
+        if ($env:OS -ne 'Windows_NT') { return }
+        if (-not ('GlowDockLyrics.Native' -as [type])) {
+            Add-Type -Namespace GlowDockLyrics -Name Native -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLong")] public static extern int GetWindowLong(System.IntPtr h, int i);
+[System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetWindowLong")] public static extern int SetWindowLong(System.IntPtr h, int i, int v);
+public static void ClickThrough(System.IntPtr h) {
+    int s = GetWindowLong(h, -20);
+    SetWindowLong(h, -20, s | 0x20 | 0x80000 | 0x80 | 0x08000000);
+}
+'@
+        }
+        $h = (New-Object System.Windows.Interop.WindowInteropHelper $Window).Handle
+        if ($h -ne [IntPtr]::Zero) { [GlowDockLyrics.Native]::ClickThrough($h) }
+    }
+    catch { Write-Verbose "Lyrics click-through: $($_.Exception.Message)" }
+}
+
+function New-DockLyricsWindow {
+    $w = New-Object Windows.Window
+    $w.WindowStyle = 'None'; $w.AllowsTransparency = $true; $w.Background = [Windows.Media.Brushes]::Transparent
+    $w.ShowInTaskbar = $false; $w.Topmost = $true; $w.ShowActivated = $false; $w.ResizeMode = 'NoResize'
+    $area = [Windows.SystemParameters]::WorkArea
+    $w.Width = [Math]::Max(600, $area.Width * 0.8)
+    $w.Height = [Math]::Max(300, $area.Height / 2 - 90)
+    $w.Left = $area.Left + ($area.Width - $w.Width) / 2
+    $w.Top = $area.Top + $area.Height / 2
+    $shadow = { $e = New-Object Windows.Media.Effects.DropShadowEffect; $e.BlurRadius = 14; $e.ShadowDepth = 2; $e.Opacity = 0.75; $e.Color = [Windows.Media.Colors]::Black; $e }
+    $mk = {
+        param([double]$Size, [string]$Weight, $Brush)
+        $t = New-Object Windows.Controls.TextBlock
+        $t.FontSize = $Size; $t.FontWeight = [Windows.FontWeights]::$Weight; $t.Foreground = $Brush
+        $t.TextAlignment = 'Center'; $t.TextWrapping = 'Wrap'; $t.HorizontalAlignment = 'Center'
+        $t.Effect = (& $shadow)
+        $t
+    }
+    $stack = New-Object Windows.Controls.StackPanel
+    $stack.VerticalAlignment = 'Center'; $stack.HorizontalAlignment = 'Center'
+    $white = [Windows.Media.Brushes]::White
+    $dim = New-Object Windows.Media.SolidColorBrush ([Windows.Media.Color]::FromArgb(150, 255, 255, 255))
+    $warm = $null
+    try { $warm = $script:Window.FindResource('AccentGlow') } catch { }
+    if (-not $warm) {
+        $warm = New-Object Windows.Media.LinearGradientBrush
+        $warm.StartPoint = New-Object Windows.Point 0, 0; $warm.EndPoint = New-Object Windows.Point 1, 1
+        $warm.GradientStops.Add((New-Object Windows.Media.GradientStop ([Windows.Media.Color]::FromRgb(255, 214, 128)), 0))
+        $warm.GradientStops.Add((New-Object Windows.Media.GradientStop ([Windows.Media.Color]::FromRgb(255, 140, 60)), 1))
+    }
+    $date = & $mk 18 'Normal' $dim
+    $clock = & $mk 72 'Light' $warm
+    $line = & $mk 44 'Bold' $white
+    $line.MaxWidth = $w.Width * 0.875; $line.Margin = '0,14,0,0'
+    $next = & $mk 22 'Normal' $dim
+    $next.MaxWidth = $w.Width * 0.7; $next.Margin = '0,10,0,0'
+    foreach ($c in @($date, $clock, $line, $next)) { [void]$stack.Children.Add($c) }
+    $w.Content = $stack
+    $script:DockLyricsUi = @{ Date = $date; Clock = $clock; Line = $line; Next = $next }
+    $w
+}
+
+function Get-DockLyricsText {
+    $ui = $script:DockLyricsUi
+    @{ Line = [string]$ui.Line.Text; Next = [string]$ui.Next.Text }
+}
+
+# Starts a lookup for the current song without blocking the UI.
+function Start-DockLyricsLookup([string]$Artist, [string]$Title, [string]$Album, [double]$Length) {
+    $key = "$Artist|$Title"
+    $script:DockLyricsLines = @(); $script:DockLyricsHideAt = $null
+    if ($script:DockLyricsCache.ContainsKey($key)) { Set-DockLyricsResult $script:DockLyricsCache[$key]; return }
+    $disk = Read-DockLyricsCache $Artist $Title
+    if ($disk) {
+        $r = @{ Status = [string]$disk.Status; Synced = [string]$disk.Synced; Plain = [string]$disk.Plain }
+        $script:DockLyricsCache[$key] = $r; Set-DockLyricsResult $r; return
+    }
+    $script:DockLyricsState = 'loading'
+    try {
+        $url = Get-DockLyricsUrl $Artist $Title $Album $Length
+        $ps = [PowerShell]::Create()
+        [void]$ps.AddScript("function Invoke-DockLyricsHttp { $((Get-Command Invoke-DockLyricsHttp).Definition) }; Invoke-DockLyricsHttp '$($url.Replace("'", "''"))'")
+        $script:DockLyricsFetch = @{ Ps = $ps; Handle = $ps.BeginInvoke(); Key = $key; Artist = $Artist; Title = $Title }
+    }
+    catch { $script:DockLyricsState = 'none'; $script:DockLyricsHideAt = [DateTime]::Now.AddSeconds(4) }
+}
+
+function Set-DockLyricsResult($R) {
+    if ($R.Status -eq 'ok' -and $R.Synced) {
+        $script:DockLyricsLines = @(ConvertFrom-DockLyricsLrc $R.Synced)
+    }
+    if (@($script:DockLyricsLines).Count -gt 0) { $script:DockLyricsState = 'ready' }
+    else { $script:DockLyricsState = 'none'; $script:DockLyricsHideAt = [DateTime]::Now.AddSeconds(4) }
+}
+
+function Update-DockLyricsFetch {
+    $f = $script:DockLyricsFetch
+    if (-not $f -or -not $f.Handle.IsCompleted) { return }
+    $script:DockLyricsFetch = $null
+    try {
+        $res = $f.Ps.EndInvoke($f.Handle)
+        $f.Ps.Dispose()
+        $http = @{ Code = 0; Body = '' }
+        if ($res -and @($res).Count -gt 0) { $http = @($res)[0] }
+        $r = ConvertFrom-DockLyricsResponse $http
+        if ($r.Status -ne 'error') { $script:DockLyricsCache[$f.Key] = $r; Write-DockLyricsCache $f.Artist $f.Title $r }
+        if ($f.Key -eq $script:DockLyricsKey) { Set-DockLyricsResult $r }
+    }
+    catch { if ($f.Key -eq $script:DockLyricsKey) { Set-DockLyricsResult @{ Status = 'error'; Synced = ''; Plain = '' } } }
+}
+
+# One timer tick: clock, song change, position, text.
+function Update-DockLyrics {
+    if (-not $script:DockLyricsOn -or -not $script:DockLyricsUi) { return }
+    $ui = $script:DockLyricsUi
+    $now = [DateTime]::Now
+    $ui.Date.Text = $now.ToString('ddd d MMM', [Globalization.CultureInfo]::InvariantCulture)
+    $ui.Clock.Text = $now.ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture)
+    if (($now - $script:DockLyricsLastRead).TotalSeconds -ge 1) {
+        $script:DockLyricsLastRead = $now
+        $np = $null
+        try { $np = Get-NowPlaying } catch { }
+        if ($np -and $np.Title) {
+            $key = "$($np.Artist)|$($np.Title)"
+            $playing = ([string]$np.Status -eq 'Playing')
+            $len = 0.0; if ($np.ContainsKey('LengthSeconds')) { $len = [double]$np.LengthSeconds }
+            $pos = 0.0; if ($np.ContainsKey('PositionSeconds')) { $pos = [double]$np.PositionSeconds }
+            $album = ''; if ($np.ContainsKey('Album')) { $album = [string]$np.Album }
+            if ($key -ne $script:DockLyricsKey) {
+                $script:DockLyricsKey = $key
+                $script:DockLyricsBase = $null; $script:DockLyricsShownLine = -2
+                Start-DockLyricsLookup ([string]$np.Artist) ([string]$np.Title) $album $len
+            }
+            $script:DockLyricsBase = Get-DockLyricsRebase $script:DockLyricsBase $pos $playing $len $now
+        }
+        else {
+            $script:DockLyricsKey = ''; $script:DockLyricsBase = $null; $script:DockLyricsLines = @(); $script:DockLyricsState = 'idle'
+        }
+    }
+    Update-DockLyricsFetch
+    $lines = @($script:DockLyricsLines)
+    $cur = ''; $nxt = ''
+    $small = $false
+    if ($script:DockLyricsState -eq 'ready' -and $script:DockLyricsBase) {
+        $b = $script:DockLyricsBase
+        $pos = Get-DockLyricsPosition $b.Position $b.At $now $b.Playing $b.Length
+        $i = Get-DockLyricsLine $lines $pos
+        if ($i -ge 0) { $cur = [string]$lines[$i].Text }
+        if ($i + 1 -lt $lines.Count) { $nxt = [string]$lines[$i + 1].Text }
+        $script:DockLyricsShownLine = $i
+    }
+    elseif ($script:DockLyricsState -eq 'none') { $cur = 'No lyrics for this song'; $small = $true }
+    $ui.Line.Text = $cur; $ui.Next.Text = $nxt
+    $ui.Line.FontSize = $(if ($small) { 20 } else { 44 })
+    $ui.Line.FontWeight = $(if ($small) { [Windows.FontWeights]::Normal } else { [Windows.FontWeights]::Bold })
+    $w = $script:DockLyricsWin
+    if ($w) {
+        if ($script:DockLyricsState -eq 'none' -and $script:DockLyricsHideAt -and $now -ge $script:DockLyricsHideAt) {
+            if ($w.IsVisible) { $w.Hide() }
+        }
+        elseif (-not $w.IsVisible -and ($script:DockLyricsState -ne 'none')) { try { $w.Show() } catch { } }
+    }
+}
+
+function Show-DockLyrics {
+    try {
+        if ($script:DockLyricsOn -and $script:DockLyricsWin) { return $true }
+        if (-not $script:DockLyricsWin) { $script:DockLyricsWin = New-DockLyricsWindow }
+        $script:DockLyricsOn = $true
+        $script:DockLyricsKey = ''; $script:DockLyricsLastRead = [DateTime]::MinValue; $script:DockLyricsState = 'idle'
+        $script:DockLyricsWin.Show()
+        Set-DockLyricsClickThrough $script:DockLyricsWin
+        if (-not $script:DockLyricsTimer) {
+            $t = New-Object Windows.Threading.DispatcherTimer
+            $t.Interval = [TimeSpan]::FromMilliseconds(250)
+            $t.Add_Tick({ try { Update-DockLyrics } catch { Write-Verbose "Lyrics: $($_.Exception.Message)" } })
+            $script:DockLyricsTimer = $t
+        }
+        $script:DockLyricsTimer.Start()
+        Update-DockLyrics
+        Save-DockLyricsChoice $true
+        $true
+    }
+    catch { Write-Verbose "Show-DockLyrics: $($_.Exception.Message)"; $script:DockLyricsOn = $false; $false }
+}
+
+function Hide-DockLyrics {
+    try {
+        $script:DockLyricsOn = $false
+        if ($script:DockLyricsTimer) { $script:DockLyricsTimer.Stop() }
+        if ($script:DockLyricsWin) { $script:DockLyricsWin.Hide() }
+        $f = $script:DockLyricsFetch; $script:DockLyricsFetch = $null
+        if ($f) { try { $f.Ps.Dispose() } catch { } }
+        Save-DockLyricsChoice $false
+    }
+    catch { }
+}
 # === End dock panel: lyrics ============================================
 #
 #
