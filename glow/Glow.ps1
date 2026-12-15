@@ -6637,6 +6637,178 @@ function Register-GlowMemoryWindow($Window) {
 # === Widget: glass bubbles ==========================================
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
+# Little glass droplets that float behind the pages, like water on glass.
+# One Canvas, 8 bubbles, a slow up-and-down drift each; nothing runs while
+# Glow is minimized or hidden.
+$script:BubblesCanvas = $null
+$script:BubblesOn = $false
+$script:BubblesRunning = $false
+$script:BubblesButton = $null
+$script:BubblesCount = 8
+function Get-BubblesPath { Join-Path $script:DataDir 'bubbles.json' }
+
+# Where the bubbles sit, as pixels in a Width x Height box. Same Seed, same
+# bubbles. Sizes 12-46; positions keep inside the box and avoid piling up.
+function Get-BubblesLayout {
+    param([int]$Count = 8, [double]$Width = 760, [double]$Height = 640, [int]$Seed = 7)
+    $rng = [System.Random]::new($Seed)
+    $out = New-Object System.Collections.Generic.List[object]
+    for ($i = 0; $i -lt $Count; $i++) {
+        $best = $null; $bestGap = -1e9
+        for ($try = 0; $try -lt 40; $try++) {
+            $size = [double]$rng.Next(12, 47)
+            $x = $rng.NextDouble() * [Math]::Max(0, $Width - $size)
+            $y = $rng.NextDouble() * [Math]::Max(0, $Height - $size)
+            # Smallest gap to any bubble already placed (negative = overlap).
+            $gap = 1e9
+            foreach ($o in $out) {
+                $d = [Math]::Sqrt([Math]::Pow(($x + $size / 2) - ($o.X + $o.Size / 2), 2) + [Math]::Pow(($y + $size / 2) - ($o.Y + $o.Size / 2), 2))
+                $gap = [Math]::Min($gap, $d - ($size + $o.Size) / 2)
+            }
+            if ($gap -gt $bestGap) { $bestGap = $gap; $best = [pscustomobject]@{ X = $x; Y = $y; Size = $size } }
+            if ($gap -ge 12) { break }
+        }
+        $best | Add-Member -NotePropertyName Drift -NotePropertyValue ([double]$rng.Next(6, 15)) -PassThru |
+            Add-Member -NotePropertyName Seconds -NotePropertyValue ([double]$rng.Next(6, 13)) -PassThru |
+            Add-Member -NotePropertyName Phase -NotePropertyValue ($rng.NextDouble() * 6) -PassThru |
+            ForEach-Object { $out.Add($_) }
+    }
+    ,$out.ToArray()
+}
+
+# Sunset shows them by default; Night keeps the page calm unless you ask.
+function Get-BubblesDefault { $script:UiTheme -eq 'sunset' }
+function Get-BubblesEnabled {
+    try {
+        if (Test-Path -LiteralPath (Get-BubblesPath)) {
+            $j = Get-Content -LiteralPath (Get-BubblesPath) -Raw | ConvertFrom-Json
+            $p = $j.PSObject.Properties['enabled']
+            if ($p -and $p.Value -is [bool]) { return [bool]$p.Value }
+        }
+    }
+    catch { }
+    [bool](Get-BubblesDefault)
+}
+function Save-BubblesEnabled([bool]$On) {
+    if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+    ([pscustomobject]@{ enabled = $On } | ConvertTo-Json) | Set-Content -LiteralPath (Get-BubblesPath) -Encoding UTF8
+}
+
+function New-BubblesColor([string]$NightHex, [int]$Alpha) {
+    $c = [Windows.Media.ColorConverter]::ConvertFromString((Get-ThemeColor $NightHex))
+    [Windows.Media.Color]::FromArgb([byte]$Alpha, $c.R, $c.G, $c.B)
+}
+
+function New-BubblesBubble($Spec, [string]$Tint) {
+    $g = [Windows.Controls.Grid]::new()
+    $g.Width = $Spec.Size; $g.Height = $Spec.Size
+    $g.IsHitTestVisible = $false
+    $e = [Windows.Shapes.Ellipse]::new()
+    $brush = [Windows.Media.RadialGradientBrush]::new()
+    $brush.GradientOrigin = [Windows.Point]::new(0.3, 0.3)
+    $brush.Center = [Windows.Point]::new(0.4, 0.4)
+    $brush.RadiusX = 0.7; $brush.RadiusY = 0.7
+    $brush.GradientStops.Add([Windows.Media.GradientStop]::new((New-BubblesColor '#F0F0F7' 90), 0))
+    $brush.GradientStops.Add([Windows.Media.GradientStop]::new((New-BubblesColor $Tint 40), 0.55))
+    $brush.GradientStops.Add([Windows.Media.GradientStop]::new((New-BubblesColor $Tint 15), 1))
+    $e.Fill = $brush
+    $e.Stroke = [Windows.Media.SolidColorBrush]::new((New-BubblesColor '#F0F0F7' 102))
+    $e.StrokeThickness = 1
+    [void]$g.Children.Add($e)
+    $dot = [Windows.Shapes.Ellipse]::new()
+    $dot.Width = [Math]::Max(3, $Spec.Size * 0.2); $dot.Height = $dot.Width
+    $dot.Fill = [Windows.Media.SolidColorBrush]::new((New-BubblesColor '#F0F0F7' 190))
+    $dot.HorizontalAlignment = 'Left'; $dot.VerticalAlignment = 'Top'
+    $dot.Margin = [Windows.Thickness]::new($Spec.Size * 0.2, $Spec.Size * 0.18, 0, 0)
+    [void]$g.Children.Add($dot)
+    $g.RenderTransform = [Windows.Media.TranslateTransform]::new(0, 0)
+    $g.Tag = $Spec
+    $g
+}
+
+# Starts or stops every drift. Stopping releases the animations (no timers
+# left behind); also off when Windows has window animations turned off.
+function Set-BubblesAnimation([bool]$Run) {
+    if (-not $script:BubblesCanvas) { return }
+    if ($Run -and -not [Windows.SystemParameters]::ClientAreaAnimation) { $Run = $false }
+    foreach ($b in $script:BubblesCanvas.Children) {
+        $t = $b.RenderTransform
+        if (-not $Run) { $t.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $null); continue }
+        $s = $b.Tag
+        $a = [Windows.Media.Animation.DoubleAnimation]::new()
+        $a.From = 0; $a.To = -$s.Drift
+        $a.Duration = [Windows.Duration]::new([TimeSpan]::FromSeconds($s.Seconds))
+        $a.AutoReverse = $true
+        $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+        $a.BeginTime = [TimeSpan]::FromSeconds($s.Phase)
+        $a.EasingFunction = [Windows.Media.Animation.SineEase]@{ EasingMode = 'EaseInOut' }
+        [Windows.Media.Animation.Timeline]::SetDesiredFrameRate($a, 20)
+        $t.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $a)
+    }
+    $script:BubblesRunning = $Run
+}
+
+function Update-BubblesPlace {
+    if (-not $script:BubblesCanvas) { return }
+    $w = [Math]::Max(1, $script:BubblesCanvas.ActualWidth); $h = [Math]::Max(1, $script:BubblesCanvas.ActualHeight)
+    foreach ($b in $script:BubblesCanvas.Children) {
+        [Windows.Controls.Canvas]::SetLeft($b, $b.Tag.X / 760 * $w)
+        [Windows.Controls.Canvas]::SetTop($b, $b.Tag.Y / 640 * $h)
+    }
+}
+
+function Test-BubblesShouldRun {
+    $script:BubblesOn -and $script:Window -and $script:Window.IsVisible -and $script:Window.WindowState -ne 'Minimized'
+}
+
+# Turn the bubbles on or off now.
+function Set-BubblesOn([bool]$On, [switch]$Remember) {
+    $script:BubblesOn = $On
+    if ($Remember) { Save-BubblesEnabled $On }
+    if ($script:BubblesCanvas) {
+        $script:BubblesCanvas.Visibility = if ($On) { 'Visible' } else { 'Collapsed' }
+        Set-BubblesAnimation ([bool](Test-BubblesShouldRun))
+    }
+    if ($script:BubblesButton) { $script:BubblesButton.Content = if ($On) { 'Turn off' } else { 'Turn on' } }
+}
+
+function Register-BubblesWindow($Window) {
+    $grid = $Window.FindName('PageGrid')
+    if (-not $grid) { return }
+    $canvas = [Windows.Controls.Canvas]::new()
+    $canvas.IsHitTestVisible = $false
+    $canvas.ClipToBounds = $true
+    [Windows.Controls.Grid]::SetRowSpan($canvas, 3)
+    $tints = '#C8BEFF', '#B4A9FF', '#8B7BFF', '#C8C0FF'
+    $i = 0
+    foreach ($spec in (Get-BubblesLayout -Count $script:BubblesCount -Width 760 -Height 640 -Seed 7)) {
+        [void]$canvas.Children.Add((New-BubblesBubble $spec $tints[$i % $tints.Count]))
+        $i++
+    }
+    $grid.Children.Insert(0, $canvas)
+    $script:BubblesCanvas = $canvas
+    $canvas.Add_SizeChanged({ Update-BubblesPlace })
+    $Window.Add_StateChanged({ Set-BubblesAnimation ([bool](Test-BubblesShouldRun)) })
+    $Window.Add_IsVisibleChanged({ Set-BubblesAnimation ([bool](Test-BubblesShouldRun)) })
+    Set-BubblesOn ([bool](Get-BubblesEnabled))
+}
+
+function New-BubblesCards {
+    $shell = New-CardShell 'Glass bubbles' "Little glass droplets floating behind Glow's pages, like water on glass. They use almost no power and stop when Glow is minimized."
+    $btn = New-SmallButton $script:Window 'Turn on'
+    $btn.HorizontalAlignment = 'Left'
+    $script:BubblesButton = $btn
+    $btn.Add_Click({
+            try {
+                Set-BubblesOn (-not $script:BubblesOn) -Remember
+                Set-Status $(if ($script:BubblesOn) { 'Glass bubbles are on.' } else { 'Glass bubbles are off.' })
+            }
+            catch { Set-Status "Couldn't change the bubbles: $($_.Exception.Message)" }
+        })
+    [void]$shell.Panel.Children.Add($btn)
+    $btn.Content = if (Get-BubblesEnabled) { 'Turn off' } else { 'Turn on' }
+    , @{ Card = $shell.Card; Group = 'Looks'; Keywords = 'glass bubbles droplets water floating background decoration animation looks' }
+}
 
 # === End widget: glass bubbles =============================================
 #

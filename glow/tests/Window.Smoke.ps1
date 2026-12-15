@@ -315,6 +315,27 @@ Step 'Glow itself: memory tile' {
 #
 # === Smoke: glass bubbles ===
 
+
+Step 'glass bubbles' {
+    $script:Window.FindName('NavLooks').IsChecked = $true
+    Wait-Ui
+    $found = $false
+    foreach ($c in @(New-BubblesCards)) { if ($c.Group -eq 'Looks' -and $c.Card) { $found = $true } }
+    if (-not $found) { throw 'no Glass bubbles card for Looks' }
+    $grid = $script:Window.FindName('PageGrid')
+    $canvas = $grid.Children[0]
+    if ($canvas -isnot [Windows.Controls.Canvas]) { throw 'the bubbles canvas should be the first child of PageGrid' }
+    if ($canvas.Children.Count -lt 7 -or $canvas.Children.Count -gt 10) { throw "bubbles: $($canvas.Children.Count)" }
+    if ($canvas.IsHitTestVisible) { throw 'the canvas must not take clicks' }
+    Set-BubblesOn $false
+    if ($canvas.Visibility -ne 'Collapsed') { throw 'off should collapse the canvas' }
+    Set-BubblesOn $true
+    Wait-Ui
+    if ($canvas.Visibility -ne 'Visible') { throw 'on should show the canvas' }
+    $script:Window.FindName('NavHome').IsChecked = $true
+    Wait-UiFor 400
+    Save-Picture '0m-bubbles'
+}
 # === End smoke: glass bubbles ===
 #
 #
