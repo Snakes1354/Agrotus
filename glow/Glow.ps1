@@ -131,6 +131,16 @@
     With -UpdateApps or -DiskUsage: also writes the result as JSON here.
 .PARAMETER Theme
     Glow's own look: 'sunset' (warm amber glass) or 'night' (dark purple).
+.PARAMETER Volume
+    Sound volume: 0 to 100, 'mute', 'unmute' or 'status'.
+.PARAMETER Brightness
+    Screen brightness: 0 to 100 or 'status'.
+.PARAMETER Media
+    What's playing: 'playpause', 'next', 'previous' or 'status'.
+.PARAMETER ListApps
+    Lists the apps and games the launcher on Home can open.
+.PARAMETER Launch
+    Opens an app or game by name (part of the name is enough).
 .PARAMETER NoRestart
     With -Recommended, -Load or -Undo: don't restart the taskbar afterwards.
 
@@ -183,6 +193,11 @@ param(
     [switch]$StartupReport,
     [string]$OutFile,
     [string]$Theme,
+    [string]$Volume,
+    [string]$Brightness,
+    [string]$Media,
+    [switch]$ListApps,
+    [string]$Launch,
     [switch]$NoRestart,
     [switch]$NoGui
 )
@@ -3241,7 +3256,8 @@ function Invoke-GlowCommand {
         [string]$Keep, [switch]$Update, [string]$FastGpu, [string]$NormalGpu, [string]$Glass, [switch]$RestartTaskbar, [switch]$Share, [string]$SaveLook, [string]$Play, [switch]$Undo, [switch]$Cleanup, [switch]$NoRestart,
         [switch]$Clean, [string]$RemoveApps, [switch]$RestorePoint, [string]$UseLess,
         [switch]$KeepRecycleBin, [string]$WeeklyClean, [string]$PauseUpdates, [switch]$Games, [switch]$FixGlass,
-        [switch]$Hogs, [string]$SteamOverlay, [string]$UpdateApps, [switch]$DiskUsage, [switch]$StartupReport, [string]$OutFile, [string]$Theme
+        [switch]$Hogs, [string]$SteamOverlay, [string]$UpdateApps, [switch]$DiskUsage, [switch]$StartupReport, [string]$OutFile, [string]$Theme,
+        [string]$Volume, [string]$Brightness, [string]$Media, [switch]$ListApps, [string]$Launch
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -3277,6 +3293,11 @@ function Invoke-GlowCommand {
         param($Data)
         if ($OutFile) { ConvertTo-Json -InputObject $Data -Depth 5 | Set-Content -LiteralPath $OutFile -Encoding UTF8 }
     }
+
+    # Home widgets on the command line; each widget section defines its command.
+    if ($Volume -or $Brightness) { return (Invoke-SoundCommand -Volume $Volume -Brightness $Brightness) }
+    if ($Media) { return (Invoke-MediaCommand -Action $Media) }
+    if ($ListApps -or $Launch) { return (Invoke-LauncherCommand -List:$ListApps -Launch $Launch) }
 
     if ($Theme) {
         try { Set-GlowTheme $Theme }
@@ -5857,6 +5878,11 @@ function Invoke-FixGlass {
     catch { Set-Status "Couldn't check transparency: $($_.Exception.Message)" }
 }
 
+# Home widgets: each tile maker returns one or more tiles; each updater
+# runs every few seconds while Home is showing.
+$script:WidgetTileMakers = @('New-SoundTiles', 'New-NowPlayingTile', 'New-CalendarTiles', 'New-LauncherTile')
+$script:WidgetUpdaters = @('Update-SoundTiles', 'Update-NowPlayingTile', 'Update-CalendarTiles', 'Update-LauncherTile')
+
 # --- Home: big tiles for what you use most --------------------------------------------
 function Get-TileBrush([bool]$Hover) {
     if ($script:GlassUi) { ConvertTo-Brush $(if ($Hover) { '#21FFFFFF' } else { '#14FFFFFF' }) }
@@ -5997,6 +6023,9 @@ function Update-HomeTiles {
         $why = Get-Availability $tw $script:IsWin11 $script:IsAdmin
         Set-TileOn $t $on $(if ($why) { $why } elseif ($on) { 'On' } else { 'Off' })
     }
+    foreach ($updater in $script:WidgetUpdaters) {
+        if (Get-Command $updater -ErrorAction SilentlyContinue) { try { & $updater } catch { Write-Verbose "$updater failed: $($_.Exception.Message)" } }
+    }
     $useLess = [bool](Get-UseLessState)
     Set-TileOn $script:UseLessTile $useLess $(if ($useLess) { 'On: using less' } else { 'Off' })
     $m = Get-MemoryUse
@@ -6021,6 +6050,12 @@ function New-HomeCard {
     }
     $tiles += $script:UseLessTile
     $tiles += New-OptionTile 'taskbar-autohide' ([string][char]0xE8A9) 'Hide taskbar'
+    # Widgets add their tiles here (each is a function a widget section defines).
+    foreach ($maker in $script:WidgetTileMakers) {
+        if (Get-Command $maker -ErrorAction SilentlyContinue) {
+            try { $tiles += @(& $maker) } catch { Write-Verbose "$maker failed: $($_.Exception.Message)" }
+        }
+    }
     $tiles += New-Tile ([string][char]0xE74D) 'Clean up' 'Find junk files' { Show-Card 'Handy' $script:CleanCard; Invoke-FindJunk }
     $tiles += New-Tile ([string][char]0xE895) 'Update apps' 'Newer versions' { Show-Card 'Handy' $script:AppUpdatesCard; Invoke-FindAppUpdates }
     $tiles += New-Tile ([string][char]0xE9D9) "What's busy" 'Memory and CPU' { Show-Card 'Gaming' $script:HogsCard; Invoke-ShowHogs }
@@ -6042,6 +6077,38 @@ function New-HomeCard {
     $wrap
 }
 
+# === Widget: volume and brightness (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: volume and brightness =============================================
+#
+#
+#
+# === Widget: now playing (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: now playing =============================================
+#
+#
+#
+# === Widget: calendar and timer (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: calendar and timer =============================================
+#
+#
+#
+# === Widget: app launcher (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: app launcher =============================================
+#
+#
+#
 # --- Glow's own theme card -------------------------------------------------------------
 function New-ThemeCard {
     param($Window)
@@ -7392,13 +7459,15 @@ if ($env:OS -ne 'Windows_NT') {
 if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or $Off -or $Toggle -or $Reset -or $Schedule -or $ApplySchedule -or
     $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Play -or $Undo -or $Cleanup -or
     $Clean -or $RemoveApps -or $RestorePoint -or $UseLess -or $WeeklyClean -or $PauseUpdates -or $Games -or $FixGlass -or
-    $Hogs -or $SteamOverlay -or $UpdateApps -or $DiskUsage -or $StartupReport -or $Theme) {
+    $Hogs -or $SteamOverlay -or $UpdateApps -or $DiskUsage -or $StartupReport -or $Theme -or
+    $Volume -or $Brightness -or $Media -or $ListApps -or $Launch) {
     $cliOut = @(Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
             -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Play $Play -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart `
             -Clean:$Clean -RemoveApps $RemoveApps -RestorePoint:$RestorePoint -UseLess $UseLess `
             -KeepRecycleBin:$KeepRecycleBin -WeeklyClean $WeeklyClean -PauseUpdates $PauseUpdates -Games:$Games -FixGlass:$FixGlass `
-            -Hogs:$Hogs -SteamOverlay $SteamOverlay -UpdateApps $UpdateApps -DiskUsage:$DiskUsage -StartupReport:$StartupReport -OutFile $OutFile -Theme $Theme)
+            -Hogs:$Hogs -SteamOverlay $SteamOverlay -UpdateApps $UpdateApps -DiskUsage:$DiskUsage -StartupReport:$StartupReport -OutFile $OutFile -Theme $Theme `
+            -Volume $Volume -Brightness $Brightness -Media $Media -ListApps:$ListApps -Launch $Launch)
     # Anything a command writes (like the -Share code) is printed; the last item is the exit code.
     if ($cliOut.Count -gt 1) { $cliOut[0..($cliOut.Count - 2)] | ForEach-Object { Write-Host $_ } }
     exit $(if ($cliOut.Count) { [int]$cliOut[-1] } else { 0 })

@@ -189,6 +189,30 @@ Step 'Home: big tiles' {
     if ($script:CurrentGroup -ne 'Looks') { throw "the Looks tile opened $script:CurrentGroup" }
 }
 
+# === Smoke: volume and brightness ===
+
+# === End smoke: volume and brightness ===
+#
+#
+#
+# === Smoke: now playing ===
+
+# === End smoke: now playing ===
+#
+#
+#
+# === Smoke: calendar and timer ===
+
+# === End smoke: calendar and timer ===
+#
+#
+#
+# === Smoke: app launcher ===
+
+# === End smoke: app launcher ===
+#
+#
+#
 Step "Glow's theme switch" {
     $night = @($script:ThemeButtons | Where-Object Tag -eq 'night')[0]
     if (-not $night.IsEnabled -or ($script:ThemeButtons | Where-Object Tag -eq 'sunset').IsEnabled) { throw 'only the other theme can be picked' }

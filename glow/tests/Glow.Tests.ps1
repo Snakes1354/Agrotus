@@ -2249,6 +2249,30 @@ Test "Glow's own variables never share a name with a command-line option" {
     Assert (-not $clash) "these would overwrite what you typed on the command line: $($clash -join ', ')"
 }
 
+# === Tests: volume and brightness ===
+
+# === End tests: volume and brightness ===
+#
+#
+#
+# === Tests: now playing ===
+
+# === End tests: now playing ===
+#
+#
+#
+# === Tests: calendar and timer ===
+
+# === End tests: calendar and timer ===
+#
+#
+#
+# === Tests: app launcher ===
+
+# === End tests: app launcher ===
+#
+#
+#
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green

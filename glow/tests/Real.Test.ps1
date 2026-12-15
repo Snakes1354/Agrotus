@@ -326,6 +326,30 @@ $r = Invoke-Glow @('-StartupReport')
 Check '-StartupReport (admin)' (($r.Code -eq 0 -and $r.Text -match 'Windows took [\d.]+ seconds') -or ($r.Code -eq 1 -and $r.Text -match "hasn't recorded")) $r.Text
 Write-Host "        $($r.Text.Trim())"
 
+# === Real: volume and brightness ===
+
+# === End real: volume and brightness ===
+#
+#
+#
+# === Real: now playing ===
+
+# === End real: now playing ===
+#
+#
+#
+# === Real: calendar and timer ===
+
+# === End real: calendar and timer ===
+#
+#
+#
+# === Real: app launcher ===
+
+# === End real: app launcher ===
+#
+#
+#
 Write-Host 'Updates in the background, for real (last: it may replace Glow.ps1)'
 $updData = Join-Path $env:LOCALAPPDATA 'Glow'
 Remove-Item -LiteralPath (Join-Path $updData 'update-task') -Force -ErrorAction SilentlyContinue
