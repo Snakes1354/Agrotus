@@ -153,6 +153,8 @@
     'on', 'off' or 'status' for Windows' night light (warmer screen at night).
 .PARAMETER Focus
     'on', 'off' or 'status' for do not disturb (no notification pop-ups).
+.PARAMETER Widgets
+    Desktop widgets (a glass control centre on the desktop): 'on', 'off', 'start' or 'status'.
 .PARAMETER QuickSearch
     The quick search key: 'on', 'off', 'start' or 'status'.
 .PARAMETER NoRestart
@@ -219,6 +221,7 @@ param(
     [string]$NightLight,
     [string]$Focus,
     [string]$QuickSearch,
+    [string]$Widgets,
     [switch]$NoRestart,
     [switch]$NoGui
 )
@@ -1358,8 +1361,13 @@ function Set-DarkSchedule {
 
 # What changed in each version, newest first. Shown on the History page,
 # and once after Glow updates itself.
-$script:GlowVersion = '2026.12.16.1'
+$script:GlowVersion = '2026.12.16.2'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.16.2'; Items = @(
+            'Desktop widgets: a glass control centre on your desktop with the clock, Wi-Fi, music, volume, brightness, calendar and timer (Home tile, or -Widgets on)',
+            'The glass dock is now warm amber glass in Sunset glass, and follows your theme'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.16.1'; Items = @(
             'Home widgets like the video: volume and brightness sliders, now playing, calendar and timer, app launcher',
             'More tiles: Wi-Fi and Bluetooth, microphone, battery, storage, night light, focus, quick actions',
@@ -3276,7 +3284,7 @@ function Remove-GlowExtras {
         'TranslucentTB no longer starts through Glow when you sign in.'
     }
     $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-    foreach ($pair in @(@('Glow quick search', 'Stop-QuickSearchProcess', 'Quick search'), @('Glow glass dock', 'Stop-DockProcess', 'The glass dock'))) {
+    foreach ($pair in @(@('Glow quick search', 'Stop-QuickSearchProcess', 'Quick search'), @('Glow glass dock', 'Stop-DockProcess', 'The glass dock'), @('Glow desktop widgets', 'Stop-DeskProcess', 'Desktop widgets'))) {
         if (Get-Command $pair[1] -ErrorAction SilentlyContinue) { try { & $pair[1] | Out-Null } catch { Write-Verbose $_.Exception.Message } }
         if ((Get-RegValue $runKey $pair[0]).Exists) {
             Remove-ItemProperty -Path $runKey -Name $pair[0] -ErrorAction SilentlyContinue
@@ -3297,7 +3305,7 @@ function Invoke-GlowCommand {
         [switch]$Hogs, [string]$SteamOverlay, [string]$UpdateApps, [switch]$DiskUsage, [switch]$StartupReport, [string]$OutFile, [string]$Theme,
         [string]$Volume, [string]$Brightness, [string]$Media, [switch]$ListApps, [string]$Launch,
         [string]$Bluetooth, [string]$Power, [string]$Mic, [string]$Dock,
-        [string]$NightLight, [string]$Focus, [string]$QuickSearch
+        [string]$NightLight, [string]$Focus, [string]$QuickSearch, [string]$Widgets
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -3345,10 +3353,12 @@ function Invoke-GlowCommand {
     if ($NightLight) { return (Invoke-StatusCommand -NightLight $NightLight) }
     if ($Focus) { return (Invoke-FocusCommand -Action $Focus) }
     if ($QuickSearch) { return (Invoke-QuickSearchCommand -Action $QuickSearch) }
+    if ($Widgets) { return (Invoke-DeskCommand -Action $Widgets) }
 
     if ($Theme) {
         try { Set-GlowTheme $Theme }
         catch { Write-Warning $_.Exception.Message; return 1 }
+        Restart-GlowExtrasForTheme
         Write-Host "Glow's theme is $((Get-GlowThemeInfo (Get-GlowTheme)).Name) the next time Glow opens."
         return 0
     }
@@ -5928,9 +5938,9 @@ function Invoke-FixGlass {
 # Home widgets: each tile maker returns one or more tiles; each updater
 # runs every few seconds while Home is showing.
 $script:WidgetTileMakers = @('New-NetworkTiles', 'New-NowPlayingTile', 'New-SoundTiles', 'New-MicTile', 'New-StatusTiles', 'New-FocusTile',
-    'New-CalendarTiles', 'New-QuickActionsTile', 'New-GlowMemoryTile', 'New-DockTile', 'New-QuickSearchTile', 'New-LauncherTile')
+    'New-CalendarTiles', 'New-QuickActionsTile', 'New-GlowMemoryTile', 'New-DockTile', 'New-DeskTile', 'New-QuickSearchTile', 'New-LauncherTile')
 $script:WidgetUpdaters = @('Update-NetworkTiles', 'Update-NowPlayingTile', 'Update-SoundTiles', 'Update-MicTile', 'Update-StatusTiles', 'Update-FocusTile',
-    'Update-CalendarTiles', 'Update-QuickActionsTile', 'Update-GlowMemoryTile', 'Update-DockTile', 'Update-QuickSearchTile', 'Update-LauncherTile')
+    'Update-CalendarTiles', 'Update-QuickActionsTile', 'Update-GlowMemoryTile', 'Update-DockTile', 'Update-DeskTile', 'Update-QuickSearchTile', 'Update-LauncherTile')
 # Widgets' own cards for the sections (each returns @{ Card; Group; Keywords }),
 # and hooks run once the whole window is built (each gets the window).
 $script:WidgetWords = @('Network', 'QuickActions', 'Mic', 'Dock', 'Status', 'Focus', 'GlowMemory', 'Bubbles', 'QuickSearch', 'HomeLayout',
@@ -6006,6 +6016,7 @@ function Set-TileOn($Tile, [bool]$On, [string]$Sub) {
 }
 # Goes to a section and shows a card there.
 function Show-Card([string]$Group, $Card) {
+    if ($script:DesktopWidgetsMode) { try { Start-Glow } catch { }; return }
     $script:NavButtons[$Group].IsChecked = $true
     if ($Card) { Wait-Render; $Card.BringIntoView() }
 }
@@ -7820,7 +7831,7 @@ function New-ThemeCard {
         $b.IsEnabled = $th.Id -ne $script:UiTheme
         $b.Add_Click({
                 param($src, $e)
-                try { Set-GlowTheme ([string]$src.Tag); Restart-Glow }
+                try { Set-GlowTheme ([string]$src.Tag); Restart-GlowExtrasForTheme; Restart-Glow }
                 catch { Set-Status "Couldn't change the theme: $($_.Exception.Message)" }
             })
         $buttons += $b
@@ -8943,7 +8954,7 @@ function New-DockWindow {
     $bar = [Windows.Controls.Border]::new()
     $bar.CornerRadius = 24
     $bar.Padding = '10,6'
-    $bar.Background = ConvertTo-Brush '#730E0E15'
+    $bar.Background = Get-DeskGlassBrush
     $bar.BorderBrush = ConvertTo-Brush '#33FFFFFF'
     $bar.BorderThickness = 1
     $shadow = [Windows.Media.Effects.DropShadowEffect]::new()
@@ -9067,6 +9078,7 @@ function Invoke-DockRun {
         Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
         $script:DockQuit = New-Object Threading.EventWaitHandle($false, [Threading.EventResetMode]::ManualReset, 'Glow.Dock.Quit')
         [void]$script:DockQuit.Reset()
+        $script:UiTheme = Get-GlowTheme
         $w = New-DockWindow
         $w.Show()
         $script:DockTick = 0
@@ -9208,6 +9220,442 @@ function New-DockCards {
 }
 
 # === End widget: glass dock =============================================
+#
+#
+#
+# === Widget: desktop widgets ===========================================
+# A glass control centre that floats on the desktop, like the one in the
+# Sunset glass video: clock, Wi-Fi and Bluetooth, now playing, volume and
+# brightness, calendar and timer, and quick actions. It runs as its own hidden
+# Glow process ('-Widgets start') and reuses the Home tiles. It sits on the
+# desktop under your windows unless you pick Keep on top (right-click it).
+$script:DeskRunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$script:DeskRunName = 'Glow desktop widgets'
+$script:DesktopWidgetsMode = $false
+$script:DeskUi = $null
+$script:DeskTile = $null
+# The Home tiles the desktop widgets show, in order (four columns).
+$script:DeskTileMakers = @('New-ClockTile', 'New-NetworkTiles', 'New-NowPlayingTile', 'New-SoundTiles', 'New-CalendarTiles', 'New-QuickActionsTile')
+
+function Get-DeskPath { Join-Path $script:DataDir 'widgets.json' }
+
+# { On; Left; Top; OnTop }; Left and Top are $null until you move it.
+function Read-DeskSettings {
+    $s = @{ On = $false; Left = $null; Top = $null; OnTop = $false }
+    try {
+        $p = Get-DeskPath
+        if (Test-Path -LiteralPath $p) {
+            $j = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+            foreach ($k in 'On', 'OnTop') { if ($j.PSObject.Properties[$k]) { $s[$k] = [bool]$j.$k } }
+            foreach ($k in 'Left', 'Top') { if ($j.PSObject.Properties[$k] -and $null -ne $j.$k) { $s[$k] = [double]$j.$k } }
+        }
+    }
+    catch { }
+    $s
+}
+
+function Save-DeskSettings($Settings) {
+    if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+    $o = [ordered]@{ On = [bool]$Settings.On; Left = $Settings.Left; Top = $Settings.Top; OnTop = [bool]$Settings.OnTop }
+    Set-Content -LiteralPath (Get-DeskPath) -Value ($o | ConvertTo-Json) -Encoding UTF8
+}
+
+# Where the widgets go: where you left them (kept on screen), or the top
+# right of the screen.
+function Get-DeskPosition {
+    param($WorkArea, [double]$Width, [double]$Height, $Left = $null, $Top = $null)
+    $maxL = $WorkArea.X + $WorkArea.Width - $Width
+    $maxT = $WorkArea.Y + $WorkArea.Height - $Height
+    if ($null -eq $Left -or $null -eq $Top) {
+        $Left = $maxL - 16
+        $Top = $WorkArea.Y + 16
+    }
+    @{
+        Left = [Math]::Max([double]$WorkArea.X, [Math]::Min([double]$Left, [double]$maxL))
+        Top  = [Math]::Max([double]$WorkArea.Y, [Math]::Min([double]$Top, [double]$maxT))
+    }
+}
+
+# The glass the dock and the desktop widgets are made of: warm amber in
+# Sunset glass, dark in Night.
+function Get-DeskGlassBrush {
+    if ($script:UiTheme -eq 'sunset') {
+        $b = [Windows.Media.LinearGradientBrush]::new()
+        $b.StartPoint = '0,0'
+        $b.EndPoint = '0,1'
+        $b.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString('#B3A8521F'), 0))
+        $b.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString('#A6602410'), 0.55))
+        $b.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString('#9E3A1208'), 1))
+        $b.Freeze()
+        return $b
+    }
+    ConvertTo-Brush '#B30E0E15'
+}
+
+function Test-DeskRunning {
+    try {
+        $m = $null
+        if ([Threading.Mutex]::TryOpenExisting('Glow.Widgets', [ref]$m)) { $m.Dispose(); return $true }
+    }
+    catch { }
+    $false
+}
+
+function Set-DeskAtSignIn([bool]$On) {
+    if ($On) {
+        $launch = Get-GlowLaunch '-Widgets start'
+        Set-RegValue $script:DeskRunKey $script:DeskRunName ("`"$($launch.File)`" $($launch.Arguments)") 'String'
+    }
+    else { Remove-RegValue $script:DeskRunKey $script:DeskRunName '' }
+}
+
+function Start-DeskProcess {
+    $launch = Get-GlowLaunch '-Widgets start'
+    Start-Process -FilePath $launch.File -ArgumentList $launch.Arguments -WindowStyle Hidden
+}
+
+function Stop-DeskProcess {
+    try {
+        $quit = [Threading.EventWaitHandle]::OpenExisting('Glow.Widgets.Quit')
+        [void]$quit.Set()
+        $quit.Dispose()
+    }
+    catch { }
+    for ($i = 0; $i -lt 6 -and (Test-DeskRunning); $i++) { Start-Sleep -Milliseconds 500 }
+    if (Test-DeskRunning) {
+        try {
+            Get-CimInstance Win32_Process |
+                Where-Object { $_.CommandLine -like '*-Widgets start*' -and $_.ProcessId -ne $PID } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        }
+        catch { }
+    }
+}
+
+function Set-DeskOn([bool]$On) {
+    $s = Read-DeskSettings
+    $s.On = $On
+    Save-DeskSettings $s
+    if ($On) {
+        Set-DeskAtSignIn $true
+        if (-not (Test-DeskRunning)) { Start-DeskProcess }
+    }
+    else {
+        Set-DeskAtSignIn $false
+        Stop-DeskProcess
+    }
+}
+
+function Get-DeskStatusText {
+    $s = Read-DeskSettings
+    "Desktop widgets are $(if ($s.On) { 'on' } else { 'off' }) ($(if (Test-DeskRunning) { 'running' } else { 'not running' }))$(if ($s.OnTop) { ', kept on top' })."
+}
+
+function Invoke-DeskCommand {
+    param([string]$Action)
+    switch ($Action) {
+        'on' { Set-DeskOn $true; Write-Host 'Desktop widgets are on. They start when you sign in.' }
+        'off' { Set-DeskOn $false; Write-Host 'Desktop widgets are off.' }
+        'status' { Write-Host (Get-DeskStatusText) }
+        'start' { return (Invoke-DeskRun) }
+        default { Write-Warning 'Use -Widgets on, off, start or status.'; return 1 }
+    }
+    return 0
+}
+
+# After a theme change, the dock and the widgets start again in the new look.
+function Restart-GlowExtrasForTheme {
+    try { if ((Read-DockSettings).On -and (Test-DockRunning)) { Stop-DockProcess; Start-DockProcess } } catch { }
+    try { if ((Read-DeskSettings).On -and (Test-DeskRunning)) { Stop-DeskProcess; Start-DeskProcess } } catch { }
+}
+
+function Initialize-DeskNative {
+    if ('GlowDesk.Win32' -as [type]) { return $true }
+    try {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace GlowDesk {
+    public static class Win32 {
+        [DllImport("user32.dll")]
+        static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        // Under every other window, without moving, sizing or activating it.
+        public static void ToBottom(IntPtr hWnd) { SetWindowPos(hWnd, new IntPtr(1), 0, 0, 0, 0, 0x0013); }
+    }
+}
+'@ -ErrorAction Stop
+        return $true
+    }
+    catch { return $false }
+}
+
+function Set-DeskToBottom {
+    $ui = $script:DeskUi
+    if (-not $ui -or $ui.Window.Topmost) { return }
+    try {
+        if (Initialize-DeskNative) { [GlowDesk.Win32]::ToBottom([Windows.Interop.WindowInteropHelper]::new($ui.Window).Handle) }
+    }
+    catch { }
+}
+
+function New-DeskHeaderButton([string]$Glyph, [string]$Tip, [scriptblock]$OnClick) {
+    $b = [Windows.Controls.Border]::new()
+    $b.Width = 30
+    $b.Height = 30
+    $b.CornerRadius = 15
+    $b.Margin = '4,0,0,0'
+    $b.Cursor = 'Hand'
+    $b.ToolTip = $Tip
+    $b.Background = ConvertTo-Brush '#1AFFFFFF'
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Glyph
+    $t.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $t.FontSize = 12
+    $t.HorizontalAlignment = 'Center'
+    $t.VerticalAlignment = 'Center'
+    $b.Child = $t
+    $b.Tag = $OnClick
+    $b.Add_MouseEnter({ param($s, $e) $s.Background = ConvertTo-Brush '#33FFFFFF' })
+    $b.Add_MouseLeave({ param($s, $e) $s.Background = ConvertTo-Brush '#1AFFFFFF' })
+    $b.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; try { & $s.Tag } catch { Set-Status $_.Exception.Message } })
+    $b
+}
+
+function Set-DeskOnTop([bool]$On) {
+    $s = Read-DeskSettings
+    $s.OnTop = $On
+    Save-DeskSettings $s
+    $ui = $script:DeskUi
+    if (-not $ui) { return }
+    $ui.Window.Topmost = $On
+    $ui.PinItem.IsChecked = $On
+    if (-not $On) { Set-DeskToBottom }
+}
+
+function Save-DeskPosition {
+    $ui = $script:DeskUi
+    if (-not $ui) { return }
+    $s = Read-DeskSettings
+    $s.Left = [Math]::Round($ui.Window.Left)
+    $s.Top = [Math]::Round($ui.Window.Top)
+    Save-DeskSettings $s
+}
+
+function Set-DeskWindowPosition {
+    $ui = $script:DeskUi
+    if (-not $ui -or $ui.Window.ActualWidth -le 0) { return }
+    $wa = [Windows.SystemParameters]::WorkArea
+    $s = Read-DeskSettings
+    $pos = Get-DeskPosition -WorkArea @{ X = $wa.Left; Y = $wa.Top; Width = $wa.Width; Height = $wa.Height } `
+        -Width $ui.Window.ActualWidth -Height $ui.Window.ActualHeight -Left $s.Left -Top $s.Top
+    $ui.Window.Left = $pos.Left
+    $ui.Window.Top = $pos.Top
+}
+
+# The widgets window. Uses the Home tile makers, so it replaces their
+# script variables: build it only in its own process (or a test).
+function New-DeskWindow {
+    $settings = Read-DeskSettings
+    $w = [Windows.Window]::new()
+    $w.WindowStyle = 'None'
+    $w.AllowsTransparency = $true
+    $w.Background = [Windows.Media.Brushes]::Transparent
+    $w.Topmost = [bool]$settings.OnTop
+    $w.ShowInTaskbar = $false
+    $w.ShowActivated = $false
+    $w.ResizeMode = 'NoResize'
+    $w.SizeToContent = 'WidthAndHeight'
+    $w.Title = 'Glow widgets'
+    $w.FontFamily = 'Segoe UI Variable Text, Segoe UI'
+    $w.Foreground = ConvertTo-Brush '#F0F0F7'
+    $glow = [Windows.Media.LinearGradientBrush]::new()
+    $glow.StartPoint = '0,0'
+    $glow.EndPoint = '1,1'
+    $glow.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString((Get-ThemeColor '#8B7BFF')), 0))
+    $glow.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString((Get-ThemeColor '#D06CF0')), 1))
+    $w.Resources.Add('AccentGlow', $glow)
+
+    $outer = [Windows.Controls.Grid]::new()
+    $outer.Margin = 16
+    $panel = [Windows.Controls.Border]::new()
+    $panel.CornerRadius = 30
+    $panel.Padding = '16,12,4,4'
+    $panel.Background = Get-DeskGlassBrush
+    $panel.BorderBrush = ConvertTo-Brush '#40FFFFFF'
+    $panel.BorderThickness = 1
+    $shadow = [Windows.Media.Effects.DropShadowEffect]::new()
+    $shadow.BlurRadius = 30
+    $shadow.ShadowDepth = 6
+    $shadow.Opacity = 0.45
+    $shadow.Color = [Windows.Media.Colors]::Black
+    $panel.Effect = $shadow
+    [void]$outer.Children.Add($panel)
+    $stack = [Windows.Controls.StackPanel]::new()
+    $panel.Child = $stack
+
+    # Header: drag it to move the widgets.
+    $head = [Windows.Controls.DockPanel]::new()
+    $head.Margin = '2,0,12,10'
+    $head.Background = [Windows.Media.Brushes]::Transparent
+    $head.Cursor = 'SizeAll'
+    $buttons = [Windows.Controls.StackPanel]::new()
+    $buttons.Orientation = 'Horizontal'
+    [Windows.Controls.DockPanel]::SetDock($buttons, 'Right')
+    [void]$buttons.Children.Add((New-DeskHeaderButton ([string][char]0xE8A7) 'Open Glow' { Start-Glow }))
+    [void]$buttons.Children.Add((New-DeskHeaderButton ([string][char]0xE711) 'Hide until you sign in again' { [void]$script:DeskQuitNow.Set() }))
+    [void]$head.Children.Add($buttons)
+    $titles = [Windows.Controls.StackPanel]::new()
+    $titles.Orientation = 'Horizontal'
+    $name = [Windows.Controls.TextBlock]::new()
+    $name.Text = 'Glow'
+    $name.FontSize = 15
+    $name.FontWeight = 'SemiBold'
+    $name.VerticalAlignment = 'Center'
+    [void]$titles.Children.Add($name)
+    $script:StatusText = [Windows.Controls.TextBlock]::new()
+    $script:StatusText.FontSize = 12
+    $script:StatusText.Margin = '12,0,0,0'
+    $script:StatusText.VerticalAlignment = 'Center'
+    $script:StatusText.Foreground = ConvertTo-Brush '#C8C8DA'
+    $script:StatusText.TextTrimming = 'CharacterEllipsis'
+    $script:StatusText.MaxWidth = 440
+    [void]$titles.Children.Add($script:StatusText)
+    [void]$head.Children.Add($titles)
+    $head.Add_MouseLeftButtonDown({
+            param($s, $e)
+            try { $script:DeskUi.Window.DragMove(); Save-DeskPosition } catch { }
+        })
+    [void]$stack.Children.Add($head)
+
+    $wrap = [Windows.Controls.WrapPanel]::new()
+    $wrap.Width = 4 * 150 + 4 * 12
+    $tiles = @()
+    $updaters = @()
+    foreach ($maker in $script:DeskTileMakers) {
+        if (-not (Get-Command $maker -ErrorAction SilentlyContinue)) { continue }
+        try {
+            $made = @(& $maker)
+            if ($maker -eq 'New-NetworkTiles') { $made = @($made | Where-Object { -not [object]::ReferenceEquals($_, $script:NetworkSettingsTile) }) }
+            $tiles += $made
+            $u = $maker -replace '^New-', 'Update-'
+            if ($maker -ne 'New-ClockTile' -and (Get-Command $u -ErrorAction SilentlyContinue)) { $updaters += $u }
+        }
+        catch { Write-Verbose "$maker failed: $($_.Exception.Message)" }
+    }
+    foreach ($t in $tiles) { if ($t -is [Windows.UIElement]) { [void]$wrap.Children.Add($t) } }
+    $scroll = [Windows.Controls.ScrollViewer]::new()
+    $scroll.VerticalScrollBarVisibility = 'Auto'
+    $scroll.MaxHeight = [Math]::Max(300, [Windows.SystemParameters]::WorkArea.Height - 120)
+    $scroll.Content = $wrap
+    [void]$stack.Children.Add($scroll)
+    $w.Content = $outer
+
+    $menu = [Windows.Controls.ContextMenu]::new()
+    $pin = [Windows.Controls.MenuItem]::new()
+    $pin.Header = 'Keep on top'
+    $pin.IsCheckable = $true
+    $pin.IsChecked = [bool]$settings.OnTop
+    $pin.Add_Click({ param($s, $e) Set-DeskOnTop ([bool]$s.IsChecked) })
+    [void]$menu.Items.Add($pin)
+    $open = [Windows.Controls.MenuItem]::new()
+    $open.Header = 'Open Glow'
+    $open.Add_Click({ try { Start-Glow } catch { } })
+    [void]$menu.Items.Add($open)
+    $off = [Windows.Controls.MenuItem]::new()
+    $off.Header = 'Turn desktop widgets off'
+    $off.Add_Click({ try { $s = Read-DeskSettings; $s.On = $false; Save-DeskSettings $s; Set-DeskAtSignIn $false } catch { }; [void]$script:DeskQuitNow.Set() })
+    [void]$menu.Items.Add($off)
+    $head.ContextMenu = $menu
+
+    $script:DeskUi = [pscustomobject]@{ Window = $w; Wrap = $wrap; Updaters = $updaters; PinItem = $pin; Panel = $panel }
+    $w.Add_SizeChanged({ param($s, $e) Set-DeskWindowPosition })
+    $w.Add_Activated({ param($s, $e) Set-DeskToBottom })
+    Update-DeskWindow
+    $w
+}
+
+function Update-DeskWindow {
+    $ui = $script:DeskUi
+    if (-not $ui) { return }
+    if ($script:ClockTime) {
+        $now = Get-Date
+        $script:ClockTime.Text = $now.ToString('t')
+        $script:ClockDate.Text = $now.ToString('dddd d MMMM')
+    }
+    foreach ($u in $ui.Updaters) { try { & $u } catch { Write-Verbose "$u failed: $($_.Exception.Message)" } }
+}
+
+# Runs the widgets until they are told to quit. One at a time (named mutex).
+function Invoke-DeskRun {
+    if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+        Start-Glow '-Widgets start'
+        return 0
+    }
+    $created = $false
+    $mutex = New-Object Threading.Mutex($true, 'Glow.Widgets', [ref]$created)
+    if (-not $created) { Write-Host 'Desktop widgets are already running.'; $mutex.Dispose(); return 0 }
+    try {
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+        $script:DesktopWidgetsMode = $true
+        $script:UiTheme = Get-GlowTheme
+        $script:GlassUi = $true
+        $script:CurrentGroup = 'Home'
+        $script:IsWin11 = (Get-WindowsBuild) -ge 22000
+        $script:IsAdmin = Test-IsAdmin
+        $script:DeskQuit = New-Object Threading.EventWaitHandle($false, [Threading.EventResetMode]::ManualReset, 'Glow.Widgets.Quit')
+        [void]$script:DeskQuit.Reset()
+        $script:DeskQuitNow = New-Object Threading.ManualResetEvent($false)
+        $w = New-DeskWindow
+        $script:Window = $w
+        $w.Show()
+        Set-DeskToBottom
+        $script:DeskTick = 0
+        $timer = [Windows.Threading.DispatcherTimer]::new()
+        $timer.Interval = [TimeSpan]::FromSeconds(1)
+        $timer.Add_Tick({
+                if ($script:DeskQuit.WaitOne(0) -or $script:DeskQuitNow.WaitOne(0)) {
+                    $script:DeskUi.Window.Close()
+                    [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown()
+                    return
+                }
+                $script:DeskTick++
+                if ($script:DeskTick % 5 -eq 0) { Update-DeskWindow }
+                elseif ($script:ClockTime) { $script:ClockTime.Text = (Get-Date).ToString('t') }
+            })
+        $timer.Start()
+        [Windows.Threading.Dispatcher]::Run()
+        $timer.Stop()
+    }
+    catch { Write-Warning "Desktop widgets stopped: $($_.Exception.Message)"; return 1 }
+    finally {
+        try { $mutex.ReleaseMutex() } catch { }
+        $mutex.Dispose()
+    }
+    return 0
+}
+
+# --- Home tile -------------------------------------------------------------------
+
+function New-DeskTile {
+    $script:DeskTile = New-Tile ([string][char]0xE7F4) 'Desktop widgets' 'Off' {
+        param($tile)
+        $on = -not (Read-DeskSettings).On
+        try {
+            Set-DeskOn $on
+            Set-Status $(if ($on) { 'Desktop widgets are on. Right-click their top bar to keep them on top.' } else { 'Desktop widgets are off.' })
+        }
+        catch { Set-Status "Couldn't switch the widgets: $($_.Exception.Message)" }
+        Update-DeskTile
+    }
+    $script:DeskTile
+}
+
+function Update-DeskTile {
+    if (-not $script:DeskTile) { return }
+    $on = [bool](Read-DeskSettings).On
+    Set-TileOn $script:DeskTile $on $(if ($on) { 'On your desktop' } else { 'Off' })
+}
+# === End widget: desktop widgets =======================================
 #
 #
 #
@@ -12105,7 +12553,7 @@ if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or
     $Clean -or $RemoveApps -or $RestorePoint -or $UseLess -or $WeeklyClean -or $PauseUpdates -or $Games -or $FixGlass -or
     $Hogs -or $SteamOverlay -or $UpdateApps -or $DiskUsage -or $StartupReport -or $Theme -or
     $Volume -or $Brightness -or $Media -or $ListApps -or $Launch -or $Bluetooth -or $Power -or $Mic -or $Dock -or
-    $NightLight -or $Focus -or $QuickSearch) {
+    $NightLight -or $Focus -or $QuickSearch -or $Widgets) {
     $cliOut = @(Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
             -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Play $Play -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart `
@@ -12114,7 +12562,7 @@ if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or
             -Hogs:$Hogs -SteamOverlay $SteamOverlay -UpdateApps $UpdateApps -DiskUsage:$DiskUsage -StartupReport:$StartupReport -OutFile $OutFile -Theme $Theme `
             -Volume $Volume -Brightness $Brightness -Media $Media -ListApps:$ListApps -Launch $Launch `
             -Bluetooth $Bluetooth -Power $Power -Mic $Mic -Dock $Dock `
-            -NightLight $NightLight -Focus $Focus -QuickSearch $QuickSearch)
+            -NightLight $NightLight -Focus $Focus -QuickSearch $QuickSearch -Widgets $Widgets)
     # Anything a command writes (like the -Share code) is printed; the last item is the exit code.
     if ($cliOut.Count -gt 1) { $cliOut[0..($cliOut.Count - 2)] | ForEach-Object { Write-Host $_ } }
     exit $(if ($cliOut.Count) { [int]$cliOut[-1] } else { 0 })

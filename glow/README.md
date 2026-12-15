@@ -50,7 +50,8 @@ Glow's own window is frosted glass too, on every Windows 10 and 11: you see your
 - **App launcher**: all your apps and games with their icons. Type to find one, Enter opens it. The ones you open most come first.
 - **Wi-Fi and Bluetooth**, **microphone** (mute), **battery** (on laptops), **storage**, **night light**, **focus** (do not disturb for a while) and **quick actions** (screenshot, lock, sleep, restart, shut down).
 - **Quick search**: switch it on and press **Ctrl+Alt+Space** anywhere to open apps and games.
-- **Glass dock**: your favourite apps in a glass bar at the bottom of the screen.
+- **Glass dock**: your favourite apps in a glass bar at the bottom of the screen, in warm amber glass with Sunset glass.
+- **Desktop widgets**: the clock, Wi-Fi and Bluetooth, music, volume and brightness, calendar and timer, and quick actions in one glass panel that floats on your desktop, under your windows. Drag its top bar to move it; right-click the top bar to keep it on top. Switch it on with the Home tile.
 - **Make Home yours**: right-click a tile to move it or hide it. Show hidden tiles, or put Home back as it was, from the card at the bottom of Home.
 
 **Make your own look:** set things up the way you like, type a name at the bottom of the Looks page and click **Save as my look**. It appears with the other looks, with a **Delete** button. From the command line: `-SaveLook 'My look'`, then `-Look 'My look'`.
@@ -308,6 +309,7 @@ powershell -ExecutionPolicy Bypass -File .\Glow.ps1 -Undo
 - `-Power screenshot|lock|sleep|restart|shutdown`.
 - `-NightLight on|off|status`; `-Focus on|off|status` or a number of minutes of do not disturb.
 - `-QuickSearch on|off|status` switches quick search (Ctrl+Alt+Space); `-Dock on|off|status` switches the glass dock.
+- `-Widgets on|off|status` switches the desktop widgets.
 - Add `-NoRestart` to skip restarting the taskbar.
 
 ## Undo

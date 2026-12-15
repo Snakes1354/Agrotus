@@ -428,6 +428,35 @@ Check 'dock: no longer starts at sign-in' (-not $dockRun.Exists) ''
 #
 #
 #
+# === Real: desktop widgets ===
+
+Write-Host 'Desktop widgets (with the glass dock)'
+$deskOn = Invoke-Glow @('-Widgets', 'on')
+Check 'widgets: -Widgets on works' ($deskOn.Code -eq 0) $deskOn.Text
+[void](Invoke-Glow @('-Dock', 'on'))
+Start-Sleep -Seconds 12
+$deskProc = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*-Widgets start*' -and $_.ProcessId -ne $PID })
+Check 'widgets: their process is running' ($deskProc.Count -gt 0) 'no process with -Widgets start'
+$deskRun = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'Glow desktop widgets'
+Check 'widgets: start at sign-in' ($deskRun.Exists -and "$($deskRun.Value)" -like '*-Widgets start*') "$($deskRun.Value)"
+$deskStatus = Invoke-Glow @('-Widgets', 'status')
+Check 'widgets: status says on and running' ($deskStatus.Text -like '*widgets are on (running)*') $deskStatus.Text
+# The widgets sit under other windows, like a desktop picture: show the desktop first.
+try { (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep -Seconds 2 } catch { }
+Show-Screen 'real-9-widgets-and-dock'
+try { (New-Object -ComObject Shell.Application).UndoMinimizeALL() } catch { }
+$deskOff = Invoke-Glow @('-Widgets', 'off')
+Check 'widgets: -Widgets off works' ($deskOff.Code -eq 0) $deskOff.Text
+[void](Invoke-Glow @('-Dock', 'off'))
+Start-Sleep -Seconds 3
+$deskProc = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*-Widgets start*' -and $_.ProcessId -ne $PID })
+Check 'widgets: the process is gone' ($deskProc.Count -eq 0) "$($deskProc.Count) left"
+$deskRun = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'Glow desktop widgets'
+Check 'widgets: no longer start at sign-in' (-not $deskRun.Exists) ''
+# === End real: desktop widgets ===
+#
+#
+#
 # === Real: status tiles ===
 
 Write-Host 'Status: night light command'

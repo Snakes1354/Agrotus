@@ -2665,6 +2665,64 @@ Test 'dock: command line on, status and off' {
 #
 #
 #
+# === Tests: desktop widgets ===
+Test 'desktop widgets: position defaults to the top right and stays on screen' {
+    $wa = @{ X = 0; Y = 0; Width = 1920; Height = 1040 }
+    $p = Get-DeskPosition -WorkArea $wa -Width 680 -Height 900
+    Assert ($p.Left -eq 1224 -and $p.Top -eq 16) "default: $($p.Left),$($p.Top)"
+    $p = Get-DeskPosition -WorkArea $wa -Width 680 -Height 900 -Left 100 -Top 50
+    Assert ($p.Left -eq 100 -and $p.Top -eq 50) "saved: $($p.Left),$($p.Top)"
+    $p = Get-DeskPosition -WorkArea $wa -Width 680 -Height 900 -Left 5000 -Top -300
+    Assert ($p.Left -eq 1240 -and $p.Top -eq 0) "kept on screen: $($p.Left),$($p.Top)"
+}
+
+Test 'desktop widgets: settings are kept in widgets.json' {
+    $s = Read-DeskSettings
+    Assert (-not $s.On -and $null -eq $s.Left -and -not $s.OnTop) 'defaults'
+    Save-DeskSettings @{ On = $true; Left = 40; Top = 60; OnTop = $true }
+    $s = Read-DeskSettings
+    Assert ($s.On -and $s.Left -eq 40 -and $s.Top -eq 60 -and $s.OnTop) "round trip: $($s | ConvertTo-Json -Compress)"
+    Set-Content -LiteralPath (Get-DeskPath) -Value '{ not json'
+    Assert (-not (Read-DeskSettings).On) 'a broken file means the defaults'
+    Remove-Item -LiteralPath (Get-DeskPath) -Force
+}
+
+Test 'desktop widgets: command line on, status and off' {
+    $script:DeskLog = @()
+    $script:DeskIsRunning = $false
+    function Test-DeskRunning { $script:DeskIsRunning }
+    function Start-DeskProcess { $script:DeskLog += 'start'; $script:DeskIsRunning = $true }
+    function Stop-DeskProcess { $script:DeskLog += 'stop'; $script:DeskIsRunning = $false }
+    Assert ((Get-DeskStatusText) -eq 'Desktop widgets are off (not running).') (Get-DeskStatusText)
+    $r = Invoke-DeskCommand -Action on
+    Assert ($r -eq 0 -and $script:DeskLog -contains 'start') 'on should start the widgets'
+    Assert ((Get-RegValue $script:DeskRunKey $script:DeskRunName).Value -like '*-Widgets start*') 'sign-in command'
+    Assert ((Get-DeskStatusText) -eq 'Desktop widgets are on (running).') (Get-DeskStatusText)
+    $r = Invoke-DeskCommand -Action off
+    Assert ($r -eq 0 -and $script:DeskLog -contains 'stop') 'off should stop the widgets'
+    Assert (-not (Get-RegValue $script:DeskRunKey $script:DeskRunName).Exists) 'off should remove the sign-in value'
+    $out = @(Invoke-DeskCommand -Action nonsense 3>&1)
+    Assert ($out[-1] -eq 1 -and $out.Count -eq 2) 'unknown action should warn and fail'
+    Remove-Item -LiteralPath (Get-DeskPath) -Force -ErrorAction SilentlyContinue
+}
+
+Test 'desktop widgets: a theme change restarts only what is on and running' {
+    $script:ThemeLog = @()
+    function Read-DockSettings { @{ On = $true; Pins = @() } }
+    function Test-DockRunning { $true }
+    function Stop-DockProcess { $script:ThemeLog += 'dock-stop' }
+    function Start-DockProcess { $script:ThemeLog += 'dock-start' }
+    function Read-DeskSettings { @{ On = $false } }
+    function Test-DeskRunning { $true }
+    function Stop-DeskProcess { $script:ThemeLog += 'desk-stop' }
+    function Start-DeskProcess { $script:ThemeLog += 'desk-start' }
+    Restart-GlowExtrasForTheme
+    Assert (($script:ThemeLog -join ',') -eq 'dock-stop,dock-start') ($script:ThemeLog -join ',')
+}
+# === End tests: desktop widgets ===
+#
+#
+#
 # === Tests: status tiles ===
 
 
