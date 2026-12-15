@@ -6181,7 +6181,7 @@ function Get-CalendarWeekdayOrder([int]$FirstDay) {
     0..6 | ForEach-Object { ($FirstDay + $_) % 7 }
 }
 function Format-CalendarTime([double]$Seconds) {
-    $s = [int][Math]::Ceiling([Math]::Max(0, $Seconds))
+    $s = [int][Math]::Ceiling([Math]::Max(0.0, $Seconds))
     if ($s -ge 3600) { '{0}:{1:00}:{2:00}' -f [int][Math]::Floor($s / 3600), [int][Math]::Floor(($s % 3600) / 60), ($s % 60) }
     else { '{0:00}:{1:00}' -f [int][Math]::Floor($s / 60), ($s % 60) }
 }
@@ -6195,7 +6195,7 @@ function Start-CalendarTimerState($Timer, [double]$Minutes, [datetime]$Now) {
 }
 function Suspend-CalendarTimerState($Timer, [datetime]$Now) {
     if ($Timer.State -ne 'Running') { return }
-    $Timer.Left = [Math]::Max(0, ($Timer.End - $Now).TotalSeconds)
+    $Timer.Left = [Math]::Max(0.0, ($Timer.End - $Now).TotalSeconds)
     $Timer.State = 'Paused'
 }
 function Resume-CalendarTimerState($Timer, [datetime]$Now) {
@@ -6220,7 +6220,7 @@ function Step-CalendarTimerState($Timer, [datetime]$Now) {
 }
 function Get-CalendarTimerLeft($Timer, [datetime]$Now) {
     switch ($Timer.State) {
-        'Running' { [Math]::Max(0, ($Timer.End - $Now).TotalSeconds) }
+        'Running' { [Math]::Max(0.0, ($Timer.End - $Now).TotalSeconds) }
         'Paused' { [double]$Timer.Left }
         default { 0.0 }
     }
