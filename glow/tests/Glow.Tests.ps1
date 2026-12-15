@@ -2280,6 +2280,31 @@ Test "Glow's own variables never share a name with a command-line option" {
 #
 #
 # === Tests: quick actions ===
+Test 'quick actions: names are understood' {
+    Assert ((ConvertTo-QuickActionsId 'Shut down') -eq 'shutdown') 'shut down'
+    Assert ((ConvertTo-QuickActionsId 'LOCK') -eq 'lock') 'lock'
+    Assert ($null -eq (ConvertTo-QuickActionsId 'nope')) 'bad name'
+}
+Test 'quick actions: declining the question does nothing' {
+    $script:QaRan = @()
+    function Invoke-QuickActionsRun([string]$Action) { $script:QaRan += $Action }
+    function Confirm-Glow([string]$Text, [string]$Title) { $script:QaAsked = $Text; $false }
+    $r = Invoke-PowerAction -Action 'restart'
+    Assert ($r -eq $false -and $script:QaRan.Count -eq 0) 'restart ran after No'
+    Assert ($script:QaAsked -like 'Restart*') "question: $script:QaAsked"
+    $r = Invoke-PowerAction -Action 'lock'
+    Assert ($r -and $script:QaRan -contains 'lock') 'lock should not ask'
+}
+Test 'quick actions: command line runs without asking' {
+    $script:QaRan = @()
+    function Invoke-QuickActionsRun([string]$Action) { $script:QaRan += $Action }
+    function Confirm-Glow([string]$Text, [string]$Title) { throw 'should not ask' }
+    $code = Invoke-PowerCommand -Action 'shut down' 6>$null
+    Assert ($code -eq 0 -and "$($script:QaRan)" -eq 'shutdown') "code $code ran $($script:QaRan)"
+    $code = Invoke-PowerCommand -Action 'dance' 3>$null 6>$null
+    Assert ($code -eq 1 -and $script:QaRan.Count -eq 1) 'bad action'
+}
+
 
 # === End tests: quick actions ===
 #

@@ -220,6 +220,33 @@ Step 'Home: big tiles' {
 #
 #
 # === Smoke: quick actions ===
+Step 'Home: quick actions' {
+    $qaTile = @($script:HomeTiles | Where-Object { $_.Tag.PSObject.Properties['Buttons'] })[0]
+    if (-not $qaTile) { throw 'no quick actions tile on Home' }
+    if (@($qaTile.Tag.Buttons).Count -ne 5) { throw "buttons: $(@($qaTile.Tag.Buttons).Count)" }
+    $qaRealRun = ${function:Invoke-QuickActionsRun}
+    $qaRealConfirm = ${function:Confirm-Glow}
+    try {
+        $script:QaSmokeRan = @()
+        function script:Invoke-QuickActionsRun([string]$Action) { $script:QaSmokeRan += $Action }
+        $byId = @{}
+        foreach ($b in $qaTile.Tag.Buttons) { $byId[$b.Tag.Id] = $b }
+        Invoke-TileClick $byId['lock']
+        if ("$($script:QaSmokeRan)" -ne 'lock') { throw "lock ran: $($script:QaSmokeRan)" }
+        function script:Confirm-Glow([string]$Text, [string]$Title) { $false }
+        Invoke-TileClick $byId['restart']
+        if ($script:QaSmokeRan.Count -ne 1) { throw 'declining should run nothing' }
+        function script:Confirm-Glow([string]$Text, [string]$Title) { $true }
+        Invoke-TileClick $byId['restart']
+        if ($script:QaSmokeRan -notcontains 'restart') { throw 'restart should run after Yes' }
+        Save-Picture '0g-quick-actions'
+    }
+    finally {
+        Set-Item function:script:Invoke-QuickActionsRun $qaRealRun
+        Set-Item function:script:Confirm-Glow $qaRealConfirm
+    }
+}
+
 
 # === End smoke: quick actions ===
 #

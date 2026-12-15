@@ -357,6 +357,9 @@ Write-Host "        $($r.Text.Trim())"
 #
 #
 # === Real: quick actions ===
+$qaRes = Invoke-Glow @('-Power', 'dance')
+Check 'quick actions: a bad action fails' ($qaRes.Code -eq 1) "code $($qaRes.Code)"
+
 
 # === End real: quick actions ===
 #
