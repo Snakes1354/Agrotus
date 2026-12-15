@@ -191,6 +191,42 @@ Step 'Home: big tiles' {
 
 # === Smoke: volume and brightness ===
 
+Step 'volume and brightness: two tall tiles on Home' {
+    $v = $script:SoundSliders['volume']
+    $b = $script:SoundSliders['brightness']
+    if (-not $v -or -not $b) { throw 'the volume and brightness tiles are missing' }
+    if (-not $v.Tile.Parent -or -not $b.Tile.Parent) { throw 'the tiles are not on Home' }
+    if ($v.Tile.Height -ne 276) { throw "volume tile is $($v.Tile.Height) high" }
+    $saveVol = ${function:Get-SoundVolume}; $saveSetVol = ${function:Set-SoundVolume}; $saveMute = ${function:Set-SoundMute}
+    $saveBri = ${function:Get-SoundBrightness}; $saveSetBri = ${function:Set-SoundBrightness}
+    try {
+        $script:SmokeSnd = @{ Level = 64; Muted = $false; Bri = 80 }
+        function script:Get-SoundVolume { @{ Level = $script:SmokeSnd.Level; Muted = $script:SmokeSnd.Muted } }
+        function script:Set-SoundVolume([int]$Level) { $script:SmokeSnd.Level = $Level; $true }
+        function script:Set-SoundMute([bool]$Muted) { $script:SmokeSnd.Muted = $Muted; $true }
+        function script:Get-SoundBrightness { @{ Level = $script:SmokeSnd.Bri; Source = 'wmi' } }
+        function script:Set-SoundBrightness([int]$Level, [string]$Source = 'wmi') { $script:SmokeSnd.Bri = $Level; $true }
+        Update-SoundTiles
+        Wait-Ui
+        if ($v.Pct.Text -ne '64%') { throw "volume shows '$($v.Pct.Text)'" }
+        if ($b.Pct.Text -ne '80%') { throw "brightness shows '$($b.Pct.Text)'" }
+        $full = $script:SoundTrackHeight
+        if ([Math]::Abs($v.Fill.Height - $full * 0.64) -gt 1) { throw "volume fill is $($v.Fill.Height) of $full" }
+        # Dragging to the middle of the slider sets half.
+        Set-SoundSliderLevel $v (Get-SoundLevelFromY ($full / 2) $full) $true
+        if ($script:SmokeSnd.Level -ne 50 -or $v.Pct.Text -ne '50%') { throw "drag gave $($script:SmokeSnd.Level) / $($v.Pct.Text)" }
+        # The speaker mutes.
+        $script:SmokeSnd.Muted = $true
+        Update-SoundTiles
+        if ($v.Icon.Text -ne [string][char]0xE74F) { throw 'muted should show the crossed speaker' }
+        Save-Picture '0b-sound'
+    }
+    finally {
+        Set-Item function:script:Get-SoundVolume $saveVol; Set-Item function:script:Set-SoundVolume $saveSetVol; Set-Item function:script:Set-SoundMute $saveMute
+        Set-Item function:script:Get-SoundBrightness $saveBri; Set-Item function:script:Set-SoundBrightness $saveSetBri
+    }
+}
+
 # === End smoke: volume and brightness ===
 #
 #
