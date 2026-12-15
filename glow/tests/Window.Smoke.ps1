@@ -215,6 +215,24 @@ Step 'Home: big tiles' {
 #
 # === Smoke: network and bluetooth ===
 
+Step 'Home: network tiles' {
+    $realWifi = ${function:Get-NetworkWifi}; $realBt = ${function:Get-NetworkBluetooth}; $realSet = ${function:Set-NetworkBluetooth}
+    try {
+        function script:Get-NetworkWifi { [pscustomobject]@{ Present = $true; Connected = $true; Ssid = 'Salon 5G'; Signal = 84 } }
+        function script:Get-NetworkBluetooth { 'on' }
+        $script:SmokeNetBt = @()
+        function script:Set-NetworkBluetooth([bool]$On) { $script:SmokeNetBt += $On; $true }
+        Update-NetworkTiles
+        if ($script:NetworkWifiTile.Tag.Title.Text -ne 'Salon 5G' -or $script:NetworkWifiTile.Tag.Sub.Text -ne 'Wi-Fi - 84%') { throw "wifi tile: $($script:NetworkWifiTile.Tag.Title.Text) / $($script:NetworkWifiTile.Tag.Sub.Text)" }
+        if ($script:NetworkBluetoothTile.Tag.Sub.Text -ne 'On') { throw "bluetooth tile: $($script:NetworkBluetoothTile.Tag.Sub.Text)" }
+        Invoke-TileClick $script:NetworkBluetoothTile
+        if (@($script:SmokeNetBt).Count -ne 1 -or $script:SmokeNetBt[0] -ne $false) { throw "the Bluetooth tile should switch it off: $($script:SmokeNetBt -join ',')" }
+        Save-Picture '0f-network'
+    } finally {
+        Set-Item function:script:Get-NetworkWifi $realWifi; Set-Item function:script:Get-NetworkBluetooth $realBt; Set-Item function:script:Set-NetworkBluetooth $realSet
+    }
+}
+
 # === End smoke: network and bluetooth ===
 #
 #
