@@ -350,6 +350,30 @@ Write-Host "        $($r.Text.Trim())"
 #
 #
 #
+# === Real: network and bluetooth ===
+
+# === End real: network and bluetooth ===
+#
+#
+#
+# === Real: quick actions ===
+
+# === End real: quick actions ===
+#
+#
+#
+# === Real: microphone ===
+
+# === End real: microphone ===
+#
+#
+#
+# === Real: glass dock ===
+
+# === End real: glass dock ===
+#
+#
+#
 Write-Host 'Updates in the background, for real (last: it may replace Glow.ps1)'
 $updData = Join-Path $env:LOCALAPPDATA 'Glow'
 Remove-Item -LiteralPath (Join-Path $updData 'update-task') -Force -ErrorAction SilentlyContinue

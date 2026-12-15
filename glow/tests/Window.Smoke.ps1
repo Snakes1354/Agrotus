@@ -213,6 +213,30 @@ Step 'Home: big tiles' {
 #
 #
 #
+# === Smoke: network and bluetooth ===
+
+# === End smoke: network and bluetooth ===
+#
+#
+#
+# === Smoke: quick actions ===
+
+# === End smoke: quick actions ===
+#
+#
+#
+# === Smoke: microphone ===
+
+# === End smoke: microphone ===
+#
+#
+#
+# === Smoke: glass dock ===
+
+# === End smoke: glass dock ===
+#
+#
+#
 Step "Glow's theme switch" {
     $night = @($script:ThemeButtons | Where-Object Tag -eq 'night')[0]
     if (-not $night.IsEnabled -or ($script:ThemeButtons | Where-Object Tag -eq 'sunset').IsEnabled) { throw 'only the other theme can be picked' }

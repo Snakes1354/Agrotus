@@ -141,6 +141,14 @@
     Lists the apps and games the launcher on Home can open.
 .PARAMETER Launch
     Opens an app or game by name (part of the name is enough).
+.PARAMETER Bluetooth
+    'on', 'off' or 'status' for Bluetooth; also shows the Wi-Fi network.
+.PARAMETER Power
+    'screenshot', 'lock', 'sleep', 'restart' or 'shutdown'.
+.PARAMETER Mic
+    Microphone: 'mute', 'unmute', 'toggle', 0 to 100 or 'status'.
+.PARAMETER Dock
+    The glass dock: 'on', 'off', 'start' or 'status'.
 .PARAMETER NoRestart
     With -Recommended, -Load or -Undo: don't restart the taskbar afterwards.
 
@@ -198,6 +206,10 @@ param(
     [string]$Media,
     [switch]$ListApps,
     [string]$Launch,
+    [string]$Bluetooth,
+    [string]$Power,
+    [string]$Mic,
+    [string]$Dock,
     [switch]$NoRestart,
     [switch]$NoGui
 )
@@ -3257,7 +3269,8 @@ function Invoke-GlowCommand {
         [switch]$Clean, [string]$RemoveApps, [switch]$RestorePoint, [string]$UseLess,
         [switch]$KeepRecycleBin, [string]$WeeklyClean, [string]$PauseUpdates, [switch]$Games, [switch]$FixGlass,
         [switch]$Hogs, [string]$SteamOverlay, [string]$UpdateApps, [switch]$DiskUsage, [switch]$StartupReport, [string]$OutFile, [string]$Theme,
-        [string]$Volume, [string]$Brightness, [string]$Media, [switch]$ListApps, [string]$Launch
+        [string]$Volume, [string]$Brightness, [string]$Media, [switch]$ListApps, [string]$Launch,
+        [string]$Bluetooth, [string]$Power, [string]$Mic, [string]$Dock
     )
     $isWin11 = (Get-WindowsBuild) -ge 22000
     $isAdmin = Test-IsAdmin
@@ -3298,6 +3311,10 @@ function Invoke-GlowCommand {
     if ($Volume -or $Brightness) { return (Invoke-SoundCommand -Volume $Volume -Brightness $Brightness) }
     if ($Media) { return (Invoke-MediaCommand -Action $Media) }
     if ($ListApps -or $Launch) { return (Invoke-LauncherCommand -List:$ListApps -Launch $Launch) }
+    if ($Bluetooth) { return (Invoke-NetworkCommand -Bluetooth $Bluetooth) }
+    if ($Power) { return (Invoke-PowerCommand -Action $Power) }
+    if ($Mic) { return (Invoke-MicCommand -Mic $Mic) }
+    if ($Dock) { return (Invoke-DockCommand -Action $Dock) }
 
     if ($Theme) {
         try { Set-GlowTheme $Theme }
@@ -5880,8 +5897,8 @@ function Invoke-FixGlass {
 
 # Home widgets: each tile maker returns one or more tiles; each updater
 # runs every few seconds while Home is showing.
-$script:WidgetTileMakers = @('New-SoundTiles', 'New-NowPlayingTile', 'New-CalendarTiles', 'New-LauncherTile')
-$script:WidgetUpdaters = @('Update-SoundTiles', 'Update-NowPlayingTile', 'Update-CalendarTiles', 'Update-LauncherTile')
+$script:WidgetTileMakers = @('New-NetworkTiles', 'New-NowPlayingTile', 'New-SoundTiles', 'New-MicTile', 'New-CalendarTiles', 'New-QuickActionsTile', 'New-DockTile', 'New-LauncherTile')
+$script:WidgetUpdaters = @('Update-NetworkTiles', 'Update-NowPlayingTile', 'Update-SoundTiles', 'Update-MicTile', 'Update-CalendarTiles', 'Update-QuickActionsTile', 'Update-DockTile', 'Update-LauncherTile')
 
 # --- Home: big tiles for what you use most --------------------------------------------
 function Get-TileBrush([bool]$Hover) {
@@ -6130,6 +6147,38 @@ function New-ThemeCard {
     $shell.Card
 }
 
+# === Widget: network and bluetooth (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: network and bluetooth =============================================
+#
+#
+#
+# === Widget: quick actions (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: quick actions =============================================
+#
+#
+#
+# === Widget: microphone (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: microphone =============================================
+#
+#
+#
+# === Widget: glass dock (Home) ==========================================
+# Code for this widget goes between this line and its End line.
+# (Keep these marker lines: they let widgets be built side by side.)
+
+# === End widget: glass dock =============================================
+#
+#
+#
 # --- Small helpers for list cards ------------------------------------------------------
 function New-ListLine([string]$Text, [string]$ButtonText, $Tag, [scriptblock]$OnClick) {
     $line = [Windows.Controls.DockPanel]::new()
@@ -7460,14 +7509,15 @@ if ($List -or $Recommended -or $Load -or $Save -or $Accent -or $Look -or $On -or
     $GameSession -or $Checkup -or $Keep -or $Update -or $FastGpu -or $NormalGpu -or $Glass -or $RestartTaskbar -or $Share -or $SaveLook -or $Play -or $Undo -or $Cleanup -or
     $Clean -or $RemoveApps -or $RestorePoint -or $UseLess -or $WeeklyClean -or $PauseUpdates -or $Games -or $FixGlass -or
     $Hogs -or $SteamOverlay -or $UpdateApps -or $DiskUsage -or $StartupReport -or $Theme -or
-    $Volume -or $Brightness -or $Media -or $ListApps -or $Launch) {
+    $Volume -or $Brightness -or $Media -or $ListApps -or $Launch -or $Bluetooth -or $Power -or $Mic -or $Dock) {
     $cliOut = @(Invoke-GlowCommand -List:$List -Recommended:$Recommended -Load $Load -Save $Save -Accent $Accent -Look $Look `
             -On $On -Off $Off -Toggle $Toggle -Reset $Reset -Schedule $Schedule -ApplySchedule:$ApplySchedule -GameSession $GameSession `
             -Checkup:$Checkup -Keep $Keep -Update:$Update -FastGpu $FastGpu -NormalGpu $NormalGpu -Glass $Glass -RestartTaskbar:$RestartTaskbar -Share:$Share -SaveLook $SaveLook -Play $Play -Undo:$Undo -Cleanup:$Cleanup -NoRestart:$NoRestart `
             -Clean:$Clean -RemoveApps $RemoveApps -RestorePoint:$RestorePoint -UseLess $UseLess `
             -KeepRecycleBin:$KeepRecycleBin -WeeklyClean $WeeklyClean -PauseUpdates $PauseUpdates -Games:$Games -FixGlass:$FixGlass `
             -Hogs:$Hogs -SteamOverlay $SteamOverlay -UpdateApps $UpdateApps -DiskUsage:$DiskUsage -StartupReport:$StartupReport -OutFile $OutFile -Theme $Theme `
-            -Volume $Volume -Brightness $Brightness -Media $Media -ListApps:$ListApps -Launch $Launch)
+            -Volume $Volume -Brightness $Brightness -Media $Media -ListApps:$ListApps -Launch $Launch `
+            -Bluetooth $Bluetooth -Power $Power -Mic $Mic -Dock $Dock)
     # Anything a command writes (like the -Share code) is printed; the last item is the exit code.
     if ($cliOut.Count -gt 1) { $cliOut[0..($cliOut.Count - 2)] | ForEach-Object { Write-Host $_ } }
     exit $(if ($cliOut.Count) { [int]$cliOut[-1] } else { 0 })
