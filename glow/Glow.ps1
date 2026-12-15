@@ -6071,7 +6071,7 @@ function Update-HomeTiles {
     $script:ClockTime.Text = $now.ToString('t')
     $script:ClockDate.Text = $now.ToString('dddd d MMMM')
     foreach ($t in $script:HomeTiles) {
-        if (-not $t.Tag.PSObject.Properties['Id']) { continue }
+        if ($t -isnot [Windows.FrameworkElement] -or $null -eq $t.Tag -or -not $t.Tag.PSObject.Properties['Id']) { continue }
         $tw = Get-Tweak $t.Tag.Id
         if (-not $tw) { continue }
         $on = Get-TweakState $tw
