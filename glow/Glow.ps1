@@ -7041,6 +7041,405 @@ function Update-NowPlayingTile {
 # === Widget: calendar and timer (Home) ==========================================
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
+# Two tiles for Home: a month calendar and a timer. The date and timer maths
+# is plain PowerShell (testable anywhere); only the alarm touches Windows.
+$script:CalendarMonth = $null      # first day of the month on show
+$script:CalendarToday = $null      # the date "today" was last drawn for
+$script:CalendarCells = @()
+$script:CalendarAlarmTimer = $null
+$script:CalendarNativeSource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace GlowCalendar {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FLASHWINFO {
+        public uint cbSize; public IntPtr hwnd; public uint dwFlags; public uint uCount; public uint dwTimeout;
+    }
+    public static class Win32 {
+        [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FLASHWINFO pwfi);
+        // Flashes the taskbar button until the window is used (or 5 times).
+        public static void Flash(IntPtr hwnd) {
+            FLASHWINFO f = new FLASHWINFO();
+            f.cbSize = (uint)Marshal.SizeOf(typeof(FLASHWINFO));
+            f.hwnd = hwnd; f.dwFlags = 3 | 12; f.uCount = 5; f.dwTimeout = 0;
+            FlashWindowEx(ref f);
+        }
+    }
+}
+'@
+
+# --- Pure logic -------------------------------------------------------------------
+# 42 days (6 weeks) for the month holding $Month, starting on weekday $FirstDay
+# (0 = Sunday ... 6 = Saturday).
+function Get-CalendarMonthGrid([datetime]$Month, [int]$FirstDay, [datetime]$Today) {
+    $first = [datetime]::new($Month.Year, $Month.Month, 1)
+    $back = ([int]$first.DayOfWeek - $FirstDay + 7) % 7
+    $start = $first.AddDays(-$back)
+    for ($i = 0; $i -lt 42; $i++) {
+        $d = $start.AddDays($i)
+        [pscustomobject]@{ Date = $d; InMonth = ($d.Month -eq $first.Month -and $d.Year -eq $first.Year); IsToday = ($d.Date -eq $Today.Date) }
+    }
+}
+function Step-CalendarMonth([datetime]$Month, [int]$Months) {
+    ([datetime]::new($Month.Year, $Month.Month, 1)).AddMonths($Months)
+}
+# The seven weekday numbers in column order.
+function Get-CalendarWeekdayOrder([int]$FirstDay) {
+    0..6 | ForEach-Object { ($FirstDay + $_) % 7 }
+}
+function Format-CalendarTime([double]$Seconds) {
+    $s = [int][Math]::Ceiling([Math]::Max(0.0, $Seconds))
+    if ($s -ge 3600) { '{0}:{1:00}:{2:00}' -f [int][Math]::Floor($s / 3600), [int][Math]::Floor(($s % 3600) / 60), ($s % 60) }
+    else { '{0:00}:{1:00}' -f [int][Math]::Floor($s / 60), ($s % 60) }
+}
+# Timer state: Idle, Running, Paused or Done. End is when it rings.
+function New-CalendarTimerState { @{ State = 'Idle'; Total = 0.0; End = $null; Left = 0.0 } }
+function Start-CalendarTimerState($Timer, [double]$Minutes, [datetime]$Now) {
+    $Timer.Total = $Minutes * 60
+    $Timer.Left = $Timer.Total
+    $Timer.End = $Now.AddSeconds($Timer.Total)
+    $Timer.State = 'Running'
+}
+function Suspend-CalendarTimerState($Timer, [datetime]$Now) {
+    if ($Timer.State -ne 'Running') { return }
+    $Timer.Left = [Math]::Max(0.0, ($Timer.End - $Now).TotalSeconds)
+    $Timer.State = 'Paused'
+}
+function Resume-CalendarTimerState($Timer, [datetime]$Now) {
+    if ($Timer.State -ne 'Paused') { return }
+    $Timer.End = $Now.AddSeconds($Timer.Left)
+    $Timer.State = 'Running'
+}
+function Stop-CalendarTimerState($Timer) {
+    $Timer.State = 'Idle'
+    $Timer.Total = 0.0
+    $Timer.Left = 0.0
+    $Timer.End = $null
+}
+# Moves a running timer to Done when its time is up. Returns $true that one time.
+function Step-CalendarTimerState($Timer, [datetime]$Now) {
+    if ($Timer.State -eq 'Running' -and $Now -ge $Timer.End) {
+        $Timer.State = 'Done'
+        $Timer.Left = 0.0
+        return $true
+    }
+    $false
+}
+function Get-CalendarTimerLeft($Timer, [datetime]$Now) {
+    switch ($Timer.State) {
+        'Running' { [Math]::Max(0.0, ($Timer.End - $Now).TotalSeconds) }
+        'Paused' { [double]$Timer.Left }
+        default { 0.0 }
+    }
+}
+# How much of the timer has gone, 0 to 1.
+function Get-CalendarTimerProgress($Timer, [datetime]$Now) {
+    if ($Timer.State -eq 'Done') { return 1.0 }
+    if ($Timer.State -eq 'Idle' -or $Timer.Total -le 0) { return 0.0 }
+    [Math]::Min(1.0, [Math]::Max(0.0, 1.0 - (Get-CalendarTimerLeft $Timer $Now) / $Timer.Total))
+}
+function Get-CalendarDoneText($Timer) {
+    $m = [Math]::Round($Timer.Total / 60, 1)
+    "Your $m minute timer is done."
+}
+
+# --- Alarm (the only part that needs Windows) -------------------------------------
+function Initialize-CalendarNative {
+    if ('GlowCalendar.Win32' -as [type]) { return $true }
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:CalendarNativeSource))[0..5] | ForEach-Object { $_.ToString('x2') })
+        $dll = Join-Path $script:DataDir "GlowCalendar-$hash.dll"
+        if (-not (Test-Path -LiteralPath $dll)) {
+            if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+            Add-Type -TypeDefinition $script:CalendarNativeSource -OutputAssembly $dll -OutputType Library
+        }
+        if (-not ('GlowCalendar.Win32' -as [type])) { Add-Type -Path $dll }
+        return $true
+    }
+    catch {
+        try { Add-Type -TypeDefinition $script:CalendarNativeSource; return $true } catch { return $false }
+    }
+}
+function Invoke-CalendarSoundOnce {
+    $wav = Join-Path $env:SystemRoot 'Media\Alarm01.wav'
+    if ($env:SystemRoot -and (Test-Path -LiteralPath $wav)) { ([Media.SoundPlayer]::new($wav)).Play() }
+    else { [Media.SystemSounds]::Exclamation.Play() }
+}
+# Sound a few times and flash the taskbar button. Never throws.
+function Invoke-CalendarAlarm([int]$Times = 3) {
+    try { Invoke-CalendarSoundOnce } catch { }
+    try {
+        if ($script:Window -and (Initialize-CalendarNative)) {
+            [GlowCalendar.Win32]::Flash([Windows.Interop.WindowInteropHelper]::new($script:Window).Handle)
+        }
+    }
+    catch { }
+    if ($Times -gt 1) {
+        if ($script:CalendarAlarmTimer) { $script:CalendarAlarmTimer.Stop() }
+        $t = [Windows.Threading.DispatcherTimer]::new()
+        $t.Interval = [TimeSpan]::FromSeconds(3)
+        $t.Tag = $Times - 1
+        $t.Add_Tick({
+                param($src, $e)
+                try { Invoke-CalendarSoundOnce } catch { }
+                $src.Tag = $src.Tag - 1
+                if ($src.Tag -le 0) { $src.Stop() }
+            })
+        $t.Start()
+        $script:CalendarAlarmTimer = $t
+    }
+}
+
+# --- Tiles ------------------------------------------------------------------------
+function New-CalendarRoundButton([string]$Glyph, [scriptblock]$OnClick) {
+    $b = [Windows.Controls.Border]::new()
+    $b.Width = 26
+    $b.Height = 26
+    $b.CornerRadius = 13
+    $b.Margin = '4,0,0,0'
+    $b.Cursor = 'Hand'
+    $b.Background = ConvertTo-Brush '#26FFFFFF'
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = $Glyph
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = 11
+    $g.HorizontalAlignment = 'Center'
+    $g.VerticalAlignment = 'Center'
+    $b.Child = $g
+    $b.Tag = $OnClick
+    $b.Add_MouseLeftButtonUp({ param($src, $e) try { & $src.Tag } catch { Set-Status $_.Exception.Message }; $e.Handled = $true })
+    $b
+}
+function Update-CalendarMonthView {
+    $fmt = [Globalization.CultureInfo]::CurrentCulture.DateTimeFormat
+    $today = Get-Date
+    $script:CalendarToday = $today.Date
+    $script:CalendarHeader.Text = $script:CalendarMonth.ToString('MMMM yyyy', [Globalization.CultureInfo]::CurrentCulture)
+    $grid = @(Get-CalendarMonthGrid $script:CalendarMonth ([int]$fmt.FirstDayOfWeek) $today)
+    for ($i = 0; $i -lt 42; $i++) {
+        $cell = $script:CalendarCells[$i]
+        $g = $grid[$i]
+        $cell.Text.Text = [string]$g.Date.Day
+        if ($g.IsToday) {
+            $cell.Border.Background = ConvertTo-Brush '#F0F0F7'
+            $cell.Text.Foreground = ConvertTo-Brush '#14141C'
+            $cell.Text.FontWeight = 'SemiBold'
+        }
+        else {
+            $cell.Border.Background = [Windows.Media.Brushes]::Transparent
+            $cell.Text.Foreground = if ($g.InMonth) { ConvertTo-Brush '#FFFFFF' } else { ConvertTo-Brush '#7E7E96' }
+            $cell.Text.FontWeight = 'Normal'
+        }
+        $cell.Border.Tag = $g.Date
+    }
+}
+function New-CalendarMonthTile {
+    $tile = New-TileShell 2
+    $tile.Height = 276
+    $tile.Padding = '14,12'
+    $fmt = [Globalization.CultureInfo]::CurrentCulture.DateTimeFormat
+    $root = [Windows.Controls.StackPanel]::new()
+    $head = [Windows.Controls.DockPanel]::new()
+    $head.LastChildFill = $false
+    $head.Margin = '2,0,0,6'
+    $next = New-CalendarRoundButton ([string][char]0xE76C) { $script:CalendarMonth = Step-CalendarMonth $script:CalendarMonth 1; Update-CalendarMonthView }
+    $prev = New-CalendarRoundButton ([string][char]0xE76B) { $script:CalendarMonth = Step-CalendarMonth $script:CalendarMonth -1; Update-CalendarMonthView }
+    [Windows.Controls.DockPanel]::SetDock($next, 'Right')
+    [Windows.Controls.DockPanel]::SetDock($prev, 'Right')
+    [void]$head.Children.Add($next)
+    [void]$head.Children.Add($prev)
+    $script:CalendarHeader = [Windows.Controls.TextBlock]::new()
+    $script:CalendarHeader.FontSize = 15
+    $script:CalendarHeader.FontWeight = 'Bold'
+    $script:CalendarHeader.VerticalAlignment = 'Center'
+    $script:CalendarHeader.Cursor = 'Hand'
+    $script:CalendarHeader.Add_MouseLeftButtonUp({ $script:CalendarMonth = [datetime]::new((Get-Date).Year, (Get-Date).Month, 1); Update-CalendarMonthView })
+    [void]$head.Children.Add($script:CalendarHeader)
+    [void]$root.Children.Add($head)
+    $days = [Windows.Controls.Primitives.UniformGrid]::new()
+    $days.Columns = 7
+    $days.Rows = 1
+    $days.Height = 16
+    foreach ($dow in (Get-CalendarWeekdayOrder ([int]$fmt.FirstDayOfWeek))) {
+        $d = [Windows.Controls.TextBlock]::new()
+        $d.Text = $fmt.GetAbbreviatedDayName([DayOfWeek]$dow).Substring(0, 1).ToUpper()
+        $d.FontSize = 11
+        $d.HorizontalAlignment = 'Center'
+        $d.Foreground = ConvertTo-Brush '#7E7E96'
+        [void]$days.Children.Add($d)
+    }
+    [void]$root.Children.Add($days)
+    $grid = [Windows.Controls.Primitives.UniformGrid]::new()
+    $grid.Columns = 7
+    $grid.Rows = 6
+    $grid.Height = 186
+    $grid.Margin = '0,4,0,0'
+    $script:CalendarCells = @()
+    for ($i = 0; $i -lt 42; $i++) {
+        $b = [Windows.Controls.Border]::new()
+        $b.Width = 28
+        $b.Height = 28
+        $b.CornerRadius = 14
+        $t = [Windows.Controls.TextBlock]::new()
+        $t.FontSize = 12
+        $t.HorizontalAlignment = 'Center'
+        $t.VerticalAlignment = 'Center'
+        $b.Child = $t
+        [void]$grid.Children.Add($b)
+        $script:CalendarCells += [pscustomobject]@{ Border = $b; Text = $t }
+    }
+    [void]$root.Children.Add($grid)
+    $tile.Child = $root
+    $script:CalendarMonth = [datetime]::new((Get-Date).Year, (Get-Date).Month, 1)
+    Update-CalendarMonthView
+    $tile.Tag = [pscustomobject]@{ Icon = $null; Title = $script:CalendarHeader; Sub = $null; Click = {} }
+    $tile
+}
+function New-CalendarPill([string]$Text, [scriptblock]$OnClick) {
+    $b = [Windows.Controls.Border]::new()
+    $b.CornerRadius = 14
+    $b.Padding = '0,5'
+    $b.Margin = '0,0,5,0'
+    $b.Cursor = 'Hand'
+    $b.Background = ConvertTo-Brush '#26FFFFFF'
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Text
+    $t.FontSize = 12
+    $t.HorizontalAlignment = 'Center'
+    $b.Child = $t
+    $b.Tag = $OnClick
+    $b.Add_MouseLeftButtonUp({ param($src, $e) try { & $src.Tag } catch { Set-Status $_.Exception.Message }; $e.Handled = $true })
+    $b
+}
+# Draws the timer from its state.
+function Update-CalendarTimerView {
+    $now = Get-Date
+    $st = $script:CalendarTimer
+    switch ($st.State) {
+        'Idle' { $script:CalendarTimerText.Text = 'Pick a time'; $script:CalendarTimerText.FontSize = 26 }
+        'Done' { $script:CalendarTimerText.Text = 'Done!'; $script:CalendarTimerText.FontSize = 40 }
+        default { $script:CalendarTimerText.Text = Format-CalendarTime (Get-CalendarTimerLeft $st $now); $script:CalendarTimerText.FontSize = 40 }
+    }
+    $track = $script:CalendarTimerTrack.ActualWidth
+    if ($track -le 0) { $track = 250 }
+    $script:CalendarTimerFill.Width = [Math]::Round($track * (Get-CalendarTimerProgress $st $now))
+    $busy = $st.State -in 'Running', 'Paused'
+    $script:CalendarPauseButton.Visibility = if ($busy) { 'Visible' } else { 'Collapsed' }
+    $script:CalendarPauseButton.Child.Text = if ($st.State -eq 'Paused') { 'Resume' } else { 'Pause' }
+    $script:CalendarCancelButton.Visibility = if ($busy -or $st.State -eq 'Done') { 'Visible' } else { 'Collapsed' }
+    $script:CalendarCancelButton.Child.Text = if ($st.State -eq 'Done') { 'Close' } else { 'Cancel' }
+}
+function Start-CalendarTimer([double]$Minutes) {
+    if ($script:CalendarAlarmTimer) { $script:CalendarAlarmTimer.Stop() }
+    Start-CalendarTimerState $script:CalendarTimer $Minutes (Get-Date)
+    Update-CalendarTimerView
+}
+function Invoke-CalendarTimerTick {
+    try {
+        $st = $script:CalendarTimer
+        if ($st.State -ne 'Running') { return }
+        if (Step-CalendarTimerState $st (Get-Date)) {
+            Invoke-CalendarAlarm 3
+            Set-Status (Get-CalendarDoneText $st)
+        }
+        Update-CalendarTimerView
+    }
+    catch { Write-Verbose "Timer tick failed: $($_.Exception.Message)" }
+}
+function New-CalendarTimerTile {
+    $tile = New-TileShell 2
+    $tile.Height = 276
+    $script:CalendarTimer = New-CalendarTimerState
+    $root = [Windows.Controls.StackPanel]::new()
+    $title = [Windows.Controls.StackPanel]::new()
+    $title.Orientation = 'Horizontal'
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = [string][char]0xE916
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = 16
+    $g.VerticalAlignment = 'Center'
+    $g.Margin = '0,0,8,0'
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = 'Timer'
+    $t.FontSize = 14
+    $t.FontWeight = 'SemiBold'
+    [void]$title.Children.Add($g)
+    [void]$title.Children.Add($t)
+    [void]$root.Children.Add($title)
+    $script:CalendarTimerText = [Windows.Controls.TextBlock]::new()
+    $script:CalendarTimerText.FontFamily = 'Segoe UI Variable Display, Segoe UI'
+    $script:CalendarTimerText.FontWeight = 'Light'
+    $script:CalendarTimerText.Margin = '0,14,0,10'
+    $script:CalendarTimerText.Height = 54
+    [void]$root.Children.Add($script:CalendarTimerText)
+    $script:CalendarTimerTrack = [Windows.Controls.Border]::new()
+    $script:CalendarTimerTrack.Height = 6
+    $script:CalendarTimerTrack.CornerRadius = 3
+    $script:CalendarTimerTrack.Background = ConvertTo-Brush '#26FFFFFF'
+    $script:CalendarTimerFill = [Windows.Controls.Border]::new()
+    $script:CalendarTimerFill.CornerRadius = 3
+    $script:CalendarTimerFill.HorizontalAlignment = 'Left'
+    $script:CalendarTimerFill.Width = 0
+    $script:CalendarTimerFill.Background = ConvertTo-Brush '#F0F0F7'
+    $script:CalendarTimerTrack.Child = $script:CalendarTimerFill
+    [void]$root.Children.Add($script:CalendarTimerTrack)
+    $pills = [Windows.Controls.Primitives.UniformGrid]::new()
+    $pills.Columns = 6
+    $pills.Margin = '0,16,0,0'
+    $script:CalendarPills = @()
+    foreach ($m in 1, 5, 10, 15, 30, 60) {
+        $p = New-CalendarPill ([string]$m) ([scriptblock]::Create("Start-CalendarTimer $m"))
+        [void]$pills.Children.Add($p)
+        $script:CalendarPills += $p
+    }
+    [void]$root.Children.Add($pills)
+    $cap = [Windows.Controls.TextBlock]::new()
+    $cap.Text = 'minutes'
+    $cap.FontSize = 11
+    $cap.Margin = '0,4,0,0'
+    $cap.Foreground = ConvertTo-Brush '#7E7E96'
+    [void]$root.Children.Add($cap)
+    $row = [Windows.Controls.Primitives.UniformGrid]::new()
+    $row.Columns = 2
+    $row.Margin = '0,14,0,0'
+    $script:CalendarPauseButton = New-CalendarPill 'Pause' {
+        if ($script:CalendarTimer.State -eq 'Running') { Suspend-CalendarTimerState $script:CalendarTimer (Get-Date) }
+        else { Resume-CalendarTimerState $script:CalendarTimer (Get-Date) }
+        Update-CalendarTimerView
+    }
+    $script:CalendarCancelButton = New-CalendarPill 'Cancel' {
+        if ($script:CalendarAlarmTimer) { $script:CalendarAlarmTimer.Stop() }
+        Stop-CalendarTimerState $script:CalendarTimer
+        Update-CalendarTimerView
+    }
+    [void]$row.Children.Add($script:CalendarPauseButton)
+    [void]$row.Children.Add($script:CalendarCancelButton)
+    [void]$root.Children.Add($row)
+    $tile.Child = $root
+    Update-CalendarTimerView
+    # Runs on every page: the time comes from the stored end time, so it stays right.
+    $timer = [Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval = [TimeSpan]::FromMilliseconds(250)
+    $timer.Add_Tick({ Invoke-CalendarTimerTick })
+    $timer.Start()
+    $script:CalendarTickTimer = $timer
+    $tile.Tag = [pscustomobject]@{ Icon = $null; Title = $t; Sub = $null; Click = {} }
+    $tile
+}
+function New-CalendarTiles {
+    @((New-CalendarMonthTile), (New-CalendarTimerTile))
+}
+# Moves "today" on at midnight.
+function Update-CalendarTiles {
+    if (-not $script:CalendarHeader) { return }
+    if ($script:CalendarToday -and $script:CalendarToday -ne (Get-Date).Date) {
+        $wasCurrent = ($script:CalendarMonth.Year -eq $script:CalendarToday.Year -and $script:CalendarMonth.Month -eq $script:CalendarToday.Month)
+        if ($wasCurrent) { $script:CalendarMonth = [datetime]::new((Get-Date).Year, (Get-Date).Month, 1) }
+        Update-CalendarMonthView
+    }
+    Update-CalendarTimerView
+}
 
 # === End widget: calendar and timer =============================================
 #

@@ -262,6 +262,44 @@ Step 'Home: now playing' {
 #
 #
 # === Smoke: calendar and timer ===
+Step 'Calendar and timer tiles' {
+    if (-not $script:CalendarHeader -or -not $script:CalendarTimerText) { throw 'the calendar and timer tiles are missing' }
+    $month = [datetime]::new((Get-Date).Year, (Get-Date).Month, 1)
+    if ($script:CalendarHeader.Text -ne $month.ToString('MMMM yyyy', [Globalization.CultureInfo]::CurrentCulture)) { throw "month: $($script:CalendarHeader.Text)" }
+    $today = @($script:CalendarCells | Where-Object { $_.Border.Tag -and $_.Border.Tag.Date -eq (Get-Date).Date -and $_.Text.FontWeight -eq 'SemiBold' })
+    if ($today.Count -ne 1) { throw "today should be highlighted once, is $($today.Count)" }
+    $first = $script:CalendarHeader.Text
+    # Next month, then the header goes back.
+    $head = $script:CalendarHeader.Parent
+    $next = @($head.Children | Where-Object { $_ -is [Windows.Controls.Border] })[0]
+    Invoke-TileClick $next
+    if ($script:CalendarHeader.Text -eq $first) { throw 'next month did nothing' }
+    Invoke-TileClick $script:CalendarHeader
+    if ($script:CalendarHeader.Text -ne $first) { throw "the header should go back to $first, shows $($script:CalendarHeader.Text)" }
+    # Timer: the 1 minute pill.
+    $real = ${function:Invoke-CalendarAlarm}
+    $script:CalendarAlarmCalls = 0
+    function script:Invoke-CalendarAlarm { param([int]$Times = 3) $script:CalendarAlarmCalls++ }
+    try {
+        Invoke-TileClick $script:CalendarPills[0]
+        if ($script:CalendarTimerText.Text -notin '01:00', '00:59') { throw "timer shows $($script:CalendarTimerText.Text)" }
+        Invoke-TileClick $script:CalendarPauseButton
+        if ($script:CalendarTimer.State -ne 'Paused' -or $script:CalendarPauseButton.Child.Text -ne 'Resume') { throw 'pause did nothing' }
+        Invoke-TileClick $script:CalendarPauseButton
+        if ($script:CalendarTimer.State -ne 'Running') { throw 'resume did nothing' }
+        Invoke-TileClick $script:CalendarCancelButton
+        if ($script:CalendarTimer.State -ne 'Idle' -or $script:CalendarTimerText.Text -ne 'Pick a time') { throw 'cancel did nothing' }
+        Invoke-TileClick $script:CalendarPills[1]
+        $script:CalendarTimer.End = (Get-Date).AddSeconds(-1)
+        Wait-UiFor 600
+        if ($script:CalendarTimerText.Text -ne 'Done!') { throw "timer shows $($script:CalendarTimerText.Text), wanted Done!" }
+        if ($script:CalendarAlarmCalls -ne 1) { throw "alarm calls: $($script:CalendarAlarmCalls)" }
+        if ((Get-Status) -ne 'Your 5 minute timer is done.') { throw "status: $(Get-Status)" }
+        Save-Picture '0d-calendar-timer'
+        Invoke-TileClick $script:CalendarCancelButton
+    }
+    finally { Set-Item function:script:Invoke-CalendarAlarm $real }
+}
 
 # === End smoke: calendar and timer ===
 #
