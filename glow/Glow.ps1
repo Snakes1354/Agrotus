@@ -10699,7 +10699,7 @@ function Invoke-HomeLayoutAction {
     param([string]$Key, [string]$How)
     try {
         switch ($How) {
-            'Hide' { $script:HomeLayoutHidden = @(Set-HomeLayoutHidden $script:HomeLayoutHidden $Key $true) }
+            'Hide' { $script:HomeLayoutHidden = Set-HomeLayoutHidden $script:HomeLayoutHidden $Key $true }
             'ShowAll' { $script:HomeLayoutHidden = @() }
             'Reset' {
                 $script:HomeLayoutHidden = @()
@@ -10707,7 +10707,7 @@ function Invoke-HomeLayoutAction {
                 $p = Get-HomeLayoutPath
                 if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
             }
-            default { $script:HomeLayoutOrder = @(Move-HomeLayoutKey $script:HomeLayoutOrder $Key $How $script:HomeLayoutHidden) }
+            default { $script:HomeLayoutOrder = Move-HomeLayoutKey $script:HomeLayoutOrder $Key $How $script:HomeLayoutHidden }
         }
         Update-HomeLayout
         if ($How -ne 'Reset') { [void](Save-HomeLayout $script:HomeLayoutHidden $script:HomeLayoutOrder) }
@@ -10744,7 +10744,7 @@ function Register-HomeLayoutWindow($Window) {
     }
     $script:HomeLayoutDefault = $default
     $saved = Read-HomeLayout
-    $script:HomeLayoutOrder = @(Get-HomeLayoutOrder $default $saved.Order)
+    $script:HomeLayoutOrder = Get-HomeLayoutOrder $default $saved.Order
     $script:HomeLayoutHidden = @($saved.Hidden | Where-Object { $default -contains $_ })
     Update-HomeLayout
 }
