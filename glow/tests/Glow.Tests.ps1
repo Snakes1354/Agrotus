@@ -2370,6 +2370,37 @@ Test 'quick actions: command line runs without asking' {
 #
 # === Tests: lighter glow ===
 
+Test 'Glow itself: MB text, throttle and trim' {
+    Assert ((Format-GlowMemoryMb (34MB)) -eq '34 MB') 'whole megabytes'
+    Assert ((Format-GlowMemoryMb 100) -eq '1 MB') 'never 0 MB'
+    $t0 = [datetime]'2026-01-01T00:00:00Z'
+    Assert (Test-GlowMemoryTrimDue ([datetime]::MinValue) $t0) 'first trim is due'
+    Assert (-not (Test-GlowMemoryTrimDue $t0 $t0.AddSeconds(29))) 'not within 30 s'
+    Assert (Test-GlowMemoryTrimDue $t0 $t0.AddSeconds(30)) 'due after 30 s'
+    $use = Get-GlowMemoryUse
+    Assert ($use.PrivateBytes -gt 0 -and $use.WorkingSetBytes -gt 0) 'reads this process memory'
+    $realUse = ${function:Get-GlowMemoryUse}; $realNow = ${function:Get-GlowMemoryNow}; $realUpd = ${function:Update-GlowMemoryTile}
+    try {
+        $script:gmFake = 120MB
+        $script:gmClock = $t0
+        function Get-GlowMemoryUse { $b = $script:gmFake; $script:gmFake = 31MB; [pscustomobject]@{ PrivateBytes = $b; WorkingSetBytes = $b } }
+        function Get-GlowMemoryNow { $script:gmClock }
+        function Update-GlowMemoryTile { $script:gmUpdated++ }
+        $script:gmUpdated = 0
+        $script:GlowMemoryLastTrim = [datetime]::MinValue
+        $r = Optimize-GlowMemory
+        Assert ($r.Before -eq 120MB -and $r.After -eq 31MB) 'before and after'
+        Assert ($script:GlowMemoryLastTrim -eq $t0) 'remembers when it trimmed'
+        Assert (-not (Invoke-GlowMemoryAutoTrim)) 'auto trim waits'
+        $script:gmClock = $t0.AddSeconds(31)
+        Assert (Invoke-GlowMemoryAutoTrim) 'auto trim runs after 30 s'
+        Assert ($script:gmUpdated -eq 1) 'tile refreshed once'
+    }
+    finally {
+        Set-Item function:Get-GlowMemoryUse $realUse; Set-Item function:Get-GlowMemoryNow $realNow; Set-Item function:Update-GlowMemoryTile $realUpd
+    }
+}
+
 # === End tests: lighter glow ===
 #
 #

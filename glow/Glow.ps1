@@ -6489,6 +6489,147 @@ function New-QuickActionsTile {
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
 
+# Glow should stay light and say so honestly. "Memory" is the private working set:
+# the RAM only this process uses, which is what Task Manager's Memory column shows.
+# It is counted by walking the process's working set pages and skipping shared ones
+# (psapi QueryWorkingSet), which is cheap and needs no admin. If that fails we fall
+# back to WorkingSet64, which also counts shared DLL pages (a bit higher).
+$script:GlowMemorySource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace GlowGlowMemory {
+    public static class Api {
+        [DllImport("psapi.dll", SetLastError = true)]
+        static extern bool QueryWorkingSet(IntPtr hProcess, IntPtr[] pv, int cb);
+        [DllImport("psapi.dll", SetLastError = true)]
+        static extern bool EmptyWorkingSet(IntPtr hProcess);
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetCurrentProcess();
+        // Private working set in bytes, or -1 when it can't be read.
+        public static long PrivateBytes() {
+            IntPtr me = GetCurrentProcess();
+            int count = 200000;
+            for (int tries = 0; tries < 4; tries++) {
+                IntPtr[] buf = new IntPtr[count + 1];
+                if (QueryWorkingSet(me, buf, buf.Length * IntPtr.Size)) {
+                    long n = (long)buf[0];
+                    long priv = 0;
+                    for (long i = 1; i <= n && i < buf.Length; i++) {
+                        // Bit 8 of the page flags is "shared with another process".
+                        if ((((long)buf[i]) & 0x100) == 0) priv++;
+                    }
+                    return priv * 4096;
+                }
+                if (Marshal.GetLastWin32Error() != 24) return -1;   // 24: buffer too small
+                count *= 4;
+            }
+            return -1;
+        }
+        public static bool Trim() { return EmptyWorkingSet(GetCurrentProcess()); }
+    }
+}
+'@
+$script:GlowMemoryLastTrim = [datetime]::MinValue
+$script:GlowMemoryTile = $null
+
+function Initialize-GlowMemoryNative {
+    if ('GlowGlowMemory.Api' -as [type]) { return $true }
+    if ($env:OS -ne 'Windows_NT') { return $false }
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:GlowMemorySource))[0..5] | ForEach-Object { $_.ToString('x2') })
+        $dll = Join-Path $script:DataDir "GlowMemory-$hash.dll"
+        if (-not (Test-Path -LiteralPath $dll)) {
+            if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+            Add-Type -TypeDefinition $script:GlowMemorySource -OutputAssembly $dll -OutputType Library
+        }
+        if (-not ('GlowGlowMemory.Api' -as [type])) { Add-Type -Path $dll }
+        return $true
+    }
+    catch {
+        try { Add-Type -TypeDefinition $script:GlowMemorySource; return $true } catch { return $false }
+    }
+}
+
+# "34 MB" from bytes (whole megabytes, never "0 MB" for a running program).
+function Format-GlowMemoryMb([double]$Bytes) {
+    $mb = [int][Math]::Round($Bytes / 1MB)
+    if ($mb -lt 1) { $mb = 1 }
+    "$mb MB"
+}
+
+# Bytes this process uses by itself (private working set); see the note above.
+function Get-GlowMemoryUse {
+    $private = -1
+    try { if (Initialize-GlowMemoryNative) { $private = [long][GlowGlowMemory.Api]::PrivateBytes() } } catch { }
+    $ws = 0
+    try { $ws = [long][Diagnostics.Process]::GetCurrentProcess().WorkingSet64 } catch { }
+    $bytes = if ($private -gt 0) { $private } else { $ws }
+    [pscustomobject]@{ PrivateBytes = [long]$bytes; WorkingSetBytes = [long]$ws }
+}
+
+# The clock is a function so tests can stub it.
+function Get-GlowMemoryNow { [datetime]::UtcNow }
+
+# True when the last trim was at least $MinSeconds ago.
+function Test-GlowMemoryTrimDue([datetime]$Last, [datetime]$Now, [int]$MinSeconds = 30) {
+    ($Now - $Last).TotalSeconds -ge $MinSeconds
+}
+
+# Gives memory back: collect garbage twice, then ask Windows to page out what Glow
+# isn't using (it comes back on demand). Returns bytes used before and after.
+function Optimize-GlowMemory {
+    $before = (Get-GlowMemoryUse).PrivateBytes
+    try {
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+    }
+    catch { }
+    try { if (Initialize-GlowMemoryNative) { [void][GlowGlowMemory.Api]::Trim() } } catch { }
+    $script:GlowMemoryLastTrim = Get-GlowMemoryNow
+    [pscustomobject]@{ Before = $before; After = (Get-GlowMemoryUse).PrivateBytes }
+}
+
+# Trims on its own, but never more than once every 30 seconds.
+function Invoke-GlowMemoryAutoTrim {
+    if (-not (Test-GlowMemoryTrimDue $script:GlowMemoryLastTrim (Get-GlowMemoryNow))) { return $false }
+    try { [void](Optimize-GlowMemory); Update-GlowMemoryTile; $true } catch { $false }
+}
+
+function New-GlowMemoryTile {
+    $use = Get-GlowMemoryUse
+    $tile = New-Tile ([string][char]0xE950) 'Glow itself' ("Uses " + (Format-GlowMemoryMb $use.PrivateBytes)) {
+        param($t)
+        try {
+            $r = Optimize-GlowMemory
+            Update-GlowMemoryTile
+            Set-Status ("Glow now uses {0} (was {1})." -f (Format-GlowMemoryMb $r.After), (Format-GlowMemoryMb $r.Before))
+        }
+        catch { Set-Status "Couldn't free memory: $($_.Exception.Message)" }
+    }
+    $script:GlowMemoryTile = $tile
+    $tile
+}
+
+function Update-GlowMemoryTile {
+    if (-not $script:GlowMemoryTile) { return }
+    $script:GlowMemoryTile.Tag.Sub.Text = "Uses " + (Format-GlowMemoryMb (Get-GlowMemoryUse).PrivateBytes)
+}
+
+# Trims once a few seconds after the window first shows, when it is minimized, and
+# after it has been in the background for 30 seconds.
+function Register-GlowMemoryWindow($Window) {
+    $first = [Windows.Threading.DispatcherTimer]::new()
+    $first.Interval = [TimeSpan]::FromSeconds(5)
+    $first.Add_Tick({ param($s, $e) $s.Stop(); [void](Invoke-GlowMemoryAutoTrim) })
+    $back = [Windows.Threading.DispatcherTimer]::new()
+    $back.Interval = [TimeSpan]::FromSeconds(30)
+    $back.Add_Tick({ param($s, $e) $s.Stop(); [void](Invoke-GlowMemoryAutoTrim) })
+    $Window.Add_ContentRendered({ $first.Start() }.GetNewClosure())
+    $Window.Add_StateChanged({ if ($script:Window.WindowState -eq 'Minimized') { [void](Invoke-GlowMemoryAutoTrim) } })
+    $Window.Add_Deactivated({ $back.Stop(); $back.Start() }.GetNewClosure())
+    $Window.Add_Activated({ $back.Stop() }.GetNewClosure())
+}
+
 # === End widget: lighter glow =============================================
 #
 #

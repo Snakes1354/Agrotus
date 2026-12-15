@@ -395,6 +395,21 @@ Check 'quick actions: a bad action fails' ($qaRes.Code -eq 1) "code $($qaRes.Cod
 #
 # === Real: lighter glow ===
 
+Write-Host 'Glow itself: memory, for real'
+$gmProc = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -File `"$glowFile`"" -PassThru
+Start-Sleep 25
+Check 'Glow window stays open for the memory check' (-not $gmProc.HasExited) "exit $(if ($gmProc.HasExited) { $gmProc.ExitCode })"
+if (-not $gmProc.HasExited) {
+    $gmProc.Refresh()
+    $gmWs = [Math]::Round($gmProc.WorkingSet64 / 1MB)
+    $gmPriv = $null
+    try { $gmPriv = [Math]::Round((Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($gmProc.Id)").WorkingSetPrivate / 1MB) } catch { }
+    Write-Host "  Glow window memory: private working set $gmPriv MB, working set $gmWs MB"
+    $gmVal = if ($null -ne $gmPriv) { $gmPriv } else { $gmWs }
+    Check 'Glow window uses under 400 MB' ($gmVal -lt 400) "$gmVal MB"
+    Stop-Process -Id $gmProc.Id -Force
+}
+
 # === End real: lighter glow ===
 #
 #
