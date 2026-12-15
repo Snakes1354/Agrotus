@@ -3190,6 +3190,28 @@ Test 'dock apps: a search shows the best match first' {
 #
 #
 # === Tests: dock panel: music ===
+Test 'dock music: position extrapolates only while playing and stays in range' {
+    Assert ((Get-DockMusicPosition 10 200 $true 5) -eq 15) 'playing adds time'
+    Assert ((Get-DockMusicPosition 10 200 $false 5) -eq 10) 'paused does not'
+    Assert ((Get-DockMusicPosition 198 200 $true 5) -eq 200) 'capped at the length'
+    Assert ((Get-DockMusicPosition -3 0 $false 0) -eq 0) 'never negative'
+    Assert ((Get-DockMusicPosition 50 0 $true 2) -eq 52) 'unknown length is not capped'
+}
+Test 'dock music: texts for a track and for nothing playing' {
+    $e = Get-DockMusicTexts $null
+    Assert ($e.Empty -and $e.Title -eq 'Nothing playing') 'empty title'
+    Assert ($e.Artist -eq 'Play something in Spotify, YouTube or any music app') 'empty sub'
+    Assert ((Get-DockMusicTexts @{ Title = '' }).Empty) 'blank title is empty'
+    $t = Get-DockMusicTexts @{ Title = 'Golden Midnight'; Artist = 'Nova' }
+    Assert (-not $t.Empty -and $t.Title -eq 'Golden Midnight' -and $t.Artist -eq 'Nova' -and $t.Album -eq '') 'track'
+    Assert ((Get-DockMusicTexts @{ Title = 'a'; Album = 'Alb' }).Album -eq 'Alb') 'album'
+}
+Test 'dock music: glyphs, track key and progress' {
+    Assert ((Get-DockMusicPlayGlyph $true) -eq [string][char]0xE769 -and (Get-DockMusicPlayGlyph $false) -eq [string][char]0xE768) 'play/pause glyph'
+    Assert ((Get-DockMusicNowKey @{ Title = 'A'; Artist = 'B' }) -eq 'A|B' -and (Get-DockMusicNowKey $null) -eq '') 'key'
+    $f = Get-NowPlayingProgress (Get-DockMusicPosition 60 240 $true 0) 240
+    Assert ($f -eq 0.25) 'fraction'
+}
 # === End tests: dock panel: music ===
 #
 #
