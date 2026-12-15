@@ -2287,6 +2287,35 @@ Test "Glow's own variables never share a name with a command-line option" {
 #
 # === Tests: microphone ===
 
+Test 'microphone: picks the call app and reads requests' {
+    Assert ((Select-MicCallApp @('explorer', 'Discord')) -eq 'Discord') 'discord'
+    Assert ((Select-MicCallApp @('ms-teams', 'slack')) -eq 'Teams') 'teams before slack'
+    Assert ((Select-MicCallApp @('Zoom')) -eq 'Zoom') 'zoom'
+    Assert ($null -eq (Select-MicCallApp @('explorer'))) 'none'
+    Assert ((ConvertTo-MicRequest 'Toggle').Kind -eq 'toggle') 'toggle'
+    Assert ((ConvertTo-MicRequest '40%').Level -eq 40) 'percent'
+    Assert ($null -eq (ConvertTo-MicRequest '101')) 'too big'
+    Assert ($null -eq (ConvertTo-MicRequest 'loud')) 'junk'
+    Assert ((Format-MicStatus @{ Present = $true; Muted = $false; Level = 70 }) -eq 'Microphone: 70% (on)') 'on'
+    Assert ((Format-MicStatus @{ Present = $true; Muted = $true; Level = 70 }) -eq 'Microphone: muted') 'muted'
+    Assert ((Format-MicStatus @{ Present = $false }) -eq 'No microphone found.') 'none found'
+}
+Test 'microphone: -Mic command with a stand-in microphone' {
+    $script:MicFake = @{ Present = $true; Name = 'Headset'; Muted = $false; Level = 70 }
+    function Get-MicState { $script:MicFake.Clone() }
+    function Set-MicMute([bool]$Muted) { $script:MicFake.Muted = $Muted; $true }
+    function Set-MicLevel([int]$Level) { $script:MicFake.Level = $Level; $true }
+    $code = Invoke-MicCommand -Mic 'status' 6>&1 | Select-Object -Last 1
+    Assert ($code -eq 0) "status code $code"
+    Assert ((Invoke-MicCommand -Mic 'mute' 6>$null) -eq 0 -and $script:MicFake.Muted) 'mute'
+    Assert ((Invoke-MicCommand -Mic 'toggle' 6>$null) -eq 0 -and -not $script:MicFake.Muted) 'toggle back'
+    Assert ((Invoke-MicCommand -Mic '35' 6>$null) -eq 0 -and $script:MicFake.Level -eq 35) 'level'
+    Assert ((Invoke-MicCommand -Mic 'nope' 3>$null 6>$null) -eq 1) 'bad word'
+    $script:MicFake.Present = $false
+    Assert ((Invoke-MicCommand -Mic 'status' 6>$null) -eq 1) 'no mic is 1'
+}
+
+
 # === End tests: microphone ===
 #
 #

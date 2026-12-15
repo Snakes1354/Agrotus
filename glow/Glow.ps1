@@ -6605,7 +6605,8 @@ function Update-MicTile {
     }
     else { $script:MicMuteButton.Margin = '0' }
     $script:MicMuteButton.Tag.Text.Text = if ($s.Muted) { 'Unmute mic' } else { 'Mute mic' }
-    $script:MicMuteButton.Background = if ($s.Present -and $s.Muted) { $script:Window.FindResource('AccentGlow') } else { ConvertTo-Brush '#26FFFFFF' }
+    $script:MicMuteButton.Background = ConvertTo-Brush '#26FFFFFF'
+    if ($s.Present -and $s.Muted) { try { $script:MicMuteButton.Background = $script:Window.FindResource('AccentGlow') } catch { } }
     $dim = if ($s.Present) { 1.0 } else { 0.4 }
     $script:MicMuteButton.Opacity = $dim
     $script:MicTrack.Opacity = $dim

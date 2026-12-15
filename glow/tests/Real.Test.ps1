@@ -364,6 +364,12 @@ Write-Host "        $($r.Text.Trim())"
 #
 # === Real: microphone ===
 
+$micRes = Invoke-Glow @('-Mic', 'status')
+Check 'microphone: -Mic status answers' ($micRes.Code -in 0, 1 -and $micRes.Text -match 'Microphone|No microphone') $micRes.Text
+$micRes = Invoke-Glow @('-Mic', 'loud')
+Check 'microphone: a bad -Mic value is refused' ($micRes.Code -eq 1) $micRes.Text
+
+
 # === End real: microphone ===
 #
 #
