@@ -765,6 +765,24 @@ Step 'dock panels: a panel opens above the dock and closes again' {
 #
 #
 # === Smoke: dock panel: calendar ===
+Step 'dock panel calendar: today is marked and next month changes the title' {
+    $script:DockPanelKeepOpen = $true
+    try {
+        if (-not (Show-DockPanel 'calendar')) { throw 'Show-DockPanel calendar said no' }
+        Wait-Ui
+        if ($script:DockPanelOpen -ne 'calendar') { throw "open panel: $script:DockPanelOpen" }
+        $marked = @($script:DockCalendarCells | Where-Object { $_.Tag -eq 'today' })
+        if ($marked.Count -ne 1) { throw "today cells: $($marked.Count)" }
+        $before = $script:DockCalendarTitle.Text
+        Step-DockCalendar 1
+        Wait-Ui
+        if ($script:DockCalendarTitle.Text -eq $before) { throw "title did not change: $before" }
+        Step-DockCalendar 0
+        if ($script:DockCalendarTitle.Text -ne $before) { throw 'this month did not come back' }
+        Save-Picture '0r-panel-calendar' $script:DockPanelHost.Window
+    }
+    finally { Hide-DockPanel; $script:DockPanelKeepOpen = $false }
+}
 # === End smoke: dock panel: calendar ===
 #
 #
