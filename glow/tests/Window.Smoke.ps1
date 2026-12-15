@@ -90,13 +90,24 @@ function Wait-Ui {
     $script:Window.Dispatcher.Invoke([action] { }, [Windows.Threading.DispatcherPriority]::Background)
 }
 
-function Save-Picture([string]$Name) {
+# -Of another window (like a dock panel) draws it over a sunset backdrop,
+# so its see-through glass shows as it would on a desktop.
+function Save-Picture([string]$Name, $Of = $null) {
     Wait-Ui
-    $root = $script:Window.Content
+    $root = $(if ($Of) { $Of.Content } else { $script:Window.Content })
     $w = [int][Math]::Max(1, $root.ActualWidth)
     $h = [int][Math]::Max(1, $root.ActualHeight)
     $bmp = [Windows.Media.Imaging.RenderTargetBitmap]::new($w, $h, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
-    $bmp.Render($root)
+    if ($Of) {
+        $back = [Windows.Media.LinearGradientBrush]::new([Windows.Media.Color]::FromRgb(0xE8, 0x8A, 0x3C), [Windows.Media.Color]::FromRgb(0x8A, 0x1E, 0x1A), 90)
+        $dv = [Windows.Media.DrawingVisual]::new()
+        $dc = $dv.RenderOpen()
+        $dc.DrawRectangle($back, $null, [Windows.Rect]::new(0, 0, $w, $h))
+        $dc.DrawRectangle([Windows.Media.VisualBrush]::new($root), $null, [Windows.Rect]::new(0, 0, $w, $h))
+        $dc.Close()
+        $bmp.Render($dv)
+    }
+    else { $bmp.Render($root) }
     $png = [Windows.Media.Imaging.PngBitmapEncoder]::new()
     $png.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
     $file = Join-Path $OutDir "$Name.png"
@@ -709,6 +720,62 @@ Step 'Home layout: hide, move, reset' {
 }
 
 # === End smoke: home layout ===
+#
+#
+#
+# === Smoke: dock panels host ===
+Step 'dock panels: a panel opens above the dock and closes again' {
+    function script:New-SmokeDockPanel { $t = [Windows.Controls.TextBlock]::new(); $t.Text = 'Hello from a panel'; $t.FontSize = 20; $t }
+    Register-DockPanel 'smoke' 'New-SmokeDockPanel'
+    $script:DockPanelKeepOpen = $true
+    try {
+        if (-not (Show-DockPanel 'smoke')) { throw 'Show-DockPanel said no' }
+        Wait-Ui
+        if (-not $script:DockPanelHost.Window.IsVisible) { throw 'the panel is not showing' }
+        if ($script:DockPanelOpen -ne 'smoke') { throw "open panel: $script:DockPanelOpen" }
+        Save-Picture '0q-dock-panel-host' $script:DockPanelHost.Window
+        Hide-DockPanel
+        if ($script:DockPanelHost.Window.IsVisible) { throw 'the panel did not hide' }
+        if (Show-DockPanel 'no-such-panel') { throw 'an unknown panel should not open' }
+    }
+    finally { $script:DockPanelKeepOpen = $false; Hide-DockPanel; $script:DockPanels.Remove('smoke') }
+}
+# === End smoke: dock panels host ===
+#
+#
+#
+# === Smoke: dock panel: apps ===
+# === End smoke: dock panel: apps ===
+#
+#
+#
+# === Smoke: dock panel: control centre ===
+# === End smoke: dock panel: control centre ===
+#
+#
+#
+# === Smoke: dock panel: music ===
+# === End smoke: dock panel: music ===
+#
+#
+#
+# === Smoke: dock panel: lyrics ===
+# === End smoke: dock panel: lyrics ===
+#
+#
+#
+# === Smoke: dock panel: calendar ===
+# === End smoke: dock panel: calendar ===
+#
+#
+#
+# === Smoke: dock panel: discord ===
+# === End smoke: dock panel: discord ===
+#
+#
+#
+# === Smoke: dock panel: phone ===
+# === End smoke: dock panel: phone ===
 #
 #
 #

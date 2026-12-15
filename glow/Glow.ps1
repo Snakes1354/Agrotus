@@ -8918,7 +8918,14 @@ function New-DockPinButton($Pin) {
     $cell.Add_MouseLeave({ param($s, $e) Set-DockIconScale $s 1 })
     $cell.Add_MouseLeftButtonUp({
             param($s, $e)
-            try { Start-DockApp $s.Tag (Get-DockRunning) } catch { }
+            try {
+                $running = Get-DockRunning
+                $panel = Get-DockPinPanel $s.Tag.Name
+                $isOn = $panel -and (Get-DockRunningMap @($s.Tag) $running)[$s.Tag.Name]
+                if ($isOn -and (Show-DockPanel $panel $s)) { return }
+                Start-DockApp $s.Tag $running
+            }
+            catch { }
         })
     $menu = [Windows.Controls.ContextMenu]::new()
     $remove = [Windows.Controls.MenuItem]::new()
@@ -8968,8 +8975,14 @@ function New-DockWindow {
     $row.Orientation = 'Horizontal'
     $bar.Child = $row
 
-    $apps = New-DockGlyphButton ([string][char]0xE8A9) 'Open Glow'
-    $apps.Add_MouseLeftButtonUp({ param($s, $e) try { Start-Glow } catch { } })
+    $apps = New-DockGlyphButton ([string][char]0xE8A9) 'Apps'
+    $apps.Add_MouseLeftButtonUp({ param($s, $e) try { if (-not (Show-DockPanel 'apps' $s)) { Start-Glow } } catch { } })
+    $appsMenu = [Windows.Controls.ContextMenu]::new()
+    $openGlow = [Windows.Controls.MenuItem]::new()
+    $openGlow.Header = 'Open Glow'
+    $openGlow.Add_Click({ try { Start-Glow } catch { } })
+    [void]$appsMenu.Items.Add($openGlow)
+    $apps.ContextMenu = $appsMenu
     [void]$row.Children.Add($apps)
     $pinPanel = [Windows.Controls.StackPanel]::new()
     $pinPanel.Orientation = 'Horizontal'
@@ -8982,10 +8995,10 @@ function New-DockWindow {
     $sep.Background = ConvertTo-Brush '#33FFFFFF'
     [void]$row.Children.Add($sep)
     $wifi = New-DockGlyphButton ([string][char]0xE701) 'Wi-Fi'
-    $wifi.Add_MouseLeftButtonUp({ param($s, $e) try { Start-Process 'ms-availablenetworks:' } catch { } })
+    $wifi.Add_MouseLeftButtonUp({ param($s, $e) try { if (-not (Show-DockPanel 'control' $s)) { Start-Process 'ms-availablenetworks:' } } catch { } })
     [void]$row.Children.Add($wifi)
     $vol = New-DockGlyphButton ([string][char]0xE767) 'Sound'
-    $vol.Add_MouseLeftButtonUp({ param($s, $e) try { Start-Process 'ms-settings:sound' } catch { } })
+    $vol.Add_MouseLeftButtonUp({ param($s, $e) try { if (-not (Show-DockPanel 'control' $s)) { Start-Process 'ms-settings:sound' } } catch { } })
     [void]$row.Children.Add($vol)
     $clock = [Windows.Controls.StackPanel]::new()
     $clock.Margin = '10,0,6,0'
@@ -9000,6 +9013,9 @@ function New-DockWindow {
     $dateText.HorizontalAlignment = 'Right'
     [void]$clock.Children.Add($timeText)
     [void]$clock.Children.Add($dateText)
+    $clock.Background = [Windows.Media.Brushes]::Transparent
+    $clock.Cursor = 'Hand'
+    $clock.Add_MouseLeftButtonUp({ param($s, $e) try { [void](Show-DockPanel 'calendar' $s) } catch { } })
     [void]$row.Children.Add($clock)
     $w.Content = $outer
 
@@ -9079,6 +9095,11 @@ function Invoke-DockRun {
         $script:DockQuit = New-Object Threading.EventWaitHandle($false, [Threading.EventResetMode]::ManualReset, 'Glow.Dock.Quit')
         [void]$script:DockQuit.Reset()
         $script:UiTheme = Get-GlowTheme
+        $script:DesktopWidgetsMode = $true
+        $script:GlassUi = $true
+        $script:CurrentGroup = 'Home'
+        $script:IsWin11 = (Get-WindowsBuild) -ge 22000
+        $script:IsAdmin = Test-IsAdmin
         $w = New-DockWindow
         $w.Show()
         $script:DockTick = 0
@@ -9091,6 +9112,9 @@ function Invoke-DockRun {
                     return
                 }
                 $script:DockTick++
+                Update-DockPanel
+                # Stay light: give memory back now and then while no panel is open.
+                if ($script:DockTick % 60 -eq 0 -and -not $script:DockPanelOpen) { try { [void](Optimize-GlowMemory) } catch { } }
                 # A change made in Glow (add or remove an app) shows up here.
                 $stamp = ''
                 if (Test-Path -LiteralPath (Get-DockPath)) { $stamp = [string](Get-Item -LiteralPath (Get-DockPath)).LastWriteTimeUtc.Ticks }
@@ -9661,6 +9685,301 @@ function Update-DeskTile {
     Set-TileOn $script:DeskTile $on $(if ($on) { 'On your desktop' } else { 'Off' })
 }
 # === End widget: desktop widgets =======================================
+#
+#
+#
+# === Dock panels: host =================================================
+# Glass Dock 2.0: the dock is the app. Its buttons open glass panels that
+# pop up above it: apps, control centre, music, calendar, Discord, phone.
+# Each panel lives in its own section below and registers itself with
+# Register-DockPanel. The panel window is made once and reused; it hides
+# when you click anywhere else, press Esc, or click the same button again.
+$script:DockPanels = [ordered]@{}
+$script:DockPanelHost = $null
+$script:DockPanelOpen = ''
+$script:DockPanelKeepOpen = $false
+$script:DockPanelHiddenAt = [datetime]::MinValue
+$script:DockPanelLastName = ''
+# A pinned app whose name contains a key opens that panel (while the app is
+# running) instead of just bringing the app forward.
+$script:DockPinPanels = [ordered]@{ 'discord' = 'discord'; 'spotify' = 'music' }
+
+# Maker: a function that returns the panel's content (a FrameworkElement),
+# made fresh each time the panel opens. Updater (optional): called once a
+# second while the panel is open.
+function Register-DockPanel([string]$Name, [string]$Maker, [string]$Updater = '') {
+    $script:DockPanels[$Name] = @{ Maker = $Maker; Updater = $Updater }
+}
+
+function Test-DockPanel([string]$Name) {
+    $Name -and $script:DockPanels.Contains($Name) -and (Get-Command $script:DockPanels[$Name].Maker -ErrorAction SilentlyContinue)
+}
+
+# The panel for a pinned app, or '' when it has none.
+function Get-DockPinPanel([string]$PinName) {
+    $n = "$PinName".ToLowerInvariant()
+    foreach ($k in $script:DockPinPanels.Keys) { if ($n -like "*$k*") { return $script:DockPinPanels[$k] } }
+    ''
+}
+
+# Where a panel goes: centred over the dock button that opened it, just above
+# the dock, and always on screen.
+function Get-DockPanelPosition {
+    param($WorkArea, [double]$AnchorX, [double]$DockTop, [double]$Width, [double]$Height, [double]$Gap = 4)
+    $left = $AnchorX - $Width / 2
+    $left = [Math]::Max([double]$WorkArea.X, [Math]::Min($left, $WorkArea.X + $WorkArea.Width - $Width))
+    $top = $DockTop - $Gap - $Height
+    $top = [Math]::Max([double]$WorkArea.Y, [Math]::Min($top, $WorkArea.Y + $WorkArea.Height - $Height))
+    @{ Left = $left; Top = $top }
+}
+
+# The accent gradient tiles and buttons light up with.
+function New-GlowAccentBrush {
+    $glow = [Windows.Media.LinearGradientBrush]::new()
+    $glow.StartPoint = '0,0'
+    $glow.EndPoint = '1,1'
+    $glow.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString((Get-ThemeColor '#8B7BFF')), 0))
+    $glow.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString((Get-ThemeColor '#D06CF0')), 1))
+    $glow
+}
+
+function New-DockPanelHost {
+    $w = [Windows.Window]::new()
+    $w.WindowStyle = 'None'
+    $w.AllowsTransparency = $true
+    $w.Background = [Windows.Media.Brushes]::Transparent
+    $w.Topmost = $true
+    $w.ShowInTaskbar = $false
+    $w.ResizeMode = 'NoResize'
+    $w.SizeToContent = 'WidthAndHeight'
+    $w.Title = 'Glow panel'
+    $w.FontFamily = 'Segoe UI Variable Text, Segoe UI'
+    $w.Foreground = ConvertTo-Brush '#F0F0F7'
+    $w.Resources.Add('AccentGlow', (New-GlowAccentBrush))
+    $outer = [Windows.Controls.Grid]::new()
+    $outer.Margin = 16
+    $card = [Windows.Controls.Border]::new()
+    $card.CornerRadius = 28
+    $card.Padding = 16
+    $card.Background = Get-DeskGlassBrush
+    $card.BorderBrush = ConvertTo-Brush '#40FFFFFF'
+    $card.BorderThickness = 1
+    $shadow = [Windows.Media.Effects.DropShadowEffect]::new()
+    $shadow.BlurRadius = 30
+    $shadow.ShadowDepth = 6
+    $shadow.Opacity = 0.45
+    $shadow.Color = [Windows.Media.Colors]::Black
+    $card.Effect = $shadow
+    [void]$outer.Children.Add($card)
+    $stack = [Windows.Controls.StackPanel]::new()
+    $card.Child = $stack
+    $body = [Windows.Controls.Border]::new()
+    [void]$stack.Children.Add($body)
+    $status = [Windows.Controls.TextBlock]::new()
+    $status.FontSize = 12
+    $status.Margin = '4,10,4,0'
+    $status.Foreground = ConvertTo-Brush '#C8C8DA'
+    $status.TextWrapping = 'Wrap'
+    $status.MaxWidth = 420
+    $status.Visibility = 'Collapsed'
+    [void]$stack.Children.Add($status)
+    $w.Content = $outer
+    $w.Add_Deactivated({ param($s, $e) if (-not $script:DockPanelKeepOpen) { Hide-DockPanel } })
+    $w.Add_PreviewKeyDown({ param($s, $e) if ($e.Key -eq 'Escape') { Hide-DockPanel } })
+    $w.Add_SizeChanged({ param($s, $e) Set-DockPanelPosition })
+    $script:DockPanelHost = [pscustomobject]@{ Window = $w; Body = $body; Status = $status; Card = $card; AnchorX = $null }
+    $script:DockPanelHost
+}
+
+function Set-DockPanelPosition {
+    $h = $script:DockPanelHost
+    if (-not $h -or $h.Window.ActualWidth -le 0) { return }
+    $wa = [Windows.SystemParameters]::WorkArea
+    $anchor = $h.AnchorX
+    $dockTop = $wa.Top + $wa.Height
+    if ($script:DockUi -and $script:DockUi.Window.IsVisible) {
+        $dockTop = $script:DockUi.Window.Top + 16
+        if ($null -eq $anchor) { $anchor = $script:DockUi.Window.Left + $script:DockUi.Window.ActualWidth / 2 }
+    }
+    if ($null -eq $anchor) { $anchor = $wa.Left + $wa.Width / 2 }
+    $pos = Get-DockPanelPosition -WorkArea @{ X = $wa.Left; Y = $wa.Top; Width = $wa.Width; Height = $wa.Height } `
+        -AnchorX $anchor -DockTop $dockTop -Width $h.Window.ActualWidth -Height $h.Window.ActualHeight
+    $h.Window.Left = $pos.Left
+    $h.Window.Top = $pos.Top
+}
+
+# Opens a panel (or closes it, if it is the one already open). $From is the
+# dock button that opened it, so the panel sits over it.
+function Show-DockPanel {
+    param([string]$Name, $From = $null)
+    if (-not (Test-DockPanel $Name)) { return $false }
+    $h = $script:DockPanelHost
+    if ($h -and $h.Window.IsVisible -and $script:DockPanelOpen -eq $Name) { Hide-DockPanel; return $true }
+    # Clicking the button of the open panel first closes it (the panel loses
+    # focus); that click should not open it again.
+    if ($script:DockPanelLastName -eq $Name -and ([datetime]::UtcNow - $script:DockPanelHiddenAt).TotalMilliseconds -lt 350) { return $true }
+    if (-not $h) { $h = New-DockPanelHost }
+    # In the dock's own process, tiles light up through this window and
+    # Set-Status writes into the panel. (In Glow's window the panel borrows
+    # Glow's.)
+    if ($script:DesktopWidgetsMode) {
+        $script:Window = $h.Window
+        $script:StatusText = $h.Status
+    }
+    $h.AnchorX = $null
+    if ($From -and $script:DockUi -and $script:DockUi.Window.IsVisible) {
+        try {
+            $p = $From.TranslatePoint([Windows.Point]::new($From.ActualWidth / 2, 0), $script:DockUi.Window)
+            $h.AnchorX = $script:DockUi.Window.Left + $p.X
+        }
+        catch { }
+    }
+    $h.Status.Text = ''
+    $h.Status.Visibility = 'Collapsed'
+    $content = $null
+    try { $content = & $script:DockPanels[$Name].Maker }
+    catch {
+        $t = [Windows.Controls.TextBlock]::new()
+        $t.Text = "This panel couldn't open: $($_.Exception.Message)"
+        $t.TextWrapping = 'Wrap'
+        $t.MaxWidth = 320
+        $content = $t
+    }
+    $h.Body.Child = $content
+    $script:DockPanelOpen = $Name
+    $h.Window.Show()
+    [void]$h.Window.Activate()
+    Set-DockPanelPosition
+    $true
+}
+
+function Hide-DockPanel {
+    $h = $script:DockPanelHost
+    if ($script:DockPanelOpen) { $script:DockPanelLastName = $script:DockPanelOpen; $script:DockPanelHiddenAt = [datetime]::UtcNow }
+    $script:DockPanelOpen = ''
+    if (-not $h) { return }
+    if ($h.Window.IsVisible) { $h.Window.Hide() }
+    $h.Body.Child = $null
+}
+
+# Once a second from the dock: the open panel's updater, and the status line.
+function Update-DockPanel {
+    $h = $script:DockPanelHost
+    if (-not $h -or -not $script:DockPanelOpen -or -not $h.Window.IsVisible) { return }
+    $u = $script:DockPanels[$script:DockPanelOpen].Updater
+    if ($u -and (Get-Command $u -ErrorAction SilentlyContinue)) { try { & $u } catch { Write-Verbose "$u failed: $($_.Exception.Message)" } }
+    $h.Status.Visibility = $(if ($h.Status.Text) { 'Visible' } else { 'Collapsed' })
+}
+
+# --- Shared bits for panels (use these so every panel looks the same) ------------
+
+# A rounded glass block, like the tiles in the video.
+function New-DockPanelBlock {
+    param([double]$Width = 0, [double]$Height = 0, [string]$Padding = '14,12')
+    $b = [Windows.Controls.Border]::new()
+    if ($Width) { $b.Width = $Width }
+    if ($Height) { $b.Height = $Height }
+    $b.CornerRadius = 20
+    $b.Padding = $Padding
+    $b.Margin = '0,0,10,10'
+    $b.Background = ConvertTo-Brush '#26FFFFFF'
+    $b.BorderBrush = ConvertTo-Brush '#33FFFFFF'
+    $b.BorderThickness = 1
+    $b
+}
+
+# A round glass button with an icon and a small label under it; $OnClick gets
+# the button.
+function New-DockPanelButton {
+    param([string]$Glyph, [string]$Label, [scriptblock]$OnClick, [double]$Size = 52)
+    $cell = [Windows.Controls.StackPanel]::new()
+    $cell.Margin = '0,0,10,8'
+    $cell.Cursor = 'Hand'
+    $cell.Background = [Windows.Media.Brushes]::Transparent
+    $circle = [Windows.Controls.Border]::new()
+    $circle.Width = $Size
+    $circle.Height = $Size
+    $circle.CornerRadius = $Size / 2
+    $circle.Background = ConvertTo-Brush '#26FFFFFF'
+    $circle.BorderBrush = ConvertTo-Brush '#33FFFFFF'
+    $circle.BorderThickness = 1
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = $Glyph
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = 18
+    $g.HorizontalAlignment = 'Center'
+    $g.VerticalAlignment = 'Center'
+    $circle.Child = $g
+    [void]$cell.Children.Add($circle)
+    if ($Label) {
+        $t = [Windows.Controls.TextBlock]::new()
+        $t.Text = $Label
+        $t.FontSize = 11
+        $t.Margin = '0,5,0,0'
+        $t.HorizontalAlignment = 'Center'
+        $t.Foreground = ConvertTo-Brush '#E6E6F0'
+        [void]$cell.Children.Add($t)
+    }
+    $cell.Tag = @{ Click = $OnClick; Circle = $circle; Glyph = $g }
+    $cell.Add_MouseEnter({ param($s, $e) $s.Tag.Circle.Background = ConvertTo-Brush '#40FFFFFF' })
+    $cell.Add_MouseLeave({ param($s, $e) $s.Tag.Circle.Background = ConvertTo-Brush '#26FFFFFF' })
+    $cell.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; try { & $s.Tag.Click $s } catch { Set-Status $_.Exception.Message } })
+    $cell
+}
+
+# Small grey heading, like MUSIQUE in the video.
+function New-DockPanelHeading([string]$Text) {
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Text.ToUpperInvariant()
+    $t.FontSize = 11
+    $t.FontWeight = 'SemiBold'
+    $t.Margin = '4,0,0,10'
+    $t.Foreground = ConvertTo-Brush '#C8C8DA'
+    $t
+}
+# === End dock panels: host =============================================
+#
+#
+#
+# === Dock panel: apps ==================================================
+# Code for this panel goes between this line and its End line.
+# === End dock panel: apps ==============================================
+#
+#
+#
+# === Dock panel: control centre ========================================
+# Code for this panel goes between this line and its End line.
+# === End dock panel: control centre ====================================
+#
+#
+#
+# === Dock panel: music =================================================
+# Code for this panel goes between this line and its End line.
+# === End dock panel: music =============================================
+#
+#
+#
+# === Dock panel: lyrics ================================================
+# Code for this panel goes between this line and its End line.
+# === End dock panel: lyrics ============================================
+#
+#
+#
+# === Dock panel: calendar ==============================================
+# Code for this panel goes between this line and its End line.
+# === End dock panel: calendar ==========================================
+#
+#
+#
+# === Dock panel: discord ===============================================
+# Code for this panel goes between this line and its End line.
+# === End dock panel: discord ===========================================
+#
+#
+#
+# === Dock panel: phone =================================================
+# Code for this panel goes between this line and its End line.
+# === End dock panel: phone =============================================
 #
 #
 #

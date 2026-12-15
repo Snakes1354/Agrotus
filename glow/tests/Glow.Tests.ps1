@@ -3129,6 +3129,71 @@ Test 'home layout: json round trip, broken file means default' {
 #
 #
 #
+# === Tests: dock panels host ===
+Test 'dock panels: a panel sits over its button, above the dock, on screen' {
+    $wa = @{ X = 0; Y = 0; Width = 1920; Height = 1040 }
+    $p = Get-DockPanelPosition -WorkArea $wa -AnchorX 960 -DockTop 960 -Width 400 -Height 500
+    Assert ($p.Left -eq 760 -and $p.Top -eq 456) "centre: $($p.Left),$($p.Top)"
+    $p = Get-DockPanelPosition -WorkArea $wa -AnchorX 10 -DockTop 960 -Width 400 -Height 500
+    Assert ($p.Left -eq 0) "kept on the left edge: $($p.Left)"
+    $p = Get-DockPanelPosition -WorkArea $wa -AnchorX 1910 -DockTop 300 -Width 400 -Height 500
+    Assert ($p.Left -eq 1520 -and $p.Top -eq 0) "kept on screen: $($p.Left),$($p.Top)"
+}
+
+Test 'dock panels: pinned Discord and Spotify open their panels' {
+    Assert ((Get-DockPinPanel 'Discord') -eq 'discord') 'discord'
+    Assert ((Get-DockPinPanel 'Spotify Premium') -eq 'music') 'spotify'
+    Assert ((Get-DockPinPanel 'File Explorer') -eq '') 'others open the app'
+}
+
+Test 'dock panels: only registered panels with a maker can open' {
+    Assert (-not (Test-DockPanel 'nothing-here')) 'unknown panel'
+    function New-TestOnlyPanel { 'x' }
+    Register-DockPanel 'test-only' 'New-TestOnlyPanel'
+    Assert (Test-DockPanel 'test-only') 'registered panel'
+    Register-DockPanel 'test-missing' 'New-NoSuchFunctionHere'
+    Assert (-not (Test-DockPanel 'test-missing')) 'a panel whose maker is missing'
+    $script:DockPanels.Remove('test-only'); $script:DockPanels.Remove('test-missing')
+}
+# === End tests: dock panels host ===
+#
+#
+#
+# === Tests: dock panel: apps ===
+# === End tests: dock panel: apps ===
+#
+#
+#
+# === Tests: dock panel: control centre ===
+# === End tests: dock panel: control centre ===
+#
+#
+#
+# === Tests: dock panel: music ===
+# === End tests: dock panel: music ===
+#
+#
+#
+# === Tests: dock panel: lyrics ===
+# === End tests: dock panel: lyrics ===
+#
+#
+#
+# === Tests: dock panel: calendar ===
+# === End tests: dock panel: calendar ===
+#
+#
+#
+# === Tests: dock panel: discord ===
+# === End tests: dock panel: discord ===
+#
+#
+#
+# === Tests: dock panel: phone ===
+# === End tests: dock panel: phone ===
+#
+#
+#
 Write-Host ""
 if ($script:Failures) { Write-Host "$script:Failures of $script:Count tests failed" -ForegroundColor Red; exit 1 }
 Write-Host "All $script:Count tests passed" -ForegroundColor Green

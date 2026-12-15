@@ -457,6 +457,41 @@ Check 'widgets: no longer start at sign-in' (-not $deskRun.Exists) ''
 #
 #
 #
+# === Real: dock panel: apps ===
+# === End real: dock panel: apps ===
+#
+#
+#
+# === Real: dock panel: control centre ===
+# === End real: dock panel: control centre ===
+#
+#
+#
+# === Real: dock panel: music ===
+# === End real: dock panel: music ===
+#
+#
+#
+# === Real: dock panel: lyrics ===
+# === End real: dock panel: lyrics ===
+#
+#
+#
+# === Real: dock panel: calendar ===
+# === End real: dock panel: calendar ===
+#
+#
+#
+# === Real: dock panel: discord ===
+# === End real: dock panel: discord ===
+#
+#
+#
+# === Real: dock panel: phone ===
+# === End real: dock panel: phone ===
+#
+#
+#
 # === Real: status tiles ===
 
 Write-Host 'Status: night light command'
