@@ -770,6 +770,34 @@ Step 'dock panels: a panel opens above the dock and closes again' {
 #
 #
 # === Smoke: dock panel: discord ===
+Step 'dock panel discord: shows the call time and mutes the microphone' {
+    $realEntries = ${function:Get-DockDiscordMicEntries}; $realRun = ${function:Test-DockDiscordRunning}
+    $realGet = ${function:Get-MicState}; $realMute = ${function:Set-MicMute}
+    $script:SmokeDiscordMute = $null
+    $script:SmokeDiscordMuted = $false
+    function script:Get-DockDiscordMicEntries { [pscustomobject]@{ Path = 'C:\Discord\Discord.exe'; Start = ([datetime]::UtcNow.AddSeconds(-754).ToFileTimeUtc()); Stop = 0L } }
+    function script:Test-DockDiscordRunning { $true }
+    function script:Get-MicState { @{ Present = $true; Name = 'Mic'; Muted = $script:SmokeDiscordMuted; Level = 70 } }
+    function script:Set-MicMute([bool]$Muted) { $script:SmokeDiscordMute = $Muted; $script:SmokeDiscordMuted = $Muted; $true }
+    $script:DockPanelKeepOpen = $true
+    try {
+        if (-not (Show-DockPanel 'discord')) { throw 'Show-DockPanel said no' }
+        Wait-Ui
+        if ($script:DockDiscordSub.Text -notmatch '^12:3\d$') { throw "call time: $($script:DockDiscordSub.Text)" }
+        if ($script:DockDiscordMuteButton.Tag.Label.Text -ne 'Mute mic') { throw 'should say Mute mic' }
+        if ($script:DockDiscordPercent.Text -ne '70%') { throw "level: $($script:DockDiscordPercent.Text)" }
+        Switch-DockDiscordMute
+        Wait-Ui
+        if ($script:SmokeDiscordMute -ne $true) { throw 'Set-MicMute was not called with $true' }
+        if ($script:DockDiscordMuteButton.Tag.Label.Text -ne 'Mic muted') { throw 'button should say Mic muted' }
+        Save-Picture '0r-panel-discord' $script:DockPanelHost.Window
+    }
+    finally {
+        $script:DockPanelKeepOpen = $false; Hide-DockPanel
+        Set-Item function:script:Get-DockDiscordMicEntries $realEntries; Set-Item function:script:Test-DockDiscordRunning $realRun
+        Set-Item function:script:Get-MicState $realGet; Set-Item function:script:Set-MicMute $realMute
+    }
+}
 # === End smoke: dock panel: discord ===
 #
 #
