@@ -233,6 +233,51 @@ Step 'Home: big tiles' {
 #
 # === Smoke: glass dock ===
 
+Step 'glass dock: tile, card and the dock window' {
+    $tile = @($script:HomeTiles | Where-Object { $_.Tag.PSObject.Properties['Title'] -and $_.Tag.Title.Text -eq 'Glass dock' })[0]
+    if (-not $tile) { throw 'there is no Glass dock tile on Home' }
+    if (-not $script:DockPinPanel) { throw 'the Glass dock card (Looks) was not built' }
+    # The real app list and running programs are swapped for stand-ins.
+    $realApps = ${function:Get-DockStartApps}
+    $realRunning = ${function:Get-DockRunning}
+    $realIcon = ${function:Get-DockIcon}
+    $dockWindow = $null
+    try {
+        function Get-DockStartApps { @(@{ Name = 'Spotify'; AppId = 'Spotify.id' }, @{ Name = 'Steam'; AppId = 'Steam.id' }) }
+        function Get-DockRunning { @(@{ Name = 'steam'; Id = 4; MainWindowTitle = 'Steam' }) }
+        function Get-DockIcon($Pin) { $null }
+        $script:DockUi = $null
+        $dockWindow = New-DockWindow
+        $dockWindow.ShowActivated = $false
+        $dockWindow.Show()
+        Wait-Ui
+        $pins = $script:DockUi.PinPanel.Children.Count
+        if ($pins -ne 3) { throw "the dock should show 3 pins (File Explorer, Spotify, Steam), shows $pins" }
+        if (-not $script:DockUi.Time.Text) { throw 'the dock clock is empty' }
+        $dots = @($script:DockUi.PinPanel.Children | ForEach-Object { $_.Children[1].Visibility })
+        if (($dots -join ',') -ne 'Hidden,Hidden,Visible') { throw "running dots: $($dots -join ',')" }
+        $wa = [Windows.SystemParameters]::WorkArea
+        if ($dockWindow.Top + $dockWindow.ActualHeight -gt $wa.Bottom + 16 -or $dockWindow.Top -lt $wa.Top) { throw "the dock is off screen at $($dockWindow.Top)" }
+        # Its own picture (the window is not Glow's main window).
+        $root = $dockWindow.Content
+        $bmp = [Windows.Media.Imaging.RenderTargetBitmap]::new([int]$root.ActualWidth, [int]$root.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
+        $bmp.Render($root)
+        $png = [Windows.Media.Imaging.PngBitmapEncoder]::new()
+        $png.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+        $file = Join-Path $OutDir '0i-dock.png'
+        $stream = [IO.File]::Create($file)
+        try { $png.Save($stream) } finally { $stream.Dispose() }
+        Note "Saved 0i-dock.png ($($bmp.PixelWidth) x $($bmp.PixelHeight))"
+    }
+    finally {
+        if ($dockWindow) { $dockWindow.Close() }
+        $script:DockUi = $null
+        Set-Item function:Get-DockStartApps $realApps
+        Set-Item function:Get-DockRunning $realRunning
+        Set-Item function:Get-DockIcon $realIcon
+    }
+}
+
 # === End smoke: glass dock ===
 #
 #
