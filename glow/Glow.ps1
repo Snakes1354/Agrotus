@@ -9948,7 +9948,480 @@ function New-DockPanelHeading([string]$Text) {
 #
 #
 # === Dock panel: control centre ========================================
-# Code for this panel goes between this line and its End line.
+# The control centre: Wi-Fi, now playing, brightness and volume sliders,
+# quick buttons, a timer and the power buttons.
+$script:DockControl = $null
+$script:DockControlTimer = New-CalendarTimerState
+$script:DockControlTicker = $null
+$script:DockControlTick = 0
+
+# --- Pure helpers (tested) -------------------------------------------------------
+function Get-DockControlLevel([double]$Y, [double]$Height) { Get-SoundLevelFromY $Y $Height }
+# Speaker glyph: muted, or by level.
+function Get-DockControlVolumeGlyph([int]$Level, [bool]$Muted) {
+    if ($Muted -or $Level -le 0) { return [string][char]0xE74F }
+    [string][char]0xE767
+}
+function Get-DockControlLevelText([string]$Name, [int]$Level, [bool]$Muted = $false) {
+    if ($Muted) { return "$Name muted" }
+    "$Name $Level%"
+}
+# What the timer block says: Running, Title, Sub, Big.
+function Get-DockControlTimerText($Timer, [datetime]$Now) {
+    if ($Timer.State -eq 'Running') {
+        $mins = [int][Math]::Round($Timer.Total / 60)
+        return @{ Running = $true; Title = 'Timer'; Sub = "$mins minute timer"; Big = (Format-CalendarTime (Get-CalendarTimerLeft $Timer $Now)) }
+    }
+    @{ Running = $false; Title = 'Timer'; Sub = 'Pick a time (minutes)'; Big = '' }
+}
+# What the mini player says: Title, Artist, Playing.
+function Get-DockControlPlayingText($Now) {
+    if (-not $Now -or -not "$($Now.Title)") { return @{ Title = 'Nothing playing'; Artist = ''; Playing = $false } }
+    @{ Title = [string]$Now.Title; Artist = [string]$Now.Artist; Playing = ([string]$Now.Status -eq 'Playing') }
+}
+
+# --- Timer that outlives the panel -----------------------------------------------
+function Update-DockControlTimerView {
+    $c = $script:DockControl
+    if (-not $c -or -not $c.ContainsKey('TimerBig')) { return }
+    try {
+        $t = Get-DockControlTimerText $script:DockControlTimer ([datetime]::Now)
+        $c.TimerSub.Text = $t.Sub
+        $c.TimerBig.Text = $t.Big
+        $c.TimerBig.Visibility = $(if ($t.Running) { 'Visible' } else { 'Collapsed' })
+        $c.TimerCancel.Visibility = $(if ($t.Running) { 'Visible' } else { 'Collapsed' })
+        $c.TimerChips.Visibility = $(if ($t.Running) { 'Collapsed' } else { 'Visible' })
+    }
+    catch { Write-Verbose "Timer view: $($_.Exception.Message)" }
+}
+function Stop-DockControlTicker {
+    if ($script:DockControlTicker) { $script:DockControlTicker.Stop() }
+}
+function Step-DockControlTimer {
+    try {
+        $mins = [int][Math]::Round($script:DockControlTimer.Total / 60)
+        if (Step-CalendarTimerState $script:DockControlTimer ([datetime]::Now)) {
+            Stop-DockControlTicker
+            Stop-CalendarTimerState $script:DockControlTimer
+            Invoke-CalendarAlarm
+            try { Set-Status "Your $mins minute timer is done." } catch { }
+        }
+        Update-DockControlTimerView
+    }
+    catch { Write-Verbose "Timer step: $($_.Exception.Message)" }
+}
+function Start-DockControlTimer([double]$Minutes) {
+    Start-CalendarTimerState $script:DockControlTimer $Minutes ([datetime]::Now)
+    if (-not $script:DockControlTicker) {
+        $t = [Windows.Threading.DispatcherTimer]::new()
+        $t.Interval = [TimeSpan]::FromSeconds(1)
+        $t.Add_Tick({ Step-DockControlTimer })
+        $script:DockControlTicker = $t
+    }
+    $script:DockControlTicker.Start()
+    Update-DockControlTimerView
+}
+function Stop-DockControlTimer {
+    Stop-DockControlTicker
+    Stop-CalendarTimerState $script:DockControlTimer
+    Update-DockControlTimerView
+}
+
+# --- Look helpers ----------------------------------------------------------------
+function New-DockControlGlyph([string]$Glyph, [double]$Size = 18) {
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = $Glyph
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = $Size
+    $g.HorizontalAlignment = 'Center'
+    $g.VerticalAlignment = 'Center'
+    $g
+}
+function New-DockControlText([string]$Text, [double]$Size = 12, [bool]$Bold = $false, [string]$Color = '') {
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Text
+    $t.FontSize = $Size
+    $t.TextTrimming = 'CharacterEllipsis'
+    if ($Bold) { $t.FontWeight = 'SemiBold' }
+    if ($Color) { $t.Foreground = ConvertTo-Brush $Color }
+    $t
+}
+function Get-DockControlLitBrush {
+    try { return $script:Window.FindResource('AccentGlow') } catch { New-GlowAccentBrush }
+}
+# A round or square clickable cell with a glyph. Tag.Click runs on click.
+function New-DockControlRound([string]$Glyph, [double]$Size, [scriptblock]$OnClick) {
+    $b = [Windows.Controls.Border]::new()
+    $b.Width = $Size
+    $b.Height = $Size
+    $b.CornerRadius = $Size / 2
+    $b.Background = ConvertTo-Brush '#26FFFFFF'
+    $b.Cursor = 'Hand'
+    $b.Child = (New-DockControlGlyph $Glyph ($Size * 0.45))
+    $b.Tag = @{ Click = $OnClick }
+    $b.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; try { & $s.Tag.Click $s } catch { Set-Status $_.Exception.Message } })
+    $b
+}
+function New-DockControlChip([string]$Text, [scriptblock]$OnClick) {
+    $b = [Windows.Controls.Border]::new()
+    $b.CornerRadius = 14
+    $b.Padding = '11,5'
+    $b.Margin = '0,0,6,6'
+    $b.Background = ConvertTo-Brush '#26FFFFFF'
+    $b.Cursor = 'Hand'
+    $b.Child = (New-DockControlText $Text 12 $true)
+    $b.Tag = @{ Click = $OnClick }
+    $b.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; try { & $s.Tag.Click $s } catch { Set-Status $_.Exception.Message } })
+    $b
+}
+function Set-DockControlLit($Border, [bool]$Lit) {
+    if ($Lit) { $Border.Background = Get-DockControlLitBrush } else { $Border.Background = ConvertTo-Brush '#26FFFFFF' }
+}
+
+# --- Sliders ---------------------------------------------------------------------
+function Set-DockControlSliderLevel($S, [int]$Level, [bool]$Final) {
+    $Level = [Math]::Max(0, [Math]::Min(100, $Level))
+    $S.Level = $Level
+    $S.Fill.Height = [Math]::Round($S.Track.Height * $Level / 100)
+    $S.Icon.Foreground = ConvertTo-Brush $(if ($Level -gt 12) { '#2A2A3A' } else { '#F0F0F7' })
+    if ($S.Key -eq 'volume') { $S.Icon.Text = Get-DockControlVolumeGlyph $Level ([bool]$S.Muted) }
+    $S.Track.ToolTip = Get-DockControlLevelText $S.Name $Level ([bool]$S.Muted)
+    $gap = $(if ($S.Key -eq 'volume') { 60 } else { 250 })
+    if (-not $Final -and $S.Last.ElapsedMilliseconds -lt $gap) { return }
+    $S.Last.Restart()
+    if ($S.Key -eq 'volume') {
+        if ($S.Muted -and $Level -gt 0) { [void](Set-SoundMute $false); $S.Muted = $false }
+        [void](Set-SoundVolume $Level)
+    }
+    else { [void](Set-SoundBrightness $Level $S.Source) }
+}
+function New-DockControlSlider([string]$Key, [string]$Name, [string]$Glyph) {
+    $track = [Windows.Controls.Border]::new()
+    $track.Width = 64
+    $track.Height = 150
+    $track.CornerRadius = 22
+    $track.Margin = '0,0,10,10'
+    $track.ClipToBounds = $true
+    $track.Background = ConvertTo-Brush '#26FFFFFF'
+    $track.Cursor = 'Hand'
+    $grid = [Windows.Controls.Grid]::new()
+    $fill = [Windows.Controls.Border]::new()
+    $fill.VerticalAlignment = 'Bottom'
+    $fill.Height = 0
+    $fill.IsHitTestVisible = $false
+    $fill.Background = ConvertTo-Brush '#F0F0F7'
+    [void]$grid.Children.Add($fill)
+    $icon = New-DockControlGlyph $Glyph 20
+    $icon.VerticalAlignment = 'Bottom'
+    $icon.Margin = '0,0,0,14'
+    $icon.IsHitTestVisible = $false
+    [void]$grid.Children.Add($icon)
+    $track.Child = $grid
+    $s = @{ Key = $Key; Name = $Name; Track = $track; Fill = $fill; Icon = $icon; Level = 0; Muted = $false; Available = $false
+        Source = 'wmi'; Dragging = $false; Last = [Diagnostics.Stopwatch]::StartNew() }
+    $track.Tag = $s
+    $track.Opacity = 0.45
+    $track.ToolTip = 'Not available on this PC'
+    $track.Add_MouseLeftButtonDown({
+            param($src, $e)
+            try {
+                $s = $src.Tag
+                if (-not $s.Available) { return }
+                $s.Dragging = $true
+                [void]$src.CaptureMouse()
+                Set-DockControlSliderLevel $s (Get-DockControlLevel $e.GetPosition($src).Y $src.Height) $false
+            }
+            catch { Set-Status $_.Exception.Message }
+        })
+    $track.Add_MouseMove({
+            param($src, $e)
+            try {
+                $s = $src.Tag
+                if ($s.Dragging) { Set-DockControlSliderLevel $s (Get-DockControlLevel $e.GetPosition($src).Y $src.Height) $false }
+            }
+            catch { }
+        })
+    $track.Add_MouseLeftButtonUp({
+            param($src, $e)
+            try {
+                $s = $src.Tag
+                if (-not $s.Dragging) { return }
+                $s.Dragging = $false
+                $src.ReleaseMouseCapture()
+                Set-DockControlSliderLevel $s (Get-DockControlLevel $e.GetPosition($src).Y $src.Height) $true
+            }
+            catch { Set-Status $_.Exception.Message }
+        })
+    $track.Add_MouseWheel({
+            param($src, $e)
+            try {
+                $s = $src.Tag
+                if (-not $s.Available) { return }
+                Set-DockControlSliderLevel $s ($s.Level + 5 * [Math]::Sign($e.Delta)) $true
+                $e.Handled = $true
+            }
+            catch { Set-Status $_.Exception.Message }
+        })
+    $s
+}
+function Set-DockControlSliderState($S, $State) {
+    if ($State) {
+        $S.Available = $true
+        $S.Track.Opacity = 1
+        if ($S.Key -eq 'volume') { $S.Muted = [bool]$State.Muted }
+        else { $S.Source = [string]$State.Source }
+        if (-not $S.Dragging) { Set-DockControlSliderLevel $S ([int]$State.Level) $false }
+        $S.Last.Restart()
+    }
+    else {
+        $S.Available = $false
+        $S.Track.Opacity = 0.45
+        $S.Track.ToolTip = 'Not available on this PC'
+    }
+}
+
+# --- Refreshing ------------------------------------------------------------------
+function Update-DockControlNetwork {
+    $c = $script:DockControl
+    $wired = $false
+    $wifi = Get-NetworkWifi
+    if (-not $wifi.Connected) { $wired = [bool](Get-NetworkWired) }
+    $t = Get-NetworkWifiText $wifi $wired
+    $c.WifiTitle.Text = $t.Title
+    $c.WifiSub.Text = $t.Sub
+    $c.WifiGlyph.Text = $t.Glyph
+    Set-DockControlLit $c.WifiCircle $t.Lit
+    $bt = [string](Get-NetworkBluetooth)
+    $c.BtState = $bt
+    Set-DockControlLit $c.BtBlock ($bt -eq 'on')
+}
+function Update-DockControlPlaying {
+    $c = $script:DockControl
+    $now = Get-NowPlaying
+    $t = Get-DockControlPlayingText $now
+    $c.PlayTitle.Text = $t.Title
+    $c.PlayArtist.Text = $t.Artist
+    $c.PlayArtist.Visibility = $(if ($t.Artist) { 'Visible' } else { 'Collapsed' })
+    $c.PlayPause.Child.Text = $(if ($t.Playing) { [string][char]0xE769 } else { [string][char]0xE768 })
+    $c.ArtBox.Child = $null
+    $art = $null
+    if ($now -and $now.ContainsKey('Art')) { $art = $now.Art }
+    if ($art) {
+        $img = [Windows.Controls.Image]::new()
+        $img.Source = $art
+        $img.Stretch = 'UniformToFill'
+        $c.ArtBox.Child = $img
+        $c.ArtBox.Background = [Windows.Media.Brushes]::Transparent
+    }
+    else {
+        $c.ArtBox.Background = ConvertTo-Brush '#E0A040'
+        $c.ArtBox.Child = (New-DockControlGlyph ([string][char]0xE8D6) 16)
+    }
+}
+function Update-DockControlLevels {
+    $c = $script:DockControl
+    if (-not $c.Volume.Dragging) {
+        $v = Get-SoundVolume
+        Set-DockControlSliderState $c.Volume $v
+        $muted = [bool]($v -and $v.Muted)
+        Set-DockControlLit $c.MuteBlock $muted
+        $c.MuteLabel.Text = $(if ($muted) { 'Muted' } else { 'Mute' })
+    }
+    if (-not $c.Brightness.Dragging) { Set-DockControlSliderState $c.Brightness (Get-SoundBrightness) }
+}
+
+function Update-DockControlPanel {
+    $c = $script:DockControl
+    if (-not $c) { return }
+    $script:DockControlTick++
+    try { Update-DockControlTimerView } catch { }
+    try { Update-DockControlLevels } catch { Write-Verbose "Levels: $($_.Exception.Message)" }
+    if ($script:DockControlTick % 5 -eq 0) { try { Update-DockControlNetwork } catch { Write-Verbose "Network: $($_.Exception.Message)" } }
+    if ($script:DockControlTick % 2 -eq 0) { try { Update-DockControlPlaying } catch { Write-Verbose "Playing: $($_.Exception.Message)" } }
+}
+
+# --- The panel -------------------------------------------------------------------
+function New-DockControlSquare([string]$Glyph, [string]$Label, [scriptblock]$OnClick) {
+    $b = New-DockPanelBlock -Width 94 -Height 70 -Padding '6'
+    $b.Cursor = 'Hand'
+    $sp = [Windows.Controls.StackPanel]::new()
+    $sp.VerticalAlignment = 'Center'
+    $g = New-DockControlGlyph $Glyph 20
+    $l = New-DockControlText $Label 11
+    $l.HorizontalAlignment = 'Center'
+    $l.Margin = '0,4,0,0'
+    [void]$sp.Children.Add($g)
+    [void]$sp.Children.Add($l)
+    $b.Child = $sp
+    $b.Tag = @{ Click = $OnClick; Label = $l; Glyph = $g }
+    $b.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; try { & $s.Tag.Click $s } catch { Set-Status $_.Exception.Message } })
+    $b
+}
+
+function New-DockControlPanel {
+    $c = @{ BtState = 'none' }
+    $root = [Windows.Controls.StackPanel]::new()
+    $root.Width = 360
+
+    # Row 1: Wi-Fi and the mini player.
+    $row1 = [Windows.Controls.StackPanel]::new()
+    $row1.Orientation = 'Horizontal'
+    $wifi = New-DockPanelBlock -Width 170 -Height 112
+    $wifi.Cursor = 'Hand'
+    $ws = [Windows.Controls.StackPanel]::new()
+    $c.WifiCircle = [Windows.Controls.Border]::new()
+    $c.WifiCircle.Width = 40
+    $c.WifiCircle.Height = 40
+    $c.WifiCircle.CornerRadius = 20
+    $c.WifiCircle.HorizontalAlignment = 'Left'
+    $c.WifiCircle.Background = ConvertTo-Brush '#26FFFFFF'
+    $c.WifiGlyph = New-DockControlGlyph ([string][char]0xE701) 18
+    $c.WifiCircle.Child = $c.WifiGlyph
+    $c.WifiTitle = New-DockControlText 'Wi-Fi' 14 $true
+    $c.WifiTitle.Margin = '0,10,0,0'
+    $c.WifiSub = New-DockControlText 'Checking...' 11 $false '#C8C8DA'
+    foreach ($e in @($c.WifiCircle, $c.WifiTitle, $c.WifiSub)) { [void]$ws.Children.Add($e) }
+    $wifi.Child = $ws
+    $wifi.Add_MouseLeftButtonUp({ param($s, $e) try { Open-NetworkSettings 'ms-availablenetworks:' 'ms-settings:network-wifi' } catch { Set-Status $_.Exception.Message } })
+    [void]$row1.Children.Add($wifi)
+
+    $play = New-DockPanelBlock -Width 170 -Height 112 -Padding '12,10'
+    $ps = [Windows.Controls.StackPanel]::new()
+    $head = [Windows.Controls.StackPanel]::new()
+    $head.Orientation = 'Horizontal'
+    $c.ArtBox = [Windows.Controls.Border]::new()
+    $c.ArtBox.Width = 36
+    $c.ArtBox.Height = 36
+    $c.ArtBox.CornerRadius = 8
+    $c.ArtBox.ClipToBounds = $true
+    $c.ArtBox.Background = ConvertTo-Brush '#E0A040'
+    $c.ArtBox.Child = (New-DockControlGlyph ([string][char]0xE8D6) 16)
+    [void]$head.Children.Add($c.ArtBox)
+    $tx = [Windows.Controls.StackPanel]::new()
+    $tx.Margin = '8,0,0,0'
+    $tx.Width = 100
+    $c.PlayTitle = New-DockControlText 'Nothing playing' 12 $true
+    $c.PlayArtist = New-DockControlText '' 11 $false '#C8C8DA'
+    $c.PlayArtist.Visibility = 'Collapsed'
+    [void]$tx.Children.Add($c.PlayTitle)
+    [void]$tx.Children.Add($c.PlayArtist)
+    [void]$head.Children.Add($tx)
+    [void]$ps.Children.Add($head)
+    $btns = [Windows.Controls.StackPanel]::new()
+    $btns.Orientation = 'Horizontal'
+    $btns.HorizontalAlignment = 'Center'
+    $btns.Margin = '0,12,0,0'
+    $prev = New-DockControlRound ([string][char]0xE892) 30 { [void](Send-NowPlayingAction 'previous') }
+    $c.PlayPause = New-DockControlRound ([string][char]0xE768) 30 { [void](Send-NowPlayingAction 'playpause') }
+    $next = New-DockControlRound ([string][char]0xE893) 30 { [void](Send-NowPlayingAction 'next') }
+    foreach ($b in @($prev, $c.PlayPause, $next)) { $b.Margin = '4,0'; [void]$btns.Children.Add($b) }
+    [void]$ps.Children.Add($btns)
+    $play.Child = $ps
+    [void]$row1.Children.Add($play)
+    [void]$root.Children.Add($row1)
+
+    # Row 2: sliders and quick buttons.
+    $row2 = [Windows.Controls.StackPanel]::new()
+    $row2.Orientation = 'Horizontal'
+    $c.Brightness = New-DockControlSlider 'brightness' 'Brightness' ([string][char]0xE706)
+    $c.Volume = New-DockControlSlider 'volume' 'Volume' ([string][char]0xE767)
+    [void]$row2.Children.Add($c.Brightness.Track)
+    [void]$row2.Children.Add($c.Volume.Track)
+    $grid = [Windows.Controls.StackPanel]::new()
+    $r1 = [Windows.Controls.StackPanel]::new()
+    $r1.Orientation = 'Horizontal'
+    $r2 = [Windows.Controls.StackPanel]::new()
+    $r2.Orientation = 'Horizontal'
+    $cap = New-DockControlSquare ([string][char]0xE722) 'Capture' { Hide-DockPanel; [void](Invoke-PowerAction 'screenshot') }
+    $mute = New-DockControlSquare ([string][char]0xE74F) 'Mute' {
+        $v = Get-SoundVolume
+        $to = -not ($v -and $v.Muted)
+        [void](Set-SoundMute $to)
+        $script:DockControl.Volume.Muted = $to
+        Set-DockControlLit $script:DockControl.MuteBlock $to
+        $script:DockControl.MuteLabel.Text = $(if ($to) { 'Muted' } else { 'Mute' })
+        $script:DockControl.Volume.Icon.Text = Get-DockControlVolumeGlyph ([int]$script:DockControl.Volume.Level) $to
+    }
+    $bt = New-DockControlSquare ([string][char]0xE702) 'Bluetooth' {
+        $st = [string](Get-NetworkBluetooth)
+        if ($st -eq 'none') { Open-NetworkSettings 'ms-settings:bluetooth' ''; return }
+        $on = ($st -ne 'on')
+        if (-not (Set-NetworkBluetooth $on)) { Set-Status "Couldn't change Bluetooth."; return }
+        $script:DockControl.BtState = $(if ($on) { 'on' } else { 'off' })
+        Set-DockControlLit $script:DockControl.BtBlock $on
+    }
+    $set = New-DockControlSquare ([string][char]0xE713) 'Settings' { Hide-DockPanel; Start-Glow }
+    $c.MuteBlock = $mute
+    $c.MuteLabel = $mute.Tag.Label
+    $c.BtBlock = $bt
+    foreach ($b in @($cap, $mute)) { [void]$r1.Children.Add($b) }
+    foreach ($b in @($bt, $set)) { [void]$r2.Children.Add($b) }
+    [void]$grid.Children.Add($r1)
+    [void]$grid.Children.Add($r2)
+    [void]$row2.Children.Add($grid)
+    [void]$root.Children.Add($row2)
+
+    # Row 3: timer.
+    $tb = New-DockPanelBlock -Width 350 -Padding '14,12'
+    $ts = [Windows.Controls.StackPanel]::new()
+    $th = [Windows.Controls.StackPanel]::new()
+    $th.Orientation = 'Horizontal'
+    $circ = [Windows.Controls.Border]::new()
+    $circ.Width = 36
+    $circ.Height = 36
+    $circ.CornerRadius = 18
+    $circ.Background = ConvertTo-Brush '#E0A040'
+    $circ.Child = (New-DockControlGlyph ([string][char]0xE916) 16)
+    [void]$th.Children.Add($circ)
+    $tt = [Windows.Controls.StackPanel]::new()
+    $tt.Margin = '10,0,0,0'
+    $tt.VerticalAlignment = 'Center'
+    [void]$tt.Children.Add((New-DockControlText 'Timer' 14 $true))
+    $c.TimerSub = New-DockControlText 'Pick a time (minutes)' 11 $false '#C8C8DA'
+    [void]$tt.Children.Add($c.TimerSub)
+    [void]$th.Children.Add($tt)
+    [void]$ts.Children.Add($th)
+    $c.TimerChips = [Windows.Controls.WrapPanel]::new()
+    $c.TimerChips.Margin = '0,10,0,0'
+    foreach ($m in 1, 5, 10, 15, 30, 60) {
+        $chip = New-DockControlChip "$m" { param($s) Start-DockControlTimer ([double]$s.Tag.Minutes) }
+        $chip.Tag.Minutes = $m
+        [void]$c.TimerChips.Children.Add($chip)
+    }
+    [void]$ts.Children.Add($c.TimerChips)
+    $c.TimerBig = New-DockControlText '' 30 $false
+    $c.TimerBig.Margin = '0,8,0,0'
+    $c.TimerBig.Visibility = 'Collapsed'
+    [void]$ts.Children.Add($c.TimerBig)
+    $c.TimerCancel = New-DockControlChip 'Cancel' { Stop-DockControlTimer }
+    $c.TimerCancel.HorizontalAlignment = 'Left'
+    $c.TimerCancel.Margin = '0,6,0,0'
+    $c.TimerCancel.Visibility = 'Collapsed'
+    [void]$ts.Children.Add($c.TimerCancel)
+    $tb.Child = $ts
+    [void]$root.Children.Add($tb)
+
+    # Row 4: power.
+    $row4 = [Windows.Controls.StackPanel]::new()
+    $row4.Orientation = 'Horizontal'
+    $row4.HorizontalAlignment = 'Center'
+    foreach ($p in @(@(0xE72E, 'Lock', 'lock'), @(0xE708, 'Sleep', 'sleep'), @(0xE777, 'Restart', 'restart'), @(0xE7E8, 'Shut down', 'shutdown'))) {
+        $btn = New-DockPanelButton ([string][char]$p[0]) $p[1] { param($s) Hide-DockPanel; [void](Invoke-PowerAction $s.Tag.Action) } -Size 48
+        $btn.Tag.Action = $p[2]
+        $btn.Margin = '8,0,8,0'
+        [void]$row4.Children.Add($btn)
+    }
+    [void]$root.Children.Add($row4)
+
+    $script:DockControl = $c
+    $script:DockControlTick = 0
+    try { Update-DockControlLevels } catch { }
+    try { Update-DockControlNetwork } catch { }
+    try { Update-DockControlPlaying } catch { }
+    Update-DockControlTimerView
+    $root
+}
+Register-DockPanel 'control' 'New-DockControlPanel' 'Update-DockControlPanel'
 # === End dock panel: control centre ====================================
 #
 #
