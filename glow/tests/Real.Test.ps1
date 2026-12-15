@@ -405,6 +405,25 @@ Check 'microphone: a bad -Mic value is refused' ($micRes.Code -eq 1) $micRes.Tex
 #
 # === Real: glass dock ===
 
+Write-Host 'The glass dock'
+$dockOn = Invoke-Glow @('-Dock', 'on')
+Check 'dock: -Dock on works' ($dockOn.Code -eq 0) $dockOn.Text
+Start-Sleep -Seconds 8
+$dockProc = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*-Dock start*' -and $_.ProcessId -ne $PID })
+Check 'dock: its process is running' ($dockProc.Count -gt 0) 'no process with -Dock start'
+$dockRun = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'Glow glass dock'
+Check 'dock: starts at sign-in' ($dockRun.Exists -and "$($dockRun.Value)" -like '*-Dock start*') "$($dockRun.Value)"
+$dockStatus = Invoke-Glow @('-Dock', 'status')
+Check 'dock: status says on' ($dockStatus.Text -like '*glass dock is on*') $dockStatus.Text
+Show-Screen 'real-8-dock'
+$dockOff = Invoke-Glow @('-Dock', 'off')
+Check 'dock: -Dock off works' ($dockOff.Code -eq 0) $dockOff.Text
+Start-Sleep -Seconds 3
+$dockProc = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*-Dock start*' -and $_.ProcessId -ne $PID })
+Check 'dock: the process is gone' ($dockProc.Count -eq 0) "$($dockProc.Count) left"
+$dockRun = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'Glow glass dock'
+Check 'dock: no longer starts at sign-in' (-not $dockRun.Exists) ''
+
 # === End real: glass dock ===
 #
 #

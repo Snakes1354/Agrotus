@@ -2578,6 +2578,89 @@ Test 'microphone: -Mic command with a stand-in microphone' {
 #
 # === Tests: glass dock ===
 
+Test 'dock: default pins use the apps that are installed' {
+    $apps = @(
+        @{ Name = 'Steam'; AppId = 'steam.id' }, @{ Name = 'Google Chrome'; AppId = 'chrome.id' }
+        @{ Name = 'Microsoft Edge'; AppId = 'edge.id' }, @{ Name = 'Notepad'; AppId = 'np' }
+        @{ Name = 'Spotify'; AppId = 'spot.id' }
+    )
+    $pins = @(Get-DockDefaultPins $apps)
+    Assert ((($pins | ForEach-Object { $_.Name }) -join ',') -eq 'File Explorer,Microsoft Edge,Spotify,Steam') "pins: $(($pins | ForEach-Object { $_.Name }) -join ',')"
+    Assert ($pins[1].Exe -eq 'msedge' -and $pins[3].AppId -eq 'steam.id') 'browser exe or app id wrong'
+    $none = @(Get-DockDefaultPins @())
+    Assert ($none.Count -eq 1 -and $none[0].Name -eq 'File Explorer') 'File Explorer should always be there'
+    $chrome = @(Get-DockDefaultPins @(@{ Name = 'Google Chrome'; AppId = 'c' }))
+    Assert ($chrome[1].Name -eq 'Google Chrome' -and $chrome[1].Exe -eq 'chrome') 'chrome is the browser when Edge is missing'
+}
+
+Test 'dock: settings and pins are kept in dock.json' {
+    $s = Read-DockSettings
+    Assert ((-not $s.On) -and $null -eq $s.Pins) 'a missing file means off, no pins decided'
+    Save-DockSettings $true $null
+    $s = Read-DockSettings
+    Assert ($s.On -and $null -eq $s.Pins) 'no pins key when not decided'
+    Save-DockSettings $true @(@{ Name = 'A'; AppId = 'a.id'; Exe = 'a' }, @{ Name = 'B'; AppId = 'b.id'; Exe = '' })
+    $s = Read-DockSettings
+    Assert ($s.Pins.Count -eq 2 -and $s.Pins[0].AppId -eq 'a.id' -and $s.Pins[1].Name -eq 'B') 'pins did not round-trip'
+    Save-DockSettings $true @()
+    Assert ((Read-DockSettings).Pins.Count -eq 0) 'an empty list is a decision too'
+    Set-Content -LiteralPath (Get-DockPath) -Value 'not json'
+    Assert ((-not (Read-DockSettings).On)) 'a broken file reads as off'
+}
+
+Test 'dock: add and remove a pin' {
+    function Get-DockStartApps { @(@{ Name = 'Steam'; AppId = 's' }) }
+    Save-DockSettings $true @(@{ Name = 'A'; AppId = 'a'; Exe = '' })
+    Assert (Add-DockPin @{ Name = 'Z'; AppId = 'z' }) 'adding a new app'
+    Assert (-not (Add-DockPin @{ Name = 'Z'; AppId = 'z' })) 'adding twice does nothing'
+    Remove-DockPin 'A'
+    $names = (Get-DockPins | ForEach-Object { $_.Name }) -join ','
+    Assert ($names -eq 'Z') "pins: $names"
+}
+
+Test 'dock: position is centred along the bottom' {
+    $p = Get-DockPosition -WorkArea @{ X = 0; Y = 0; Width = 1920; Height = 1040 } -Width 600 -Height 100
+    Assert ($p.Left -eq 660 -and $p.Top -eq 932) "position $($p.Left),$($p.Top)"
+    $q = Get-DockPosition -WorkArea @{ X = 0; Y = 0; Width = 1920; Height = 1040 } -Width 632 -Height 132 -Pad 16
+    Assert ($q.Left -eq 644 -and $q.Top -eq 916) 'shadow margin should not move the bar'
+}
+
+Test 'dock: running apps are matched to pins' {
+    $pins = @(@{ Name = 'File Explorer'; Exe = 'explorer' }, @{ Name = 'Steam'; Exe = 'steam' }, @{ Name = 'Paint 3D'; Exe = '' }, @{ Name = 'Discord'; Exe = 'Discord' })
+    $procs = @(@{ Name = 'steam'; MainWindowTitle = 'Steam' }, @{ Name = 'Paint3D'; MainWindowTitle = 'x' }, @{ Name = 'notepad'; MainWindowTitle = '' })
+    $m = Get-DockRunningMap $pins $procs
+    Assert ($m['Steam'] -and $m['Paint 3D'] -and -not $m['File Explorer'] -and -not $m['Discord']) 'running map is wrong'
+}
+
+Test 'dock: an app starts through the apps folder' {
+    $l = Get-DockLaunch @{ Name = 'Steam'; AppId = 'Valve.Steam' }
+    Assert ($l.File -eq 'explorer.exe' -and $l.Arguments -eq 'shell:AppsFolder\Valve.Steam') "launch: $($l.Arguments)"
+}
+
+Test 'dock: command line on, status and off' {
+    $script:DockLog = @()
+    $script:DockIsRunning = $false
+    function Get-DockStartApps { @() }
+    function Test-DockRunning { $script:DockIsRunning }
+    function Start-DockProcess { $script:DockLog += 'start'; $script:DockIsRunning = $true }
+    function Stop-DockProcess { $script:DockLog += 'stop'; $script:DockIsRunning = $false }
+    $r = Invoke-DockCommand -Action status
+    Assert ($r -eq 0) 'status exit code'
+    Assert ((Get-DockStatusText) -eq 'The glass dock is off (not running).') (Get-DockStatusText)
+    $r = Invoke-DockCommand -Action on
+    Assert ($r -eq 0 -and $script:DockLog -contains 'start') 'on should start the dock'
+    Assert ((Get-RegValue $script:DockRunKey $script:DockRunName).Exists) 'on should add the sign-in value'
+    Assert ((Get-RegValue $script:DockRunKey $script:DockRunName).Value -like '*-Dock start*') 'sign-in command'
+    Assert ((Get-DockStatusText) -eq 'The glass dock is on (running).') (Get-DockStatusText)
+    Assert ((Read-DockSettings).Pins.Count -eq 1) 'pins are saved on first start'
+    $r = Invoke-DockCommand -Action off
+    Assert ($r -eq 0 -and $script:DockLog -contains 'stop') 'off should stop the dock'
+    Assert (-not (Get-RegValue $script:DockRunKey $script:DockRunName).Exists) 'off should remove the sign-in value'
+    Assert ((Get-DockStatusText) -eq 'The glass dock is off (not running).') (Get-DockStatusText)
+    $out = @(Invoke-DockCommand -Action nonsense 3>&1)
+    Assert ($out[-1] -eq 1 -and $out.Count -eq 2) 'unknown action should warn and fail'
+}
+
 # === End tests: glass dock ===
 #
 #
