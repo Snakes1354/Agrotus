@@ -475,6 +475,7 @@ if (-not $gmProc.HasExited) {
 #
 #
 # === Real: home layout ===
+Check 'home layout: the layout file functions read the default when there is none' ((@((Read-HomeLayout (Join-Path ([IO.Path]::GetTempPath()) 'glow-none-home.json')).Order)).Count -eq 0) 'no home.json means the default layout'
 
 # === End real: home layout ===
 #

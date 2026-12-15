@@ -9291,6 +9291,216 @@ function New-BubblesCards {
 # === Widget: home layout ==========================================
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
+# Lets people arrange Home: move tiles left/right/to the start, hide them, put it all back.
+# The saved layout is a small file, home.json: {"hidden":["Dark mode"],"order":["Clock","Memory"]}.
+# Tiles are told apart by their title text, so the file survives new tiles appearing.
+$script:HomeLayoutPanel = $null
+$script:HomeLayoutDefault = @()
+$script:HomeLayoutOrder = @()
+$script:HomeLayoutHidden = @()
+$script:HomeLayoutTiles = @{}
+$script:HomeLayoutHid = @{}
+$script:HomeLayoutShowButton = $null
+
+function Get-HomeLayoutPath { Join-Path $script:DataDir 'home.json' }
+
+# Saved order first, then tiles it doesn't know (new ones) go right after the tile
+# that came before them by default, or at the start when nothing came before.
+function Get-HomeLayoutOrder {
+    param([string[]]$Default = @(), [string[]]$Saved = @())
+    $out = [System.Collections.Generic.List[string]]::new()
+    foreach ($k in @($Saved)) { if ($k -and (@($Default) -contains $k) -and -not $out.Contains($k)) { $out.Add($k) } }
+    for ($i = 0; $i -lt @($Default).Count; $i++) {
+        $k = @($Default)[$i]
+        if ($out.Contains($k)) { continue }
+        $at = 0
+        for ($j = $i - 1; $j -ge 0; $j--) {
+            $p = $out.IndexOf(@($Default)[$j])
+            if ($p -ge 0) { $at = $p + 1; break }
+        }
+        $out.Insert($at, $k)
+    }
+    , @($out.ToArray())
+}
+
+# Moves one key: 'Left' / 'Right' step over the next tile that is showing, 'Start' goes first.
+function Move-HomeLayoutKey {
+    param([string[]]$Order, [string]$Key, [string]$How, [string[]]$Hidden = @())
+    $list = [System.Collections.Generic.List[string]]::new()
+    foreach ($k in @($Order)) { $list.Add($k) }
+    $i = $list.IndexOf($Key)
+    if ($i -lt 0) { return , @($list.ToArray()) }
+    switch ($How) {
+        'Start' { $list.RemoveAt($i); $list.Insert(0, $Key) }
+        'Left' {
+            $j = $i - 1
+            while ($j -ge 0 -and (@($Hidden) -contains $list[$j])) { $j-- }
+            if ($j -ge 0) { $list.RemoveAt($i); $list.Insert($j, $Key) }
+        }
+        'Right' {
+            $j = $i + 1
+            while ($j -lt $list.Count -and (@($Hidden) -contains $list[$j])) { $j++ }
+            if ($j -lt $list.Count) { $list.RemoveAt($i); $list.Insert($j, $Key) }
+        }
+    }
+    , @($list.ToArray())
+}
+
+function Set-HomeLayoutHidden {
+    param([string[]]$Hidden = @(), [string]$Key, [bool]$Hide)
+    $out = @(@($Hidden) | Where-Object { $_ -and $_ -ne $Key })
+    if ($Hide) { $out += $Key }
+    , @($out)
+}
+
+# A missing or broken file means the default layout.
+function Read-HomeLayout {
+    param([string]$Path = (Get-HomeLayoutPath))
+    $r = @{ Hidden = @(); Order = @() }
+    try {
+        if (-not (Test-Path -LiteralPath $Path)) { return $r }
+        $j = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        foreach ($name in 'hidden', 'order') {
+            $p = $j.PSObject.Properties[$name]
+            $v = if ($p) { @($p.Value | Where-Object { $_ -is [string] -and $_ }) } else { @() }
+            if ($name -eq 'hidden') { $r.Hidden = $v } else { $r.Order = $v }
+        }
+    }
+    catch { $r = @{ Hidden = @(); Order = @() } }
+    $r
+}
+function Save-HomeLayout {
+    param([string[]]$Hidden = @(), [string[]]$Order = @(), [string]$Path = (Get-HomeLayoutPath))
+    try {
+        $dir = Split-Path -Parent $Path
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir -Force) }
+        $json = [pscustomobject]@{ hidden = @($Hidden); order = @($Order) } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText($Path, $json, [Text.UTF8Encoding]::new($false))
+        $true
+    }
+    catch { $false }
+}
+
+# The name a tile goes by: its title text. The clock's title is the time, so it is 'Clock'.
+function Get-HomeLayoutKey($Tile) {
+    try {
+        if (-not $Tile -or -not $Tile.Tag) { return $null }
+        $p = $Tile.Tag.PSObject.Properties['Title']
+        if (-not $p -or -not $p.Value) { return $null }
+        if ($script:ClockTime -and [object]::ReferenceEquals($p.Value, $script:ClockTime)) { return 'Clock' }
+        if ($p.Value -is [Windows.Controls.TextBlock] -and $p.Value.Text) { return [string]$p.Value.Text }
+    }
+    catch { }
+    $null
+}
+# Fallback for tiles without a Tag.Title: the first real text inside (not an icon glyph).
+function Get-HomeLayoutFirstText($Tile) {
+    try {
+        $q = [System.Collections.Generic.Queue[object]]::new()
+        if ($Tile.Child) { $q.Enqueue($Tile.Child) }
+        while ($q.Count -gt 0) {
+            $o = $q.Dequeue()
+            if ($o -is [Windows.Controls.TextBlock]) {
+                if ($o.Text -and $o.FontFamily.Source -notmatch 'Icons|MDL2') { return [string]$o.Text }
+            }
+            elseif ($o -is [Windows.Controls.Border]) { if ($o.Child) { $q.Enqueue($o.Child) } }
+            elseif ($o -is [Windows.Controls.Panel]) { foreach ($c in $o.Children) { $q.Enqueue($c) } }
+        }
+    }
+    catch { }
+    $null
+}
+
+# Puts the tiles in the saved order and collapses the hidden ones. Tiles with no
+# key stay where they are; keyed tiles share the places keyed tiles had.
+function Update-HomeLayout {
+    $panel = $script:HomeLayoutPanel
+    if (-not $panel) { return }
+    $all = @($panel.Children | ForEach-Object { $_ })
+    $ordered = @($script:HomeLayoutOrder | ForEach-Object { $script:HomeLayoutTiles[$_] } | Where-Object { $_ })
+    $n = 0
+    $new = @()
+    foreach ($c in $all) {
+        if ($c.Uid -and $script:HomeLayoutTiles.ContainsKey($c.Uid) -and $n -lt $ordered.Count) { $new += $ordered[$n]; $n++ } else { $new += $c }
+    }
+    $panel.Children.Clear()
+    foreach ($t in $new) { [void]$panel.Children.Add($t) }
+    foreach ($k in @($script:HomeLayoutTiles.Keys)) {
+        $t = $script:HomeLayoutTiles[$k]
+        if (@($script:HomeLayoutHidden) -contains $k) { $t.Visibility = 'Collapsed'; $script:HomeLayoutHid[$k] = $true }
+        elseif ($script:HomeLayoutHid.ContainsKey($k)) { $t.Visibility = 'Visible'; $script:HomeLayoutHid.Remove($k) }
+    }
+    if ($script:HomeLayoutShowButton) {
+        $count = @($script:HomeLayoutHidden).Count
+        $script:HomeLayoutShowButton.Content = "Show hidden tiles ($count)"
+        $script:HomeLayoutShowButton.IsEnabled = $count -gt 0
+    }
+}
+
+function Invoke-HomeLayoutAction {
+    param([string]$Key, [string]$How)
+    try {
+        switch ($How) {
+            'Hide' { $script:HomeLayoutHidden = @(Set-HomeLayoutHidden $script:HomeLayoutHidden $Key $true) }
+            'ShowAll' { $script:HomeLayoutHidden = @() }
+            'Reset' {
+                $script:HomeLayoutHidden = @()
+                $script:HomeLayoutOrder = @($script:HomeLayoutDefault)
+                $p = Get-HomeLayoutPath
+                if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+            }
+            default { $script:HomeLayoutOrder = @(Move-HomeLayoutKey $script:HomeLayoutOrder $Key $How $script:HomeLayoutHidden) }
+        }
+        Update-HomeLayout
+        if ($How -ne 'Reset') { [void](Save-HomeLayout $script:HomeLayoutHidden $script:HomeLayoutOrder) }
+        Set-Status $(switch ($How) { 'Hide' { "Hid '$Key'. Bring it back under Make Home yours." } 'Reset' { 'Home is back as it was.' } 'ShowAll' { 'All tiles are showing.' } default { 'Moved.' } })
+    }
+    catch { Set-Status "Couldn't change Home: $($_.Exception.Message)" }
+}
+
+function New-HomeLayoutMenu([string]$Key) {
+    $menu = [Windows.Controls.ContextMenu]::new()
+    foreach ($item in @(@('Move left', 'Left'), @('Move right', 'Right'), @('Move to the start', 'Start'), @('Hide this tile', 'Hide'))) {
+        $mi = [Windows.Controls.MenuItem]::new()
+        $mi.Header = $item[0]
+        $mi.Tag = "$($item[1])|$Key"
+        $mi.Add_Click({ param($src, $e) $parts = ([string]$src.Tag).Split('|', 2); Invoke-HomeLayoutAction $parts[1] $parts[0] })
+        [void]$menu.Items.Add($mi)
+    }
+    $menu
+}
+
+function Register-HomeLayoutWindow($Window) {
+    if (-not $script:HomeCard) { return }
+    $script:HomeLayoutPanel = $script:HomeCard
+    $script:HomeLayoutTiles = @{}
+    $default = @()
+    foreach ($child in @($script:HomeCard.Children)) {
+        $key = Get-HomeLayoutKey $child
+        if (-not $key) { $key = Get-HomeLayoutFirstText $child }
+        if (-not $key -or $script:HomeLayoutTiles.ContainsKey($key)) { continue }
+        $child.Uid = $key
+        $script:HomeLayoutTiles[$key] = $child
+        $default += $key
+        if (-not $child.ContextMenu) { $child.ContextMenu = New-HomeLayoutMenu $key }
+    }
+    $script:HomeLayoutDefault = $default
+    $saved = Read-HomeLayout
+    $script:HomeLayoutOrder = @(Get-HomeLayoutOrder $default $saved.Order)
+    $script:HomeLayoutHidden = @($saved.Hidden | Where-Object { $default -contains $_ })
+    Update-HomeLayout
+}
+
+function New-HomeLayoutCards {
+    $shell = New-CardShell 'Make Home yours' 'Right-click any tile to move or hide it.'
+    $script:HomeLayoutShowButton = New-SmallButton $script:Window 'Show hidden tiles (0)'
+    $script:HomeLayoutShowButton.IsEnabled = $false
+    $script:HomeLayoutShowButton.Add_Click({ Invoke-HomeLayoutAction '' 'ShowAll' })
+    $reset = New-SmallButton $script:Window 'Put Home back as it was'
+    $reset.Add_Click({ Invoke-HomeLayoutAction '' 'Reset' })
+    [void]$shell.Panel.Children.Add((New-CardRow @($script:HomeLayoutShowButton, $reset)))
+    @{ Card = $shell.Card; Group = 'Home'; Keywords = 'home layout move hide tiles reorder arrange show hidden reset' }
+}
 
 # === End widget: home layout =============================================
 #
