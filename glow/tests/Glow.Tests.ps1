@@ -2251,6 +2251,55 @@ Test "Glow's own variables never share a name with a command-line option" {
 
 # === Tests: volume and brightness ===
 
+Test 'volume and brightness: pure helpers' {
+    Assert ((Get-SoundLevelFromY 0 156) -eq 100) 'top is 100'
+    Assert ((Get-SoundLevelFromY 156 156) -eq 0) 'bottom is 0'
+    Assert ((Get-SoundLevelFromY 78 156) -eq 50) 'middle is 50'
+    Assert ((Get-SoundLevelFromY -20 156) -eq 100) 'above clamps'
+    Assert ((Get-SoundLevelFromY 999 156) -eq 0) 'below clamps'
+    Assert ((ConvertFrom-SoundDdc 60 20 80) -eq 67) 'ddc to percent'
+    Assert ((ConvertTo-SoundDdc 50 20 80) -eq 50) 'percent to ddc'
+    Assert ((ConvertTo-SoundDdc 100 0 255) -eq 255) 'percent to ddc max'
+    Assert ((ConvertFrom-SoundDdc 5 10 10) -eq 0) 'flat range'
+    Assert ((ConvertFrom-SoundVolumeArg '64%').Level -eq 64) 'percent sign'
+    Assert ((ConvertFrom-SoundVolumeArg ' MUTE ').Kind -eq 'mute') 'mute'
+    Assert ($null -eq (ConvertFrom-SoundVolumeArg '101')) 'too high'
+    Assert ($null -eq (ConvertFrom-SoundVolumeArg 'loud')) 'words'
+    Assert ($null -eq (ConvertFrom-SoundBrightnessArg 'mute')) 'brightness has no mute'
+    Assert ((Format-SoundVolume @{ Level = 64; Muted = $false }) -eq 'Volume: 64%') 'text'
+    Assert ((Format-SoundVolume @{ Level = 64; Muted = $true }) -eq 'Volume: muted (64%)') 'muted text'
+}
+
+Test 'volume and brightness: command line' {
+    $script:SndVol = @{ Level = 40; Muted = $false }
+    $script:SndBri = @{ Level = 80; Source = 'wmi' }
+    function Get-SoundVolume { $script:SndVol }
+    function Set-SoundVolume([int]$Level) { $script:SndVol.Level = $Level; $true }
+    function Set-SoundMute([bool]$Muted) { $script:SndVol.Muted = $Muted; $true }
+    function Get-SoundBrightness { $script:SndBri }
+    function Set-SoundBrightness([int]$Level, [string]$Source = 'wmi') { $script:SndBri.Level = $Level; $true }
+    $o = Invoke-SoundCommand -Volume '64' 6>&1 | Out-String
+    Assert ($o -match 'Volume: 64%') "set: $o"
+    $o = Invoke-SoundCommand -Volume 'mute' 6>&1 | Out-String
+    Assert ($o -match 'Volume: muted \(64%\)') "mute: $o"
+    $null = Invoke-SoundCommand -Volume '30' 6>&1
+    Assert (-not $script:SndVol.Muted) 'setting a level unmutes'
+    $code = @(Invoke-SoundCommand -Volume 'status' 6>&1 | Where-Object { $_ -is [int] })[-1]
+    Assert ($code -eq 0) "status code $code"
+    $w = $null
+    $code = @(Invoke-SoundCommand -Volume 'loud' -WarningVariable w 3>&1 6>&1 | Where-Object { $_ -is [int] })[-1]
+    Assert ($code -eq 1) 'bad volume fails'
+    $o = Invoke-SoundCommand -Brightness '55' 6>&1 | Out-String
+    Assert ($o -match 'Brightness: 55%' -and $script:SndBri.Level -eq 55) "brightness: $o"
+    $code = @(Invoke-SoundCommand -Brightness '200' 3>&1 6>&1 | Where-Object { $_ -is [int] })[-1]
+    Assert ($code -eq 1) 'bad brightness fails'
+    function Get-SoundVolume { $null }
+    function Get-SoundBrightness { $null }
+    $out = @(Invoke-SoundCommand -Volume 'status' -Brightness 'status' 6>&1)
+    Assert ($out[-1] -eq 1) 'no devices -> 1'
+    Assert (($out | Out-String) -match 'No sound device' -and ($out | Out-String) -match "doesn't let Windows") 'friendly text'
+}
+
 # === End tests: volume and brightness ===
 #
 #

@@ -328,6 +328,19 @@ Write-Host "        $($r.Text.Trim())"
 
 # === Real: volume and brightness ===
 
+$sndRes = Invoke-Glow @('-Volume', 'status')
+Check '-Volume status' (($sndRes.Code -eq 0 -and $sndRes.Text -match 'Volume: (muted \()?\d+%') -or ($sndRes.Code -eq 1 -and $sndRes.Text -match 'No sound device')) $sndRes.Text
+if ($sndRes.Code -eq 0) {
+    $sndWas = [int]([regex]::Match($sndRes.Text, '(\d+)%').Groups[1].Value)
+    $sndSet = Invoke-Glow @('-Volume', '30')
+    Check '-Volume 30 reads back' ($sndSet.Code -eq 0 -and $sndSet.Text -match '30%') $sndSet.Text
+    [void](Invoke-Glow @('-Volume', "$sndWas"))
+}
+$sndBad = Invoke-Glow @('-Volume', 'loud')
+Check '-Volume with nonsense is a friendly error' ($sndBad.Code -eq 1 -and $sndBad.Text -match 'Use -Volume') $sndBad.Text
+$sndBri = Invoke-Glow @('-Brightness', 'status')
+Check '-Brightness status' (($sndBri.Code -eq 0 -and $sndBri.Text -match 'Brightness: \d+%') -or ($sndBri.Code -eq 1 -and $sndBri.Text -match "doesn't let Windows")) $sndBri.Text
+
 # === End real: volume and brightness ===
 #
 #
