@@ -239,6 +239,44 @@ Step 'Home: big tiles' {
 #
 # === Smoke: status tiles ===
 
+Step 'Home: status tiles' {
+    $realBattery = ${function:Get-StatusBattery}
+    $realStorage = ${function:Get-StatusStorage}
+    $realGet = ${function:Get-StatusNightLightData}
+    $realSet = ${function:Set-StatusNightLightData}
+    try {
+        function script:Get-StatusBattery { [pscustomobject]@{ Percent = 76; Charging = $true; Plugged = $true; Saver = $false; Minutes = -1 } }
+        function script:Get-StatusStorage { [pscustomobject]@{ Drive = 'C:'; Free = 212GB; Total = 476GB } }
+        $script:smokeBlob = [byte[]]::new(41)
+        $script:smokeBlob[0] = 0x43; $script:smokeBlob[1] = 0x42; $script:smokeBlob[2] = 1; $script:smokeBlob[18] = 0x13
+        $script:smokeSets = 0
+        function script:Get-StatusNightLightData { $script:smokeBlob }
+        function script:Set-StatusNightLightData([byte[]]$Data) { $script:smokeBlob = $Data; $script:smokeSets++ }
+        if (-not $script:StatusNightTile) { throw 'no night light tile' }
+        if (-not $script:StatusStorageTile) { throw 'no storage tile' }
+        Update-StatusTiles
+        if ($script:StatusStorageTile.Tag.Sub.Text -notlike '*free of*on C:') { throw "storage: $($script:StatusStorageTile.Tag.Sub.Text)" }
+        if ($script:StatusStorageFill.Width -le 0) { throw 'storage bar is empty' }
+        if ($script:StatusNightTile.Tag.Sub.Text -ne 'Off') { throw "night light: $($script:StatusNightTile.Tag.Sub.Text)" }
+        # The battery tile only exists when this PC has a battery; show it if so.
+        if ($script:StatusBatteryTile) {
+            Update-StatusTiles
+            if ($script:StatusBatteryTile.Tag.Title.Text -ne '76%' -or $script:StatusBatteryTile.Tag.Sub.Text -ne 'Charging') { throw "battery: $($script:StatusBatteryTile.Tag.Title.Text) $($script:StatusBatteryTile.Tag.Sub.Text)" }
+        }
+        Invoke-TileClick $script:StatusNightTile
+        if ($script:smokeSets -ne 1) { throw "night light write count $($script:smokeSets): $(Get-Status)" }
+        if ($script:StatusNightTile.Tag.Sub.Text -ne 'On') { throw "night light after click: $($script:StatusNightTile.Tag.Sub.Text)" }
+        Save-Picture '0j-status'
+        Invoke-TileClick $script:StatusNightTile
+        if ($script:StatusNightTile.Tag.Sub.Text -ne 'Off') { throw 'night light should switch back off' }
+    }
+    finally {
+        Set-Item function:script:Get-StatusBattery $realBattery
+        Set-Item function:script:Get-StatusStorage $realStorage
+        Set-Item function:script:Get-StatusNightLightData $realGet
+        Set-Item function:script:Set-StatusNightLightData $realSet
+    }
+}
 # === End smoke: status tiles ===
 #
 #
