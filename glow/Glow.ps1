@@ -9966,7 +9966,199 @@ function New-DockPanelHeading([string]$Text) {
 #
 #
 # === Dock panel: calendar ==============================================
-# Code for this panel goes between this line and its End line.
+# Opened by clicking the dock's clock: big clock, full date, month calendar.
+$script:DockCalendarMonth = $null
+$script:DockCalendarDay = $null
+$script:DockCalendarClock = $null
+$script:DockCalendarSeconds = $null
+$script:DockCalendarDate = $null
+$script:DockCalendarTitle = $null
+$script:DockCalendarWeek = $null
+$script:DockCalendarCells = @()
+
+# Clock text in the culture's short time pattern: Main is "20:15" or
+# "8:15 PM", Seconds is "07".
+function Get-DockCalendarTimeParts([datetime]$Now, $Culture = $null) {
+    if (-not $Culture) { $Culture = [Globalization.CultureInfo]::CurrentCulture }
+    $p = $Culture.DateTimeFormat.ShortTimePattern
+    if (-not $p) { $p = 'HH:mm' }
+    @{ Main = $Now.ToString($p, $Culture); Seconds = $Now.ToString('ss', $Culture) }
+}
+function Get-DockCalendarMonthTitle([datetime]$Month, $Culture = $null) {
+    if (-not $Culture) { $Culture = [Globalization.CultureInfo]::CurrentCulture }
+    $Month.ToString('MMMM yyyy', $Culture)
+}
+function Get-DockCalendarFullDate([datetime]$Date, $Culture = $null) {
+    if (-not $Culture) { $Culture = [Globalization.CultureInfo]::CurrentCulture }
+    $Date.ToString('dddd d MMMM yyyy', $Culture)
+}
+# "Week 50 - 19 days left this year", with the culture's week rule.
+function Get-DockCalendarWeekLine([datetime]$Date, $Culture = $null) {
+    if (-not $Culture) { $Culture = [Globalization.CultureInfo]::CurrentCulture }
+    $f = $Culture.DateTimeFormat
+    $week = $Culture.Calendar.GetWeekOfYear($Date, $f.CalendarWeekRule, $f.FirstDayOfWeek)
+    $left = ([datetime]::new($Date.Year, 12, 31) - $Date.Date).Days
+    $days = if ($left -eq 1) { '1 day' } else { "$left days" }
+    "Week $week - $days left this year"
+}
+
+function New-DockCalendarRound([string]$Glyph, [scriptblock]$OnClick) {
+    $c = [Windows.Controls.Border]::new()
+    $c.Width = 28; $c.Height = 28; $c.CornerRadius = 14
+    $c.Margin = '4,0,0,0'
+    $c.Cursor = 'Hand'
+    $c.Background = ConvertTo-Brush '#26FFFFFF'
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = $Glyph
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = 12
+    $g.HorizontalAlignment = 'Center'
+    $g.VerticalAlignment = 'Center'
+    $c.Child = $g
+    $c.Tag = $OnClick
+    $c.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; try { & $s.Tag } catch { Set-Status $_.Exception.Message } })
+    $c
+}
+
+function New-DockCalendarPanel {
+    $script:DockCalendarMonth = [datetime]::Now.Date.AddDays(1 - [datetime]::Now.Day)
+    $script:DockCalendarDay = [datetime]::Now.Date
+    $root = [Windows.Controls.StackPanel]::new()
+    $root.Width = 300
+    $script:DockCalendarClock = [Windows.Controls.TextBlock]::new()
+    $script:DockCalendarClock.FontFamily = 'Segoe UI Light, Segoe UI'
+    $script:DockCalendarClock.FontSize = 52
+    $script:DockCalendarClock.FontWeight = 'Light'
+    $script:DockCalendarSeconds = [Windows.Controls.TextBlock]::new()
+    $script:DockCalendarSeconds.FontSize = 18
+    $script:DockCalendarSeconds.Margin = '6,0,0,10'
+    $script:DockCalendarSeconds.VerticalAlignment = 'Bottom'
+    $script:DockCalendarSeconds.Foreground = ConvertTo-Brush '#9A9AB0'
+    $clockRow = [Windows.Controls.StackPanel]::new()
+    $clockRow.Orientation = 'Horizontal'
+    $clockRow.Margin = '4,0,0,0'
+    [void]$clockRow.Children.Add($script:DockCalendarClock)
+    [void]$clockRow.Children.Add($script:DockCalendarSeconds)
+    [void]$root.Children.Add($clockRow)
+    $script:DockCalendarDate = [Windows.Controls.TextBlock]::new()
+    $script:DockCalendarDate.FontSize = 15
+    $script:DockCalendarDate.Margin = '6,0,0,12'
+    $script:DockCalendarDate.Foreground = ConvertTo-Brush '#C8C8DA'
+    [void]$root.Children.Add($script:DockCalendarDate)
+
+    $block = New-DockPanelBlock -Width 290 -Padding '12,10'
+    $inner = [Windows.Controls.StackPanel]::new()
+    $head = [Windows.Controls.DockPanel]::new()
+    $head.Margin = '0,0,0,8'
+    $next = New-DockCalendarRound ([string][char]0xE76C) { Step-DockCalendar 1 }
+    $prev = New-DockCalendarRound ([string][char]0xE76B) { Step-DockCalendar -1 }
+    [Windows.Controls.DockPanel]::SetDock($next, 'Right')
+    [Windows.Controls.DockPanel]::SetDock($prev, 'Right')
+    [void]$head.Children.Add($next)
+    [void]$head.Children.Add($prev)
+    $script:DockCalendarTitle = [Windows.Controls.TextBlock]::new()
+    $script:DockCalendarTitle.FontSize = 16
+    $script:DockCalendarTitle.FontWeight = 'Bold'
+    $script:DockCalendarTitle.VerticalAlignment = 'Center'
+    $script:DockCalendarTitle.Cursor = 'Hand'
+    $script:DockCalendarTitle.Background = [Windows.Media.Brushes]::Transparent
+    $script:DockCalendarTitle.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; Step-DockCalendar 0 })
+    [void]$head.Children.Add($script:DockCalendarTitle)
+    [void]$inner.Children.Add($head)
+
+    $fmt = [Globalization.CultureInfo]::CurrentCulture.DateTimeFormat
+    $names = [Windows.Controls.Primitives.UniformGrid]::new()
+    $names.Columns = 7; $names.Rows = 1; $names.Height = 20
+    foreach ($dow in (Get-CalendarWeekdayOrder ([int]$fmt.FirstDayOfWeek))) {
+        $d = [Windows.Controls.TextBlock]::new()
+        $d.Text = $fmt.GetAbbreviatedDayName([DayOfWeek]$dow).Substring(0, 1).ToUpper()
+        $d.FontSize = 11
+        $d.HorizontalAlignment = 'Center'
+        $d.Foreground = ConvertTo-Brush '#9A9AB0'
+        [void]$names.Children.Add($d)
+    }
+    [void]$inner.Children.Add($names)
+
+    $grid = [Windows.Controls.Primitives.UniformGrid]::new()
+    $grid.Columns = 7; $grid.Rows = 6
+    $cells = @()
+    for ($i = 0; $i -lt 42; $i++) {
+        $c = [Windows.Controls.Border]::new()
+        $c.Width = 32; $c.Height = 32; $c.CornerRadius = 16
+        $t = [Windows.Controls.TextBlock]::new()
+        $t.FontSize = 13
+        $t.HorizontalAlignment = 'Center'
+        $t.VerticalAlignment = 'Center'
+        $c.Child = $t
+        [void]$grid.Children.Add($c)
+        $cells += $c
+    }
+    $script:DockCalendarCells = $cells
+    [void]$inner.Children.Add($grid)
+    $script:DockCalendarWeek = [Windows.Controls.TextBlock]::new()
+    $script:DockCalendarWeek.FontSize = 11
+    $script:DockCalendarWeek.Margin = '4,8,0,0'
+    $script:DockCalendarWeek.Foreground = ConvertTo-Brush '#9A9AB0'
+    [void]$inner.Children.Add($script:DockCalendarWeek)
+    $block.Child = $inner
+    [void]$root.Children.Add($block)
+    Update-DockCalendarClock
+    Update-DockCalendarGrid
+    $root
+}
+
+# Months = 0 goes back to this month.
+function Step-DockCalendar([int]$Months) {
+    if ($Months -eq 0) { $script:DockCalendarMonth = [datetime]::Now.Date.AddDays(1 - [datetime]::Now.Day) }
+    else { $script:DockCalendarMonth = Step-CalendarMonth $script:DockCalendarMonth $Months }
+    Update-DockCalendarGrid
+}
+
+function Update-DockCalendarClock {
+    $now = [datetime]::Now
+    $p = Get-DockCalendarTimeParts $now
+    $script:DockCalendarClock.Text = $p.Main
+    $script:DockCalendarSeconds.Text = $p.Seconds
+    $script:DockCalendarDate.Text = Get-DockCalendarFullDate $now
+    $script:DockCalendarWeek.Text = Get-DockCalendarWeekLine $now
+}
+
+function Update-DockCalendarGrid {
+    $fmt = [Globalization.CultureInfo]::CurrentCulture.DateTimeFormat
+    $today = [datetime]::Now
+    $script:DockCalendarDay = $today.Date
+    $script:DockCalendarTitle.Text = Get-DockCalendarMonthTitle $script:DockCalendarMonth
+    $grid = @(Get-CalendarMonthGrid $script:DockCalendarMonth ([int]$fmt.FirstDayOfWeek) $today)
+    for ($i = 0; $i -lt 42; $i++) {
+        $c = $script:DockCalendarCells[$i]
+        $g = $grid[$i]
+        $t = $c.Child
+        $t.Text = [string]$g.Date.Day
+        if ($g.IsToday) {
+            $c.Background = ConvertTo-Brush '#F0F0F7'
+            $c.Tag = 'today'
+            $t.Foreground = ConvertTo-Brush '#1A1A24'
+            $t.FontWeight = 'Bold'
+        }
+        else {
+            $c.Background = [Windows.Media.Brushes]::Transparent
+            $c.Tag = $null
+            $t.FontWeight = 'Normal'
+            $t.Foreground = if ($g.InMonth) { ConvertTo-Brush '#F0F0F7' } else { ConvertTo-Brush '#6A6A80' }
+        }
+    }
+}
+
+function Update-DockCalendarPanel {
+    try {
+        if (-not $script:DockCalendarClock) { return }
+        Update-DockCalendarClock
+        if ([datetime]::Now.Date -ne $script:DockCalendarDay) { Update-DockCalendarGrid }
+    }
+    catch { Set-Status $_.Exception.Message }
+}
+
+Register-DockPanel 'calendar' 'New-DockCalendarPanel' 'Update-DockCalendarPanel'
 # === End dock panel: calendar ==========================================
 #
 #

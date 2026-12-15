@@ -3180,6 +3180,24 @@ Test 'dock panels: only registered panels with a maker can open' {
 #
 #
 # === Tests: dock panel: calendar ===
+Test 'dock calendar: time pieces follow the culture' {
+    $now = [datetime]'2026-12-12 20:15:07'
+    $us = [Globalization.CultureInfo]::GetCultureInfo('en-US')
+    $fr = [Globalization.CultureInfo]::GetCultureInfo('fr-FR')
+    $a = Get-DockCalendarTimeParts $now $us
+    Assert ($a.Main -eq '8:15 PM' -and $a.Seconds -eq '07') "us: $($a.Main) $($a.Seconds)"
+    $b = Get-DockCalendarTimeParts $now $fr
+    Assert ($b.Main -eq '20:15') "fr: $($b.Main)"
+}
+Test 'dock calendar: titles and week line' {
+    $us = [Globalization.CultureInfo]::GetCultureInfo('en-US')
+    Assert ((Get-DockCalendarMonthTitle ([datetime]'2026-12-01') $us) -eq 'December 2026') 'month title'
+    Assert ((Get-DockCalendarFullDate ([datetime]'2026-12-12') $us) -eq 'Saturday 12 December 2026') 'full date'
+    $w = Get-DockCalendarWeekLine ([datetime]'2026-12-12') $us
+    Assert ($w -eq 'Week 50 - 19 days left this year') "week line: $w"
+    Assert ((Get-DockCalendarWeekLine ([datetime]'2026-12-30') $us) -like '*1 day left*') 'one day'
+    Assert ((Get-DockCalendarWeekLine ([datetime]'2026-12-31') $us) -like '*0 days left*') 'zero days'
+}
 # === End tests: dock panel: calendar ===
 #
 #
