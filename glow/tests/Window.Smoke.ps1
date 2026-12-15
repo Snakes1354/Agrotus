@@ -755,6 +755,31 @@ Step 'dock panels: a panel opens above the dock and closes again' {
 #
 #
 # === Smoke: dock panel: music ===
+Step 'dock panel music: shows the track and play/pause sends an action' {
+    $realNow = ${function:Get-NowPlaying}; $realSend = ${function:Send-NowPlayingAction}
+    $realGet = ${function:Get-SoundVolume}; $realSet = ${function:Set-SoundVolume}
+    $script:DockMusicSent = @()
+    function script:Get-NowPlaying { @{ Title = 'Golden Midnight'; Artist = 'Nova'; App = 'Spotify'; Status = 'Playing'; PositionSeconds = 72.0; LengthSeconds = 215.0; Art = $null } }
+    function script:Send-NowPlayingAction([string]$Action) { $script:DockMusicSent += $Action; $true }
+    function script:Get-SoundVolume { @{ Level = 40; Muted = $false } }
+    function script:Set-SoundVolume([int]$Level) { $true }
+    $script:DockPanelKeepOpen = $true
+    try {
+        if (-not (Show-DockPanel 'music')) { throw 'Show-DockPanel said no' }
+        Wait-Ui
+        if ($script:DockMusicUi.Title.Text -ne 'Golden Midnight') { throw "title: $($script:DockMusicUi.Title.Text)" }
+        if ($script:DockMusicUi.Artist.Text -ne 'Nova') { throw 'artist' }
+        if ($script:DockMusicUi.PlayGlyph.Text -ne [string][char]0xE769) { throw 'should show the pause glyph while playing' }
+        Invoke-DockMusicAction 'playpause'
+        if ($script:DockMusicSent -notcontains 'playpause') { throw 'play/pause was not sent' }
+        Save-Picture '0r-panel-music' $script:DockPanelHost.Window
+    }
+    finally {
+        Hide-DockPanel; $script:DockPanelKeepOpen = $false
+        Set-Item function:script:Get-NowPlaying $realNow; Set-Item function:script:Send-NowPlayingAction $realSend
+        Set-Item function:script:Get-SoundVolume $realGet; Set-Item function:script:Set-SoundVolume $realSet
+    }
+}
 # === End smoke: dock panel: music ===
 #
 #

@@ -9954,7 +9954,378 @@ function New-DockPanelHeading([string]$Text) {
 #
 #
 # === Dock panel: music =================================================
-# Code for this panel goes between this line and its End line.
+$script:DockMusicIcons = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+$script:DockMusicState = $null
+$script:DockMusicUi = $null
+$script:DockMusicVolStamp = [Diagnostics.Stopwatch]::StartNew()
+
+# Pure helpers ----------------------------------------------------------
+# Where the song is now: the position at the last read plus the time since, while playing.
+function Get-DockMusicPosition([double]$Position, [double]$Length, [bool]$Playing, [double]$Elapsed) {
+    $p = $Position
+    if ($Playing -and $Elapsed -gt 0) { $p += $Elapsed }
+    if ($p -lt 0) { $p = 0 }
+    if ($Length -gt 0 -and $p -gt $Length) { $p = $Length }
+    $p
+}
+# The three lines next to the art.
+function Get-DockMusicTexts($Now) {
+    if (-not $Now -or -not $Now.ContainsKey('Title') -or -not $Now.Title) {
+        return @{ Empty = $true; Title = 'Nothing playing'; Artist = 'Play something in Spotify, YouTube or any music app'; Album = '' }
+    }
+    $album = ''
+    if ($Now.ContainsKey('Album') -and $Now.Album) { $album = [string]$Now.Album }
+    $artist = ''
+    if ($Now.ContainsKey('Artist') -and $Now.Artist) { $artist = [string]$Now.Artist }
+    @{ Empty = $false; Title = [string]$Now.Title; Artist = $artist; Album = $album }
+}
+function Get-DockMusicPlayGlyph([bool]$Playing) { if ($Playing) { [string][char]0xE769 } else { [string][char]0xE768 } }
+function Get-DockMusicNowKey($Now) {
+    if (-not $Now -or -not $Now.ContainsKey('Title')) { return '' }
+    $a = ''
+    if ($Now.ContainsKey('Artist')) { $a = [string]$Now.Artist }
+    "$($Now.Title)|$a"
+}
+
+# UI -------------------------------------------------------------------
+function New-DockMusicIconText([string]$Glyph, [double]$Size, [string]$Color) {
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = $Glyph
+    $g.FontFamily = $script:DockMusicIcons
+    $g.FontSize = $Size
+    $g.Foreground = ConvertTo-Brush $Color
+    $g.HorizontalAlignment = 'Center'
+    $g.VerticalAlignment = 'Center'
+    $g
+}
+function New-DockMusicRoundButton([string]$Glyph, [double]$Size, [double]$GlyphSize, [bool]$Bright, [scriptblock]$OnClick) {
+    $b = [Windows.Controls.Border]::new()
+    $b.Width = $Size
+    $b.Height = $Size
+    $b.CornerRadius = $Size / 2
+    $b.Cursor = 'Hand'
+    $b.Margin = '8,0'
+    if ($Bright) {
+        $b.Background = ConvertTo-Brush '#F0F0F7'
+        $b.Child = New-DockMusicIconText $Glyph $GlyphSize '#202030'
+    }
+    else {
+        $b.Background = [Windows.Media.Brushes]::Transparent
+        $b.Child = New-DockMusicIconText $Glyph $GlyphSize '#F0F0F7'
+    }
+    $b.Tag = $OnClick
+    $b.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; try { & $s.Tag } catch { Set-Status $_.Exception.Message } })
+    $b
+}
+# A white bar with a rounded track. Returns @{ Root; Fill } ; set the fill with Set-DockMusicBar.
+function New-DockMusicBar([double]$Height) {
+    $track = [Windows.Controls.Border]::new()
+    $track.Height = $Height
+    $track.CornerRadius = $Height / 2
+    $track.Background = ConvertTo-Brush '#33FFFFFF'
+    $track.VerticalAlignment = 'Center'
+    $fill = [Windows.Controls.Border]::new()
+    $fill.Height = $Height
+    $fill.CornerRadius = $Height / 2
+    $fill.Background = ConvertTo-Brush '#F0F0F7'
+    $fill.HorizontalAlignment = 'Left'
+    $fill.Width = 0
+    $grid = [Windows.Controls.Grid]::new()
+    $grid.Height = 22
+    $grid.Background = [Windows.Media.Brushes]::Transparent
+    [void]$grid.Children.Add($track)
+    [void]$grid.Children.Add($fill)
+    $fill.VerticalAlignment = 'Center'
+    @{ Root = $grid; Fill = $fill }
+}
+function Set-DockMusicBar($Bar, [double]$Fraction) {
+    $w = $Bar.Root.ActualWidth
+    if ($w -le 0) { $w = 200 }
+    $Bar.Fill.Width = [Math]::Max(0, [Math]::Min(1, $Fraction)) * $w
+}
+
+function Set-DockMusicArt($Image) {
+    $ui = $script:DockMusicUi
+    if ($Image) {
+        $brush = [Windows.Media.ImageBrush]::new($Image)
+        $brush.Stretch = 'UniformToFill'
+        $ui.Art.Background = $brush
+        $ui.ArtGlyph.Visibility = 'Collapsed'
+    }
+    else {
+        $g = [Windows.Media.LinearGradientBrush]::new()
+        $g.StartPoint = [Windows.Point]::new(0, 0)
+        $g.EndPoint = [Windows.Point]::new(1, 1)
+        $g.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString('#F2B35A'), 0))
+        $g.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString('#C2562E'), 1))
+        $ui.Art.Background = $g
+        $ui.ArtGlyph.Visibility = 'Visible'
+    }
+}
+
+function Set-DockMusicVolume([int]$Level, [bool]$Force) {
+    $ui = $script:DockMusicUi
+    if (-not $ui) { return }
+    $Level = [Math]::Max(0, [Math]::Min(100, $Level))
+    Set-DockMusicBar $ui.Vol ($Level / 100.0)
+    if ($Force -or $script:DockMusicVolStamp.ElapsedMilliseconds -ge 60) {
+        $script:DockMusicVolStamp.Restart()
+        try { [void](Set-SoundVolume $Level) } catch { Set-Status $_.Exception.Message }
+    }
+}
+function Get-DockMusicVolFromMouse($Sender, $E) {
+    $w = $Sender.ActualWidth
+    if ($w -le 0) { return 0 }
+    [int][Math]::Round(100 * $E.GetPosition($Sender).X / $w)
+}
+
+# Reads the player (or takes $Now in tests) and draws the panel.
+function Update-DockMusicPanel($NowOverride = $null, [bool]$UseOverride = $false) {
+    $ui = $script:DockMusicUi
+    if (-not $ui) { return }
+    try {
+        $now = $NowOverride
+        if (-not $UseOverride) { $now = Get-NowPlaying }
+        $texts = Get-DockMusicTexts $now
+        $ui.Title.Text = $texts.Title
+        $ui.Artist.Text = $texts.Artist
+        $ui.Album.Text = $texts.Album
+        $ui.Album.Visibility = if ($texts.Album) { 'Visible' } else { 'Collapsed' }
+        $ui.Controls.Opacity = if ($texts.Empty) { 0.4 } else { 1.0 }
+        $ui.Controls.IsHitTestVisible = -not $texts.Empty
+        $key = Get-DockMusicNowKey $now
+        if ($texts.Empty) {
+            $script:DockMusicState = $null
+            if ($ui.ArtKey -ne '') { $ui.ArtKey = ''; Set-DockMusicArt $null }
+            $ui.PlayGlyph.Text = Get-DockMusicPlayGlyph $false
+            $ui.Elapsed.Text = '0:00'
+            $ui.Total.Text = '0:00'
+            Set-DockMusicBar $ui.Bar 0
+        }
+        else {
+            $playing = ($now.ContainsKey('Status') -and $now.Status -eq 'Playing')
+            $pos = 0.0; $len = 0.0
+            if ($now.ContainsKey('PositionSeconds')) { $pos = [double]$now.PositionSeconds }
+            if ($now.ContainsKey('LengthSeconds')) { $len = [double]$now.LengthSeconds }
+            $script:DockMusicState = @{ Pos = $pos; Len = $len; At = [DateTime]::UtcNow; Playing = $playing }
+            if ($ui.ArtKey -ne $key) {
+                $ui.ArtKey = $key
+                $art = $null
+                if ($now.ContainsKey('Art')) { $art = $now.Art }
+                Set-DockMusicArt $art
+            }
+            $ui.PlayGlyph.Text = Get-DockMusicPlayGlyph $playing
+            $ui.App = if ($now.ContainsKey('App')) { [string]$now.App } else { '' }
+            $ui.Elapsed.Text = Format-NowPlayingTime $pos
+            $ui.Total.Text = Format-NowPlayingTime $len
+            Set-DockMusicBar $ui.Bar (Get-NowPlayingProgress $pos $len)
+        }
+        if (Get-Command Test-DockLyricsOn -ErrorAction SilentlyContinue) {
+            $on = [bool](Test-DockLyricsOn)
+            $ui.LyricsPill.Background = ConvertTo-Brush $(if ($on) { '#55FFFFFF' } else { '#26FFFFFF' })
+        }
+    }
+    catch { Set-Status $_.Exception.Message }
+    Step-DockMusicClock
+}
+# Moves the bar between reads (the player is only asked once a second).
+function Step-DockMusicClock {
+    $ui = $script:DockMusicUi
+    $st = $script:DockMusicState
+    if (-not $ui -or -not $st) { return }
+    $p = Get-DockMusicPosition $st.Pos $st.Len $st.Playing ([DateTime]::UtcNow - $st.At).TotalSeconds
+    $ui.Elapsed.Text = Format-NowPlayingTime $p
+    Set-DockMusicBar $ui.Bar (Get-NowPlayingProgress $p $st.Len)
+}
+
+function Invoke-DockMusicAction([string]$Action) {
+    try {
+        if (-not (Send-NowPlayingAction $Action)) { Set-Status 'No player answered.'; return }
+        $st = $script:DockMusicState
+        if ($Action -eq 'playpause' -and $st) {
+            $p = Get-DockMusicPosition $st.Pos $st.Len $st.Playing ([DateTime]::UtcNow - $st.At).TotalSeconds
+            $st.Pos = $p; $st.At = [DateTime]::UtcNow; $st.Playing = -not $st.Playing
+            $script:DockMusicUi.PlayGlyph.Text = Get-DockMusicPlayGlyph $st.Playing
+        }
+    }
+    catch { Set-Status $_.Exception.Message }
+}
+function Open-DockMusicPlayer {
+    try {
+        $app = ''
+        if ($script:DockMusicUi) { $app = [string]$script:DockMusicUi.App }
+        if (-not $app) { return }
+        $p = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like "*$app*" -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+        if ($p) { Show-DockWindowOf $p.Id }
+    }
+    catch { Set-Status $_.Exception.Message }
+}
+function Switch-DockMusicLyrics {
+    try {
+        if (-not (Get-Command Show-DockLyrics -ErrorAction SilentlyContinue)) { Set-Status 'Lyrics are not available.'; return }
+        $on = $false
+        if (Get-Command Test-DockLyricsOn -ErrorAction SilentlyContinue) { $on = [bool](Test-DockLyricsOn) }
+        if ($on -and (Get-Command Hide-DockLyrics -ErrorAction SilentlyContinue)) { Hide-DockLyrics } else { Show-DockLyrics }
+        Update-DockMusicPanel $null $true
+    }
+    catch { Set-Status $_.Exception.Message }
+}
+
+function New-DockMusicPanel {
+    $root = [Windows.Controls.StackPanel]::new()
+    $root.Width = 348
+
+    # Heading with the "..." button.
+    $head = [Windows.Controls.DockPanel]::new()
+    $more = [Windows.Controls.TextBlock]::new()
+    $more.Text = '...'
+    $more.FontSize = 18
+    $more.FontWeight = 'Bold'
+    $more.Cursor = 'Hand'
+    $more.Margin = '0,-6,6,0'
+    $more.Foreground = ConvertTo-Brush '#C8C8DA'
+    $more.ToolTip = 'Open the player'
+    $more.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; Open-DockMusicPlayer })
+    [Windows.Controls.DockPanel]::SetDock($more, 'Right')
+    [void]$head.Children.Add($more)
+    [void]$head.Children.Add((New-DockPanelHeading 'Music'))
+    [void]$root.Children.Add($head)
+
+    # Art and text.
+    $row = [Windows.Controls.StackPanel]::new()
+    $row.Orientation = 'Horizontal'
+    $row.Margin = '0,0,0,14'
+    $art = [Windows.Controls.Border]::new()
+    $art.Width = 130
+    $art.Height = 130
+    $art.CornerRadius = 18
+    $art.Margin = '0,0,14,0'
+    $artGlyph = New-DockMusicIconText ([string][char]0xE8D6) 48 '#F0F0F7'
+    $art.Child = $artGlyph
+    [void]$row.Children.Add($art)
+    $col = [Windows.Controls.StackPanel]::new()
+    $col.Width = 204
+    $col.VerticalAlignment = 'Center'
+    $title = [Windows.Controls.TextBlock]::new()
+    $title.FontSize = 18
+    $title.FontWeight = 'Bold'
+    $title.TextWrapping = 'Wrap'
+    $title.MaxHeight = 70
+    $title.TextTrimming = 'CharacterEllipsis'
+    $title.Foreground = ConvertTo-Brush '#F0F0F7'
+    $artist = [Windows.Controls.TextBlock]::new()
+    $artist.FontSize = 14
+    $artist.TextWrapping = 'Wrap'
+    $artist.Margin = '0,4,0,0'
+    $artist.Foreground = ConvertTo-Brush '#E6E6F0'
+    $album = [Windows.Controls.TextBlock]::new()
+    $album.FontSize = 12
+    $album.Margin = '0,2,0,0'
+    $album.TextTrimming = 'CharacterEllipsis'
+    $album.Foreground = ConvertTo-Brush '#9A9AB0'
+    foreach ($c in @($title, $artist, $album)) { [void]$col.Children.Add($c) }
+    [void]$row.Children.Add($col)
+    [void]$root.Children.Add($row)
+
+    # Controls.
+    $controls = [Windows.Controls.StackPanel]::new()
+    $controls.Orientation = 'Horizontal'
+    $controls.HorizontalAlignment = 'Center'
+    $controls.Margin = '0,0,0,10'
+    [void]$controls.Children.Add((New-DockMusicRoundButton ([string][char]0xE892) 44 20 $false { Invoke-DockMusicAction 'previous' }))
+    $play = New-DockMusicRoundButton (Get-DockMusicPlayGlyph $false) 56 24 $true { Invoke-DockMusicAction 'playpause' }
+    [void]$controls.Children.Add($play)
+    [void]$controls.Children.Add((New-DockMusicRoundButton ([string][char]0xE893) 44 20 $false { Invoke-DockMusicAction 'next' }))
+    [void]$root.Children.Add($controls)
+
+    # Progress.
+    $prog = [Windows.Controls.Grid]::new()
+    $prog.Margin = '0,0,0,12'
+    foreach ($w in @('Auto', '*', 'Auto')) {
+        $cd = [Windows.Controls.ColumnDefinition]::new()
+        $cd.Width = $w
+        $prog.ColumnDefinitions.Add($cd)
+    }
+    $bar = New-DockMusicBar 6
+    $elapsed = [Windows.Controls.TextBlock]::new()
+    $elapsed.FontSize = 11
+    $elapsed.Text = '0:00'
+    $elapsed.Margin = '0,0,8,0'
+    $elapsed.VerticalAlignment = 'Center'
+    $elapsed.Foreground = ConvertTo-Brush '#C8C8DA'
+    $total = [Windows.Controls.TextBlock]::new()
+    $total.FontSize = 11
+    $total.Text = '0:00'
+    $total.Margin = '8,0,0,0'
+    $total.VerticalAlignment = 'Center'
+    $total.Foreground = ConvertTo-Brush '#C8C8DA'
+    [Windows.Controls.Grid]::SetColumn($bar.Root, 1)
+    [Windows.Controls.Grid]::SetColumn($total, 2)
+    foreach ($c in @($elapsed, $bar.Root, $total)) { [void]$prog.Children.Add($c) }
+    [void]$root.Children.Add($prog)
+
+    # Volume.
+    $vrow = [Windows.Controls.Grid]::new()
+    $vrow.Margin = '0,0,0,14'
+    foreach ($w in @('Auto', '*')) {
+        $cd = [Windows.Controls.ColumnDefinition]::new()
+        $cd.Width = $w
+        $vrow.ColumnDefinitions.Add($cd)
+    }
+    $spk = New-DockMusicIconText ([string][char]0xE767) 16 '#C8C8DA'
+    $spk.Margin = '0,0,10,0'
+    $vol = New-DockMusicBar 8
+    [Windows.Controls.Grid]::SetColumn($vol.Root, 1)
+    [void]$vrow.Children.Add($spk)
+    [void]$vrow.Children.Add($vol.Root)
+    $vol.Root.Cursor = 'Hand'
+    $vol.Root.Add_MouseLeftButtonDown({ param($s, $e) try { [void]$s.CaptureMouse(); Set-DockMusicVolume (Get-DockMusicVolFromMouse $s $e) $true } catch { Set-Status $_.Exception.Message } })
+    $vol.Root.Add_MouseMove({ param($s, $e) try { if ($s.IsMouseCaptured) { Set-DockMusicVolume (Get-DockMusicVolFromMouse $s $e) $false } } catch { Set-Status $_.Exception.Message } })
+    $vol.Root.Add_MouseLeftButtonUp({ param($s, $e) try { if ($s.IsMouseCaptured) { Set-DockMusicVolume (Get-DockMusicVolFromMouse $s $e) $true; $s.ReleaseMouseCapture() } } catch { Set-Status $_.Exception.Message } })
+    $vol.Root.Add_MouseWheel({ param($s, $e)
+        try {
+            $cur = Get-SoundVolume
+            if ($cur) { $step = if ($e.Delta -gt 0) { 4 } else { -4 }; Set-DockMusicVolume ($cur.Level + $step) $false }
+            $e.Handled = $true
+        }
+        catch { Set-Status $_.Exception.Message } })
+    [void]$root.Children.Add($vrow)
+
+    # Lyrics pill.
+    $pill = [Windows.Controls.Border]::new()
+    $pill.CornerRadius = 18
+    $pill.Padding = '16,8'
+    $pill.HorizontalAlignment = 'Left'
+    $pill.Cursor = 'Hand'
+    $pill.Background = ConvertTo-Brush '#26FFFFFF'
+    $pill.BorderBrush = ConvertTo-Brush '#33FFFFFF'
+    $pill.BorderThickness = 1
+    $ps = [Windows.Controls.StackPanel]::new()
+    $ps.Orientation = 'Horizontal'
+    $pg = New-DockMusicIconText ([string][char]0xE8D2) 14 '#F0F0F7'
+    $pg.Margin = '0,0,8,0'
+    $pt = [Windows.Controls.TextBlock]::new()
+    $pt.Text = 'Lyrics'
+    $pt.FontSize = 13
+    $pt.Foreground = ConvertTo-Brush '#F0F0F7'
+    [void]$ps.Children.Add($pg)
+    [void]$ps.Children.Add($pt)
+    $pill.Child = $ps
+    $pill.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; Switch-DockMusicLyrics })
+    [void]$root.Children.Add($pill)
+
+    $script:DockMusicUi = @{
+        Root = $root; Art = $art; ArtGlyph = $artGlyph; ArtKey = '~'; Title = $title; Artist = $artist; Album = $album
+        Controls = $controls; PlayGlyph = $play.Child; Bar = $bar; Elapsed = $elapsed; Total = $total
+        Vol = $vol; LyricsPill = $pill; App = ''
+    }
+    Set-DockMusicArt $null
+    $root.Add_Loaded({ param($s, $e) Update-DockMusicPanel; try { $v = Get-SoundVolume; if ($v) { Set-DockMusicBar $script:DockMusicUi.Vol ($v.Level / 100.0) } } catch { } })
+    Update-DockMusicPanel
+    try { $v = Get-SoundVolume; if ($v) { Set-DockMusicBar $vol ($v.Level / 100.0) } } catch { }
+    $root
+}
+Register-DockPanel 'music' 'New-DockMusicPanel' 'Update-DockMusicPanel'
 # === End dock panel: music =============================================
 #
 #
