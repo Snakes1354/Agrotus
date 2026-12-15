@@ -473,6 +473,15 @@ Check 'widgets: no longer start at sign-in' (-not $deskRun.Exists) ''
 #
 #
 # === Real: dock panel: lyrics ===
+try {
+    $r = Get-DockLyricsFetch 'Queen' 'Bohemian Rhapsody' 'A Night at the Opera' 355
+    if ($r.Status -eq 'ok') {
+        $l = @(ConvertFrom-DockLyricsLrc $r.Synced)
+        Check 'lyrics: a well-known song has synced lines' ($l.Count -gt 10) "lines: $($l.Count)"
+    }
+    else { Check 'lyrics: the lookup fails gracefully' ($r.Status -in @('none', 'error')) $r.Status }
+}
+catch { Check 'lyrics: the lookup does not throw' $false $_.Exception.Message }
 # === End real: dock panel: lyrics ===
 #
 #

@@ -841,6 +841,29 @@ Step 'dock panel music: shows the track and play/pause sends an action' {
 #
 #
 # === Smoke: dock panel: lyrics ===
+Step 'dock lyrics: the overlay shows the current line' {
+    $realNp = ${function:Get-NowPlaying}; $realFetch = ${function:Start-DockLyricsLookup}
+    function script:Get-NowPlaying { @{ Title = 'Smoke Song'; Artist = 'Smoke'; Status = 'Playing'; PositionSeconds = 12.0; LengthSeconds = 200.0 } }
+    function script:Start-DockLyricsLookup([string]$Artist, [string]$Title, [string]$Album, [double]$Length) {
+        $script:DockLyricsLines = @(ConvertFrom-DockLyricsLrc "[00:01] First line`n[00:10] Second line`n[00:20] Third line")
+        $script:DockLyricsState = 'ready'
+    }
+    try {
+        if (-not (Show-DockLyrics)) { throw 'Show-DockLyrics said no' }
+        Wait-Ui
+        Update-DockLyrics
+        $t = Get-DockLyricsText
+        if ($t.Line -ne 'Second line') { throw "current line: '$($t.Line)'" }
+        if ($t.Next -ne 'Third line') { throw "next line: '$($t.Next)'" }
+        if (-not (Test-DockLyricsOn)) { throw 'not on' }
+        Save-Picture '0r-lyrics' $script:DockLyricsWin
+    }
+    finally {
+        Hide-DockLyrics
+        Set-Item function:script:Get-NowPlaying $realNp; Set-Item function:script:Start-DockLyricsLookup $realFetch
+    }
+    if (Test-DockLyricsOn) { throw 'still on after hide' }
+}
 # === End smoke: dock panel: lyrics ===
 #
 #
