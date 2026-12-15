@@ -296,6 +296,37 @@ Step 'Home: quick actions' {
 #
 # === Smoke: microphone ===
 
+Step 'Microphone tile' {
+    $realMicState = ${function:Get-MicState}
+    $realMicApp = ${function:Get-MicCallApp}
+    $realMicMute = ${function:Set-MicMute}
+    $script:MicSmoke = @{ Muted = $false; Calls = @() }
+    function script:Get-MicState { @{ Present = $true; Name = 'Headset Microphone'; Muted = $script:MicSmoke.Muted; Level = 70 } }
+    function script:Get-MicCallApp { 'Discord' }
+    function script:Set-MicMute([bool]$Muted) { $script:MicSmoke.Muted = $Muted; $script:MicSmoke.Calls += $Muted; $true }
+    try {
+        if (-not $script:MicTile) { throw 'the microphone tile is missing' }
+        Update-MicTile
+        if ($script:MicTitle.Text -ne 'Discord is open') { throw "title: $($script:MicTitle.Text)" }
+        if ($script:MicSub.Text -ne 'Headset Microphone') { throw "sub: $($script:MicSub.Text)" }
+        if ($script:MicBackButton.Visibility -ne 'Visible') { throw 'the Back to Discord button should show' }
+        if ($script:MicPercent.Text -ne '70%') { throw "percent: $($script:MicPercent.Text)" }
+        $e = [Windows.Input.MouseButtonEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, 0, [Windows.Input.MouseButton]::Left)
+        $e.RoutedEvent = [Windows.UIElement]::MouseLeftButtonUpEvent
+        $script:MicMuteButton.RaiseEvent($e)
+        Wait-Ui
+        if (@($script:MicSmoke.Calls).Count -ne 1 -or -not $script:MicSmoke.Calls[0]) { throw 'clicking Mute should mute the microphone' }
+        if ($script:MicMuteButton.Tag.Text.Text -ne 'Unmute mic') { throw "button text: $($script:MicMuteButton.Tag.Text.Text)" }
+        Save-Picture '0h-mic'
+    }
+    finally {
+        Set-Item function:script:Get-MicState $realMicState
+        Set-Item function:script:Get-MicCallApp $realMicApp
+        Set-Item function:script:Set-MicMute $realMicMute
+    }
+}
+
+
 # === End smoke: microphone ===
 #
 #

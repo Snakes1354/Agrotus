@@ -6856,6 +6856,431 @@ function New-QuickActionsTile {
 # Code for this widget goes between this line and its End line.
 # (Keep these marker lines: they let widgets be built side by side.)
 
+# Native code for the microphone: the default capture device's volume and mute
+# (Core Audio), and bringing a window to the front. Compiled on first use.
+$script:MicNativeSource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace GlowMic {
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMicEnumerator {
+        int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+        int GetDefaultAudioEndpoint(int dataFlow, int role, out IMicDevice device);
+    }
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMicDevice {
+        int Activate(ref Guid iid, int context, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+        int OpenPropertyStore(int access, out IMicPropertyStore store);
+    }
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMicPropertyStore {
+        int GetCount(out int count);
+        int GetAt(int index, out PropKey key);
+        int GetValue(ref PropKey key, out PropVar value);
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct PropKey { public Guid fmtid; public int pid; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct PropVar { public ushort vt; public ushort r1; public ushort r2; public ushort r3; public IntPtr p; public IntPtr p2; }
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMicVolume {
+        int RegisterControlChangeNotify(IntPtr notify);
+        int UnregisterControlChangeNotify(IntPtr notify);
+        int GetChannelCount(out int count);
+        int SetMasterVolumeLevel(float level, ref Guid ctx);
+        int SetMasterVolumeLevelScalar(float level, ref Guid ctx);
+        int GetMasterVolumeLevel(out float level);
+        int GetMasterVolumeLevelScalar(out float level);
+        int SetChannelVolumeLevel(int channel, float level, ref Guid ctx);
+        int SetChannelVolumeLevelScalar(int channel, float level, ref Guid ctx);
+        int GetChannelVolumeLevel(int channel, out float level);
+        int GetChannelVolumeLevelScalar(int channel, out float level);
+        int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid ctx);
+        int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+    }
+    public static class Mic {
+        [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVar v);
+        static IMicDevice Device() {
+            Type t = Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"));
+            IMicEnumerator e = (IMicEnumerator)Activator.CreateInstance(t);
+            IMicDevice d;
+            if (e.GetDefaultAudioEndpoint(1, 2, out d) != 0 || d == null) {
+                if (e.GetDefaultAudioEndpoint(1, 0, out d) != 0) return null;
+            }
+            return d;
+        }
+        static IMicVolume Volume(IMicDevice d) {
+            Guid iid = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
+            object o;
+            if (d.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) return null;
+            return (IMicVolume)o;
+        }
+        static string FriendlyName(IMicDevice d) {
+            try {
+                IMicPropertyStore s;
+                if (d.OpenPropertyStore(0, out s) != 0) return "";
+                PropKey k = new PropKey();
+                k.fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0");
+                k.pid = 14;
+                PropVar v;
+                if (s.GetValue(ref k, out v) != 0) return "";
+                string name = v.vt == 31 ? Marshal.PtrToStringUni(v.p) : "";
+                PropVariantClear(ref v);
+                return name ?? "";
+            } catch { return ""; }
+        }
+        // Returns null when there is no microphone, else { name, muted (0/1), level (0-100) }.
+        public static string[] Read() {
+            IMicDevice d = Device();
+            if (d == null) return null;
+            IMicVolume v = Volume(d);
+            if (v == null) return null;
+            bool muted; float level;
+            v.GetMute(out muted);
+            v.GetMasterVolumeLevelScalar(out level);
+            return new string[] { FriendlyName(d), muted ? "1" : "0", ((int)Math.Round(level * 100)).ToString() };
+        }
+        public static bool SetMute(bool mute) {
+            IMicDevice d = Device(); if (d == null) return false;
+            IMicVolume v = Volume(d); if (v == null) return false;
+            Guid g = Guid.Empty;
+            return v.SetMute(mute, ref g) == 0;
+        }
+        public static bool SetLevel(int percent) {
+            IMicDevice d = Device(); if (d == null) return false;
+            IMicVolume v = Volume(d); if (v == null) return false;
+            Guid g = Guid.Empty;
+            return v.SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, percent)) / 100f, ref g) == 0;
+        }
+    }
+    public static class Win {
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        public static void Front(IntPtr h) { ShowWindow(h, 9); SetForegroundWindow(h); }
+    }
+}
+'@
+
+function Initialize-MicNative {
+    if ('GlowMic.Mic' -as [type]) { return $true }
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:MicNativeSource))[0..5] | ForEach-Object { $_.ToString('x2') })
+        $dll = Join-Path $script:DataDir "GlowMic-$hash.dll"
+        if (-not (Test-Path -LiteralPath $dll)) {
+            if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+            Add-Type -TypeDefinition $script:MicNativeSource -OutputAssembly $dll -OutputType Library
+        }
+        if (-not ('GlowMic.Mic' -as [type])) { Add-Type -Path $dll }
+        return $true
+    }
+    catch {
+        try { Add-Type -TypeDefinition $script:MicNativeSource; return $true } catch { return $false }
+    }
+}
+
+# The default microphone: @{ Present; Name; Muted; Level 0-100 }.
+function Get-MicState {
+    $none = @{ Present = $false; Name = ''; Muted = $false; Level = 0 }
+    try {
+        if (-not (Initialize-MicNative)) { return $none }
+        $r = [GlowMic.Mic]::Read()
+        if (-not $r) { return $none }
+        $level = 0
+        [void][int]::TryParse([string]$r[2], [ref]$level)
+        return @{ Present = $true; Name = [string]$r[0]; Muted = ([string]$r[1] -eq '1'); Level = $level }
+    }
+    catch { return $none }
+}
+function Set-MicMute([bool]$Muted) {
+    try { return ((Initialize-MicNative) -and [GlowMic.Mic]::SetMute($Muted)) } catch { return $false }
+}
+function Set-MicLevel([int]$Level) {
+    try { return ((Initialize-MicNative) -and [GlowMic.Mic]::SetLevel([Math]::Max(0, [Math]::Min(100, $Level)))) } catch { return $false }
+}
+
+# Chat and meeting apps worth a shortcut: process names to the name people know.
+$script:MicCallApps = @(
+    @{ Name = 'Discord'; Processes = @('Discord') }
+    @{ Name = 'Teams'; Processes = @('ms-teams', 'Teams') }
+    @{ Name = 'Zoom'; Processes = @('Zoom') }
+    @{ Name = 'Slack'; Processes = @('slack') }
+)
+# Picks the first known call app among the running process names, or $null.
+function Select-MicCallApp([string[]]$ProcessNames) {
+    foreach ($app in $script:MicCallApps) {
+        foreach ($p in $app.Processes) {
+            if (@($ProcessNames) -contains $p) { return $app.Name }
+        }
+    }
+    $null
+}
+function Get-MicCallApp {
+    try { Select-MicCallApp @(Get-Process -ErrorAction Stop | ForEach-Object { $_.ProcessName }) } catch { $null }
+}
+# Brings the call app's main window to the front. Returns $true if it found one.
+function Show-MicCallApp([string]$App) {
+    try {
+        $names = @($script:MicCallApps | Where-Object { $_.Name -eq $App } | ForEach-Object { $_.Processes })
+        $p = @(Get-Process -ErrorAction Stop | Where-Object { $names -contains $_.ProcessName -and $_.MainWindowHandle -ne [IntPtr]::Zero }) | Select-Object -First 1
+        if (-not $p -or -not (Initialize-MicNative)) { return $false }
+        [GlowMic.Win]::Front($p.MainWindowHandle)
+        return $true
+    }
+    catch { return $false }
+}
+
+# Reads what -Mic asked for: mute, unmute, toggle, status or a level 0 to 100.
+function ConvertTo-MicRequest([string]$Text) {
+    $t = ([string]$Text).Trim().TrimEnd('%').ToLowerInvariant()
+    if ($t -in 'mute', 'unmute', 'toggle', 'status') { return @{ Kind = $t } }
+    $n = 0
+    if ([int]::TryParse($t, [ref]$n) -and $n -ge 0 -and $n -le 100) { return @{ Kind = 'level'; Level = $n } }
+    $null
+}
+function Format-MicStatus($State) {
+    if (-not $State.Present) { return 'No microphone found.' }
+    if ($State.Muted) { return 'Microphone: muted' }
+    'Microphone: {0}% (on)' -f $State.Level
+}
+
+function Invoke-MicCommand {
+    param([string]$Mic)
+    $req = ConvertTo-MicRequest $Mic
+    if (-not $req) { Write-Warning 'Use -Mic mute, unmute, toggle, status or a number from 0 to 100.'; return 1 }
+    $state = Get-MicState
+    if (-not $state.Present) { Write-Host (Format-MicStatus $state); return 1 }
+    $ok = $true
+    switch ($req.Kind) {
+        'mute' { $ok = Set-MicMute $true }
+        'unmute' { $ok = Set-MicMute $false }
+        'toggle' { $ok = Set-MicMute (-not $state.Muted) }
+        'level' { $ok = Set-MicLevel $req.Level }
+    }
+    if (-not $ok) { Write-Warning 'Could not change the microphone.'; return 1 }
+    if ($req.Kind -ne 'status') { $state = Get-MicState }
+    Write-Host (Format-MicStatus $state)
+    return 0
+}
+
+# --- The tile ---------------------------------------------------------------
+function New-MicButton([string]$Glyph, [string]$Text) {
+    $b = [Windows.Controls.Border]::new()
+    $b.Height = 56
+    $b.CornerRadius = 18
+    $b.Cursor = 'Hand'
+    $b.Background = ConvertTo-Brush '#26FFFFFF'
+    $sp = [Windows.Controls.StackPanel]::new()
+    $sp.VerticalAlignment = 'Center'
+    $sp.HorizontalAlignment = 'Center'
+    $g = [Windows.Controls.TextBlock]::new()
+    $g.Text = $Glyph
+    $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $g.FontSize = 16
+    $g.HorizontalAlignment = 'Center'
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Text
+    $t.FontSize = 12
+    $t.FontWeight = 'SemiBold'
+    $t.HorizontalAlignment = 'Center'
+    $t.Margin = '0,3,0,0'
+    [void]$sp.Children.Add($g)
+    [void]$sp.Children.Add($t)
+    $b.Child = $sp
+    $b.Tag = [pscustomobject]@{ Glyph = $g; Text = $t }
+    $b
+}
+
+function Set-MicLevelFill([int]$Level) {
+    if (-not $script:MicTile) { return }
+    $script:MicSliderLevel = $Level
+    $script:MicPercent.Text = "$Level%"
+    $w = [Math]::Max(0, $script:MicTrack.ActualWidth)
+    $script:MicFill.Width = [Math]::Round($w * $Level / 100)
+}
+
+function New-MicTile {
+    $tile = New-TileShell 2
+    $tile.Height = 276
+    $tile.Padding = '16,14'
+    $grid = [Windows.Controls.Grid]::new()
+    foreach ($h in 'Auto', '*', 'Auto') {
+        $row = [Windows.Controls.RowDefinition]::new()
+        $row.Height = $h
+        [void]$grid.RowDefinitions.Add($row)
+    }
+    # Top: which app, or the microphone's name.
+    $head = [Windows.Controls.StackPanel]::new()
+    $script:MicTitle = [Windows.Controls.TextBlock]::new()
+    $script:MicTitle.FontSize = 15
+    $script:MicTitle.FontWeight = 'SemiBold'
+    $script:MicTitle.TextTrimming = 'CharacterEllipsis'
+    $script:MicSub = [Windows.Controls.TextBlock]::new()
+    $script:MicSub.FontSize = 12
+    $script:MicSub.Foreground = ConvertTo-Brush '#9A9AB0'
+    $script:MicSub.TextTrimming = 'CharacterEllipsis'
+    [void]$head.Children.Add($script:MicTitle)
+    [void]$head.Children.Add($script:MicSub)
+    [Windows.Controls.Grid]::SetRow($head, 0)
+    [void]$grid.Children.Add($head)
+    # Middle: big buttons.
+    $buttons = [Windows.Controls.Grid]::new()
+    $buttons.VerticalAlignment = 'Center'
+    foreach ($i in 1..2) {
+        $col = [Windows.Controls.ColumnDefinition]::new()
+        $col.Width = '*'
+        [void]$buttons.ColumnDefinitions.Add($col)
+    }
+    $script:MicMuteButton = New-MicButton ([string][char]0xE720) 'Mute mic'
+    $script:MicBackButton = New-MicButton ([string][char]0xE717) 'Back to call'
+    $script:MicBackButton.Margin = '6,0,0,0'
+    $script:MicBackButton.Visibility = 'Collapsed'
+    [Windows.Controls.Grid]::SetColumn($script:MicMuteButton, 0)
+    [Windows.Controls.Grid]::SetColumn($script:MicBackButton, 1)
+    [void]$buttons.Children.Add($script:MicMuteButton)
+    [void]$buttons.Children.Add($script:MicBackButton)
+    [Windows.Controls.Grid]::SetRow($buttons, 1)
+    [void]$grid.Children.Add($buttons)
+    # Bottom: the slider and its caption.
+    $bottom = [Windows.Controls.StackPanel]::new()
+    $script:MicTrack = [Windows.Controls.Border]::new()
+    $script:MicTrack.Height = 22
+    $script:MicTrack.CornerRadius = 11
+    $script:MicTrack.Background = ConvertTo-Brush '#26FFFFFF'
+    $script:MicTrack.Cursor = 'Hand'
+    $over = [Windows.Controls.Grid]::new()
+    $script:MicFill = [Windows.Controls.Border]::new()
+    $script:MicFill.CornerRadius = 11
+    $script:MicFill.HorizontalAlignment = 'Left'
+    $script:MicFill.Width = 0
+    $script:MicFill.Background = ConvertTo-Brush '#F0F0F7'
+    [void]$over.Children.Add($script:MicFill)
+    $icon = [Windows.Controls.TextBlock]::new()
+    $icon.Text = [string][char]0xE720
+    $icon.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'
+    $icon.FontSize = 12
+    $icon.Margin = '8,0,0,0'
+    $icon.VerticalAlignment = 'Center'
+    $icon.HorizontalAlignment = 'Left'
+    $icon.Foreground = ConvertTo-Brush '#7E7E96'
+    $icon.IsHitTestVisible = $false
+    [void]$over.Children.Add($icon)
+    $script:MicPercent = [Windows.Controls.TextBlock]::new()
+    $script:MicPercent.FontSize = 11
+    $script:MicPercent.FontWeight = 'SemiBold'
+    $script:MicPercent.Margin = '0,0,10,0'
+    $script:MicPercent.VerticalAlignment = 'Center'
+    $script:MicPercent.HorizontalAlignment = 'Right'
+    $script:MicPercent.Foreground = ConvertTo-Brush '#7E7E96'
+    $script:MicPercent.IsHitTestVisible = $false
+    [void]$over.Children.Add($script:MicPercent)
+    $script:MicTrack.Child = $over
+    $cap = [Windows.Controls.TextBlock]::new()
+    $cap.Text = 'Microphone volume'
+    $cap.FontSize = 11
+    $cap.Margin = '2,6,0,0'
+    $cap.Foreground = ConvertTo-Brush '#9A9AB0'
+    [void]$bottom.Children.Add($script:MicTrack)
+    [void]$bottom.Children.Add($cap)
+    [Windows.Controls.Grid]::SetRow($bottom, 2)
+    [void]$grid.Children.Add($bottom)
+    $tile.Child = $grid
+    $tile.Tag = [pscustomobject]@{ Icon = $null; Title = $script:MicTitle; Sub = $script:MicSub; Click = {} }
+    $script:MicTile = $tile
+    $script:MicSliderLevel = 0
+    $script:MicDragging = $false
+    $script:MicApp = $null
+    $script:MicPresent = $false
+    $script:MicMuted = $false
+
+    # Setting the level from a mouse position or the wheel.
+    $setFromMouse = {
+        param($e)
+        if (-not $script:MicPresent) { return }
+        $w = $script:MicTrack.ActualWidth
+        if ($w -le 0) { return }
+        $x = $e.GetPosition($script:MicTrack).X
+        $level = [int][Math]::Round([Math]::Max(0, [Math]::Min(1, $x / $w)) * 100)
+        Set-MicLevelFill $level
+        if (-not (Set-MicLevel $level)) { Set-Status 'Could not change the microphone volume.' }
+    }
+    $script:MicTrack.Add_MouseLeftButtonDown({
+            param($src, $e)
+            $script:MicDragging = $true
+            [void]$src.CaptureMouse()
+            & $setFromMouse $e
+            $e.Handled = $true
+        }.GetNewClosure())
+    $script:MicTrack.Add_MouseMove({
+            param($src, $e)
+            if ($script:MicDragging) { & $setFromMouse $e }
+        }.GetNewClosure())
+    $script:MicTrack.Add_MouseLeftButtonUp({
+            param($src, $e)
+            $script:MicDragging = $false
+            $src.ReleaseMouseCapture()
+        })
+    $script:MicTrack.Add_MouseWheel({
+            param($src, $e)
+            if (-not $script:MicPresent) { return }
+            $level = [Math]::Max(0, [Math]::Min(100, $script:MicSliderLevel + $(if ($e.Delta -gt 0) { 5 } else { -5 })))
+            Set-MicLevelFill $level
+            [void](Set-MicLevel $level)
+            $e.Handled = $true
+        })
+    $script:MicTrack.Add_SizeChanged({ Set-MicLevelFill $script:MicSliderLevel })
+    $script:MicMuteButton.Add_MouseLeftButtonUp({
+            try {
+                if (-not $script:MicPresent) { Set-Status 'No microphone found.'; return }
+                $want = -not $script:MicMuted
+                if (-not (Set-MicMute $want)) { Set-Status 'Could not change the microphone.'; return }
+                Update-MicTile
+                Set-Status $(if ($want) { 'Microphone muted.' } else { 'Microphone on.' })
+            }
+            catch { Set-Status $_.Exception.Message }
+        })
+    $script:MicBackButton.Add_MouseLeftButtonUp({
+            try {
+                if (-not $script:MicApp) { return }
+                if (-not (Show-MicCallApp $script:MicApp)) { Set-Status "Could not find the $($script:MicApp) window." }
+            }
+            catch { Set-Status $_.Exception.Message }
+        })
+    Update-MicTile
+    $tile
+}
+
+function Update-MicTile {
+    if (-not $script:MicTile) { return }
+    if ($script:MicDragging) { return }
+    $s = Get-MicState
+    $app = Get-MicCallApp
+    $script:MicPresent = [bool]$s.Present
+    $script:MicMuted = [bool]$s.Muted
+    $script:MicApp = $app
+    if ($app) {
+        $script:MicTitle.Text = "$app is open"
+        $script:MicSub.Text = if ($s.Present) { $s.Name } else { 'No microphone found' }
+    }
+    else {
+        $script:MicTitle.Text = 'Microphone'
+        $script:MicSub.Text = if ($s.Present) { $s.Name } else { 'No microphone found' }
+    }
+    $script:MicBackButton.Visibility = if ($app) { 'Visible' } else { 'Collapsed' }
+    if ($app) {
+        $script:MicBackButton.Tag.Text.Text = "Back to $app"
+        $script:MicMuteButton.Margin = '0,0,6,0'
+    }
+    else { $script:MicMuteButton.Margin = '0' }
+    $script:MicMuteButton.Tag.Text.Text = if ($s.Muted) { 'Unmute mic' } else { 'Mute mic' }
+    $script:MicMuteButton.Background = ConvertTo-Brush '#26FFFFFF'
+    if ($s.Present -and $s.Muted) { try { $script:MicMuteButton.Background = $script:Window.FindResource('AccentGlow') } catch { } }
+    $dim = if ($s.Present) { 1.0 } else { 0.4 }
+    $script:MicMuteButton.Opacity = $dim
+    $script:MicTrack.Opacity = $dim
+    Set-MicLevelFill $(if ($s.Present) { [int]$s.Level } else { 0 })
+}
+
 # === End widget: microphone =============================================
 #
 #
