@@ -5864,7 +5864,7 @@ function Get-TileBrush([bool]$Hover) {
 }
 function New-TileShell([int]$Span = 1) {
     $tile = [Windows.Controls.Border]::new()
-    $tile.Width = 160 * $Span + 12 * ($Span - 1)
+    $tile.Width = 150 * $Span + 12 * ($Span - 1)
     $tile.Height = 132
     $tile.Margin = '0,0,12,12'
     $tile.CornerRadius = 22
