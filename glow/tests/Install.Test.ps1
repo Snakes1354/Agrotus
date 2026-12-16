@@ -95,7 +95,12 @@ Check 'gone from Apps' (-not (Test-Path $uninstallKey))
 Check 'the dock stopped' (Wait-Until { -not (Test-Dock) } 30)
 $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
 Check 'the dock no longer starts at sign-in' (-not ($run -and $run.PSObject.Properties['Glow glass dock']))
-Check 'your Glow data kept' (Test-Path (Join-Path $env:LOCALAPPDATA 'Glow'))
+Check 'Glow data removed' (-not (Test-Path (Join-Path $env:LOCALAPPDATA 'Glow')))
+Add-Type -Namespace GlowCheck -Name Win -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern System.IntPtr FindWindow(string c, string t);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+'@
+Check 'the Windows taskbar is back' ([GlowCheck.Win]::IsWindowVisible([GlowCheck.Win]::FindWindow('Shell_TrayWnd', $null)))
 
 if ($script:Failed) { Write-Host "$script:Failed check(s) failed"; exit 1 }
 Write-Host 'All install checks passed'

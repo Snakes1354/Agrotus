@@ -55,6 +55,8 @@ Filename: "{app}\Glow.exe"; Description: "Start the glass dock now"; Flags: nowa
 ; Left behind by automatic updates.
 Type: files; Name: "{app}\Glow.ps1.bak"
 Type: files; Name: "{app}\Glow.ps1.new"
+; Glow's settings and caches: uninstalling puts everything back to default.
+Type: filesandordirs; Name: "{localappdata}\Glow"
 
 [Code]
 // A running dock keeps Glow.exe busy: let it go so setup can replace it.

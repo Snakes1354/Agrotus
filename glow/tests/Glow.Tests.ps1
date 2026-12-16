@@ -276,7 +276,7 @@ Test "what's new: nothing the first time, news once after an update" {
     Assert (@(Get-UpdateNews).Count -eq 0) 'second open shows nothing'
     Set-Content -LiteralPath (Get-SeenVersionPath) -Value '2026.12.16.1'
     $news = @(Get-UpdateNews)
-    $expected = @($script:WhatsNew[0].Items) + @($script:WhatsNew[1].Items)
+    $expected = @($script:WhatsNew[0].Items) + @($script:WhatsNew[1].Items) + @($script:WhatsNew[2].Items)
     Assert (($news -join '|') -eq ($expected -join '|')) "news: $($news -join ' | ')"
     Assert (@(Get-UpdateNews).Count -eq 0) 'only once'
 }
@@ -1067,7 +1067,44 @@ Test 'dock app: clean-up stops the dock and removes its start at sign-in' {
     Assert $script:Stopped 'dock not stopped'
     Assert (-not (Get-RegValue $run 'Glow glass dock').Exists) 'run value stays'
     Assert ($script:Tasks -contains 'update off') "tasks: $($script:Tasks -join ',')"
-    Assert ($out[-1] -eq 'Glow has tidied up.') "out: $($out -join ' | ')"
+    Assert ($out[-1] -eq 'Windows is back to how it was before Glow.') "out: $($out -join ' | ')"
+    Assert ($script:Restarts -eq 0) 'nothing to put back: no Explorer restart'
+}
+Test 'dock app: uninstalling puts back every setting older Glow changed, then removes its data' {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+    Set-RegValue $adv 'TaskbarAl' 0
+    Set-RegValue $adv 'ShowSecondsInSystemClock' 1
+    Set-RegValue 'HKCU:\Software\Glow\Test' 'Bytes' ([byte[]](9, 9)) 'Binary'
+    # What older Glow saved before it changed them: centred taskbar (1), no
+    # seconds (value missing), and two bytes, in the Windows PowerShell 5.1 list shape.
+    $backup = @(
+        @{ Path = $adv; Name = 'TaskbarAl'; Exists = $true; Value = 1; Kind = 'DWord'; CleanupKey = $null }
+        @{ Path = $adv; Name = 'ShowSecondsInSystemClock'; Exists = $false; Value = $null; Kind = $null; CleanupKey = $null }
+        @{ Path = 'HKCU:\Software\Glow\Test'; Name = 'Bytes'; Exists = $true; Value = @{ value = @(1, 2); Count = 2 }; Kind = 'Binary'; CleanupKey = $null }
+    )
+    ConvertTo-Json -InputObject $backup -Depth 5 | Set-Content -LiteralPath (Get-BackupPath)
+    Set-Content -LiteralPath (Get-DockPath) -Value '{"on":true}'
+    function Stop-DockProcess { }
+    function Get-ScheduledTask { }
+    function Get-CimInstance { }
+    function Initialize-DockBar { $false }
+    function Get-ShortcutFolder { Join-Path $script:DataDir 'none' }
+    $out = @(Remove-GlowExtras)
+    Assert ((Get-RegValue $adv 'TaskbarAl').Value -eq 1) 'taskbar alignment not back'
+    Assert (-not (Get-RegValue $adv 'ShowSecondsInSystemClock').Exists) 'seconds value should be gone'
+    Assert (((Get-RegValue 'HKCU:\Software\Glow\Test' 'Bytes').Value -join ',') -eq '1,2') 'bytes not back'
+    Assert ($script:Restarts -eq 1) "Explorer restarts: $script:Restarts"
+    Assert ($out -contains 'Put back 3 Windows settings the way they were before Glow.') "out: $($out -join ' | ')"
+    Assert (-not (Test-Path -LiteralPath $script:DataDir)) 'Glow data should be gone'
+}
+Test 'dock app: a setting that cannot be put back keeps the backup' {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $script:FailPath = 'HKCU:\Locked'
+    ConvertTo-Json -InputObject @(@{ Path = 'HKCU:\Locked'; Name = 'X'; Exists = $true; Value = 1; Kind = 'DWord'; CleanupKey = $null }) | Set-Content -LiteralPath (Get-BackupPath)
+    $r = Restore-GlowBackup
+    Assert ($r.Restored -eq 0 -and @($r.Errors).Count -eq 1) "restored $($r.Restored), errors $(@($r.Errors).Count)"
+    Assert (Test-Path -LiteralPath (Get-BackupPath)) 'backup must stay for another try'
 }
 Test 'dock app: old command-line options are accepted and do nothing' {
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\Glow.ps1'), [ref]$null, [ref]$null)

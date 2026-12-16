@@ -11,7 +11,11 @@ Glow never touches your wallpaper, so it works alongside Wallpaper Engine.
 3. Click through the setup. It installs just for you, so it doesn't ask for administrator rights.
 4. The glass dock starts at the end of the setup, and again each time you sign in.
 
-Opening **Glow** from the Start menu again shows a small settings window (see below). Glow is in **Settings → Apps → Installed apps**, where you can uninstall it; that also stops the dock and removes everything Glow added.
+Opening **Glow** from the Start menu again shows a small settings window (see below). Glow is in **Settings → Apps → Installed apps**, where you can uninstall it. Uninstalling puts Windows back to default:
+
+- the dock stops and the Windows taskbar comes back as it was;
+- every Windows setting an older Glow changed (taskbar, Start, effects, privacy, power plan and so on) goes back to how it was before you first used Glow, and Explorer restarts so you see it straight away;
+- Glow's start at sign-in, its update task, its shortcuts and its data folder (`%LOCALAPPDATA%\Glow`) are removed.
 
 ### Without installing
 
@@ -83,7 +87,7 @@ Updating from an older Glow (the one with tweak pages, desktop widgets and quick
 .\Glow.ps1 -Mic toggle         # mute, unmute, toggle, 0 to 100 or status
 .\Glow.ps1 -Power lock         # screenshot, lock, sleep, restart or shutdown
 .\Glow.ps1 -Update
-.\Glow.ps1 -Cleanup            # stop the dock and remove what Glow added (the uninstaller runs this)
+.\Glow.ps1 -Cleanup            # put Windows back to default and remove Glow's data (the uninstaller runs this)
 ```
 
 `Glow.exe` takes the same options and passes back the exit code.

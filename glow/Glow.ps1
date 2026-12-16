@@ -19,8 +19,10 @@
 .PARAMETER Update
     Check GitHub for a newer Glow and install it.
 .PARAMETER Cleanup
-    Stop the dock and remove what Glow added outside its folder (start at
-    sign-in, the update task). The uninstaller runs this.
+    Put Windows back to how it was before Glow: stop the dock (the Windows
+    taskbar comes back), undo every setting older versions changed, and
+    remove Glow's start at sign-in, update task and data. The uninstaller
+    runs this.
 .PARAMETER Volume
     Sound volume: 0 to 100, 'mute', 'unmute' or 'status'.
 .PARAMETER Brightness
@@ -136,8 +138,12 @@ $script:TaskPath = '\Glow\'
 
 # What changed in each version, newest first. Shown in the settings window
 # once after Glow updates itself.
-$script:GlowVersion = '2026.12.16.4'
+$script:GlowVersion = '2026.12.16.5'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.16.5'; Items = @(
+            'Uninstalling Glow puts Windows back to default: the taskbar comes back, and every setting an older Glow changed goes back to how it was'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.16.4'; Items = @(
             'The dock is now your taskbar: it hides the Windows taskbar, keeps the bottom of the screen, and shows your taskbar pins and every open window',
             'Click an app to bring it forward, click again to minimize it; right-click for its windows, a new window, close and pin',
@@ -6045,8 +6051,79 @@ function Remove-GlowLegacy {
 
 # Takes away what Glow added outside its own folder: the dock, its start at
 # sign-in, the update task and old leftovers. The uninstaller runs it.
+# --- Back to default ----------------------------------------------------------
+# Older Glow versions changed Windows settings (taskbar, effects, privacy and
+# more) and kept the original of each in backup.json. Uninstalling puts all
+# of them back.
+function Get-BackupPath { Join-Path $script:DataDir 'backup.json' }
+
+# backup.json's entries: @{ Path; Name; Exists; Value; Kind; CleanupKey }.
+function Read-GlowBackup {
+    $path = Get-BackupPath
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    $data = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    foreach ($item in $data) { if ($item) { $item } }
+}
+
+# Windows PowerShell 5.1 could save a list as {"value":[...],"Count":n}.
+function ConvertFrom-SavedValue($Value) {
+    if ($Value -is [psobject] -and $Value.PSObject.Properties.Name -contains 'value' -and
+        $Value.PSObject.Properties.Name -contains 'Count') { return , @($Value.value) }
+    $Value
+}
+
+function Set-ActivePowerScheme([string]$Guid) {
+    $out = powercfg.exe /setactive $Guid 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Windows couldn't switch to that power plan. $out" }
+}
+
+# Puts every saved setting back. Returns how many it put back and the
+# ones it couldn't; backup.json goes once everything is back.
+function Restore-GlowBackup {
+    $done = 0
+    $errors = @()
+    foreach ($e in @(Read-GlowBackup)) {
+        try {
+            if ($e.Kind -eq 'PowerPlan') { Set-ActivePowerScheme ([string]$e.Value) }
+            elseif ($e.Exists) {
+                $v = ConvertFrom-SavedValue $e.Value
+                if ($e.Kind -eq 'Binary') { $v = [byte[]]@($v) }
+                elseif ($e.Kind -eq 'MultiString') { $v = [string[]]@($v) }
+                Set-RegValue $e.Path $e.Name $v $e.Kind
+            }
+            else {
+                $key = $(if ($e.PSObject.Properties['CleanupKey']) { [string]$e.CleanupKey } else { '' })
+                Remove-RegValue $e.Path $e.Name $key
+            }
+            $done++
+        }
+        catch { $errors += "$($e.Path)\$($e.Name): $($_.Exception.Message)" }
+    }
+    if (-not $errors) { Remove-Item -LiteralPath (Get-BackupPath) -Force -ErrorAction SilentlyContinue }
+    [pscustomobject]@{ Restored = $done; Errors = $errors }
+}
+
+# Restarts Windows Explorer so taskbar and Start settings take effect.
+function Restart-Explorer {
+    Get-Process -Name explorer -ErrorAction SilentlyContinue | Stop-Process -Force
+    # Windows normally starts Explorer again by itself; give it a few seconds.
+    $back = $false
+    for ($i = 0; $i -lt 20 -and -not $back; $i++) {
+        Start-Sleep -Milliseconds 250
+        $back = [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
+    }
+    if (-not $back) { Start-Process explorer.exe }
+}
+
+# Puts Windows back to how it was before Glow, and takes away everything
+# Glow added: the dock (the Windows taskbar comes back), its start at
+# sign-in, the update task, old leftovers, every setting older versions
+# changed, and Glow's data folder. The uninstaller runs it (-Cleanup).
 function Remove-GlowExtras {
     try { Stop-DockProcess } catch { }
+    try { Restore-GlowTaskbar } catch { }
+    # Whatever happened before, the Windows taskbar shows again.
+    try { if (Initialize-DockBar) { [GlowBar.Native]::ShowTaskbars($true) } } catch { }
     if ((Get-RegValue $script:DockRunKey $script:DockRunName).Exists) {
         Set-DockAtSignIn $false
         'The glass dock no longer starts when you sign in.'
@@ -6054,7 +6131,19 @@ function Remove-GlowExtras {
     Unregister-UpdateTask
     Remove-Item -LiteralPath (Get-UpdateTaskMarker) -Force -ErrorAction SilentlyContinue
     Remove-GlowLegacy -Force
-    'Glow has tidied up.'
+    $back = Restore-GlowBackup
+    if ($back.Restored) {
+        "Put back $($back.Restored) Windows settings the way they were before Glow."
+        try { Restart-Explorer } catch { }
+    }
+    foreach ($err in $back.Errors) { "Couldn't put back $err" }
+    # Glow's own files (settings, caches); what's in use goes with the uninstaller.
+    if (-not $back.Errors -and (Test-Path -LiteralPath $script:DataDir)) {
+        Get-ChildItem -LiteralPath $script:DataDir -Force -ErrorAction SilentlyContinue |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $script:DataDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    'Windows is back to how it was before Glow.'
 }
 
 # Opening Glow: the first time it switches the dock on; after that it opens
