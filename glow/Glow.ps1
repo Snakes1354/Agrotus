@@ -2514,7 +2514,12 @@ function Get-DockBarItems {
         $groups[$key] += $w
     }
     $known = @($Order)
-    $keys = @($groups.Keys | Sort-Object { $i = [array]::IndexOf($known, "app:$_"); if ($i -lt 0) { [int]::MaxValue } else { $i } })
+    # (Windows PowerShell's sort isn't stable: first-seen order breaks ties.)
+    $seen = 0
+    $keys = @($groups.Keys | ForEach-Object {
+            $i = [array]::IndexOf($known, "app:$_")
+            [pscustomobject]@{ Key = $_; At = $(if ($i -lt 0) { [int]::MaxValue } else { $i }); Seen = $seen++ }
+        } | Sort-Object At, Seen | ForEach-Object { $_.Key })
     foreach ($key in $keys) {
         $ws = @($groups[$key])
         $items += @{
