@@ -181,7 +181,7 @@ Step 'settings: add an app to the dock and remove it' {
     try {
         function script:Get-DockStartApps { @(@{ Name = 'Smoke App'; AppId = 'Smoke.App' }) }
         $script:SettingsAddBox.Items.Clear()
-        $script:SettingsAddBox.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.ComboBox]::DropDownOpenedEvent))
+        Update-SettingsAddList
         Wait-Ui
         if ($script:SettingsAddBox.Items.Count -ne 1) { throw "apps to add: $($script:SettingsAddBox.Items.Count)" }
         $script:SettingsAddBox.SelectedIndex = 0

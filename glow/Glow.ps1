@@ -5192,6 +5192,17 @@ function Update-SettingsPins {
     }
 }
 
+# The Start menu apps you can add, filled in the first time the list opens.
+function Update-SettingsAddList {
+    if ($script:SettingsAddBox.Items.Count) { return }
+    foreach ($a in @(Get-DockStartApps | Sort-Object { $_.Name })) {
+        $item = [Windows.Controls.ComboBoxItem]::new()
+        $item.Content = $a.Name
+        $item.Tag = $a
+        [void]$script:SettingsAddBox.Items.Add($item)
+    }
+}
+
 function Update-SettingsUpdates {
     if (-not $script:SettingsUpdateText) { return }
     $p = Get-UpdatePrefs
@@ -5320,15 +5331,7 @@ function Initialize-GlowWindow {
     [void]$addRow.Children.Add($add)
     $script:SettingsAddBox = [Windows.Controls.ComboBox]::new()
     $script:SettingsAddBox.IsEditable = $false
-    $script:SettingsAddBox.Add_DropDownOpened({
-            if ($script:SettingsAddBox.Items.Count) { return }
-            foreach ($a in @(Get-DockStartApps | Sort-Object { $_.Name })) {
-                $item = [Windows.Controls.ComboBoxItem]::new()
-                $item.Content = $a.Name
-                $item.Tag = $a
-                [void]$script:SettingsAddBox.Items.Add($item)
-            }
-        })
+    $script:SettingsAddBox.Add_DropDownOpened({ Update-SettingsAddList })
     [void]$addRow.Children.Add($script:SettingsAddBox)
     [void]$dock.Children.Add($addRow)
 
