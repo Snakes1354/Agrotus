@@ -49,12 +49,13 @@ Check 'Glow.exe -Dock status returns 0' ($p.ExitCode -eq 0)
 $p = Start-Process -FilePath (Join-Path $dir 'Glow.exe') -ArgumentList '-Volume', 'loud' -Wait -PassThru
 Check 'Glow.exe passes back errors' ($p.ExitCode -eq 1)
 
-function Get-DockProcs { @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'powershell.exe' -and $_.CommandLine -like '*-Dock start*' }) }
+# The dock holds a named lock while it runs (what Glow itself checks).
+function Test-Dock { $m = $null; if ([Threading.Mutex]::TryOpenExisting('Glow.Dock', [ref]$m)) { $m.Dispose(); $true } else { $false } }
 
 Write-Host 'The first start switches the glass dock on'
 $launch = Start-Process -FilePath (Join-Path $dir 'Glow.exe') -PassThru
 Check 'Glow.exe left at once' ($launch.WaitForExit(30000))
-Check 'the dock is running' (Wait-Until { (Get-DockProcs).Count -gt 0 } 60)
+Check 'the dock is running' (Wait-Until { Test-Dock } 60)
 $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
 Check 'the dock starts at sign-in' ([bool]($run -and $run.PSObject.Properties['Glow glass dock']))
 Start-Sleep -Seconds 4
@@ -78,7 +79,7 @@ if ($opened) {
     [void]$script:win.CloseMainWindow()
     Check 'the window closes' ($script:win.WaitForExit(20000))
 }
-Check 'the dock is still running' ((Get-DockProcs).Count -gt 0)
+Check 'the dock is still running' (Test-Dock)
 
 Write-Host 'Uninstall'
 $extra = Join-Path $programs 'Glow - Test.lnk'
@@ -91,7 +92,7 @@ Check 'Glow folder removed' (Wait-Until { -not (Test-Path $dir) } 60)
 Check 'Start menu shortcut removed' (-not (Test-Path $startLnk))
 Check 'Glow - shortcuts removed' (-not (Test-Path $extra))
 Check 'gone from Apps' (-not (Test-Path $uninstallKey))
-Check 'the dock stopped' (Wait-Until { (Get-DockProcs).Count -eq 0 } 30)
+Check 'the dock stopped' (Wait-Until { -not (Test-Dock) } 30)
 $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
 Check 'the dock no longer starts at sign-in' (-not ($run -and $run.PSObject.Properties['Glow glass dock']))
 Check 'your Glow data kept' (Test-Path (Join-Path $env:LOCALAPPDATA 'Glow'))
