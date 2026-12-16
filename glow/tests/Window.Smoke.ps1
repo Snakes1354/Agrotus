@@ -180,6 +180,7 @@ Step 'settings: add an app to the dock and remove it' {
     $realApps = ${function:Get-DockStartApps}
     try {
         function script:Get-DockStartApps { @(@{ Name = 'Smoke App'; AppId = 'Smoke.App' }) }
+        Update-SettingsPins
         $script:SettingsAddBox.Items.Clear()
         Update-SettingsAddList
         Wait-Ui
@@ -196,7 +197,11 @@ Step 'settings: add an app to the dock and remove it' {
         Wait-Ui
         if (@(Get-DockPins | Where-Object Name -eq 'Smoke App').Count) { throw 'Remove did not remove it' }
     }
-    finally { Set-Item function:script:Get-DockStartApps $realApps }
+    finally {
+        Set-Item function:script:Get-DockStartApps $realApps
+        Remove-Item -LiteralPath (Get-DockPath) -Force -ErrorAction SilentlyContinue
+        Update-SettingsPins
+    }
 }
 
 Step "settings: Glow's look" {
