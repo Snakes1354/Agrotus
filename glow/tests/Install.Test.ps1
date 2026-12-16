@@ -44,20 +44,24 @@ Check 'listed in Apps' (Test-Path $uninstallKey)
 if (Test-Path $uninstallKey) { Write-Host "        $((Get-ItemProperty $uninstallKey).DisplayName) $((Get-ItemProperty $uninstallKey).DisplayVersion)" }
 
 Write-Host 'Glow.exe on the command line'
-$saved = Join-Path $env:TEMP 'glow-install-test.glow.json'
-Remove-Item $saved -ErrorAction SilentlyContinue
-$p = Start-Process -FilePath (Join-Path $dir 'Glow.exe') -ArgumentList '-Save', "`"$saved`"" -Wait -PassThru
-Check 'Glow.exe -Save returns 0' ($p.ExitCode -eq 0)
-Check 'Glow.exe -Save wrote the file' (Test-Path $saved)
-$p = Start-Process -FilePath (Join-Path $dir 'Glow.exe') -ArgumentList '-On', 'no-such-option' -Wait -PassThru
+$p = Start-Process -FilePath (Join-Path $dir 'Glow.exe') -ArgumentList '-Dock', 'status' -Wait -PassThru
+Check 'Glow.exe -Dock status returns 0' ($p.ExitCode -eq 0)
+$p = Start-Process -FilePath (Join-Path $dir 'Glow.exe') -ArgumentList '-Volume', 'loud' -Wait -PassThru
 Check 'Glow.exe passes back errors' ($p.ExitCode -eq 1)
 
-Write-Host 'The Glass look'
-$p = Start-Process -FilePath (Join-Path $dir 'Glow.exe') -ArgumentList '-Look', 'glass' -Wait -PassThru
-Check 'Glow.exe -Look glass returns 0' ($p.ExitCode -eq 0)
-Start-Sleep -Seconds 6
+function Get-DockProcs { @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'powershell.exe' -and $_.CommandLine -like '*-Dock start*' }) }
 
-Write-Host 'Glow.exe opens the window'
+Write-Host 'The first start switches the glass dock on'
+$launch = Start-Process -FilePath (Join-Path $dir 'Glow.exe') -PassThru
+Check 'Glow.exe left at once' ($launch.WaitForExit(30000))
+Check 'the dock is running' (Wait-Until { (Get-DockProcs).Count -gt 0 } 60)
+$run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
+Check 'the dock starts at sign-in' ([bool]($run -and $run.PSObject.Properties['Glow glass dock']))
+Start-Sleep -Seconds 4
+try { (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep -Seconds 2 } catch { }
+Show-Screen 'installed-dock'
+
+Write-Host 'Opening Glow again shows its settings'
 $before = @(Get-Process powershell -ErrorAction SilentlyContinue | ForEach-Object Id)
 $launch = Start-Process -FilePath (Join-Path $dir 'Glow.exe') -PassThru
 $win = $null
@@ -66,24 +70,15 @@ $opened = Wait-Until {
         Where-Object { $before -notcontains $_.Id -and $_.MainWindowTitle -eq 'Glow' } | Select-Object -First 1
     [bool]$script:win
 } 90
-Check 'the Glow window opened' $opened
+Check 'the settings window opened' $opened
 Check 'Glow.exe left at once' ($launch.WaitForExit(10000))
 if ($opened) {
     Start-Sleep -Seconds 3
-    Show-Screen 'installed-app'
+    Show-Screen 'installed-settings'
     [void]$script:win.CloseMainWindow()
     Check 'the window closes' ($script:win.WaitForExit(20000))
 }
-
-Write-Host 'TranslucentTB from the Microsoft Store (information only)'
-$winget = Get-Command winget.exe -ErrorAction SilentlyContinue
-if ($winget) {
-    $w = Start-Process -FilePath $winget.Source -PassThru -NoNewWindow -ArgumentList 'install', '--id', '9PF4KZ2VN4W9', '--source', 'msstore', '--exact', '--accept-package-agreements', '--accept-source-agreements', '--silent'
-    if ($w.WaitForExit(240000)) { Write-Host "        winget exit code $($w.ExitCode)" } else { Write-Host '        winget still running after 4 minutes'; $w.Kill() }
-    $pkg = Get-AppxPackage -Name '*TranslucentTB*' -ErrorAction SilentlyContinue
-    if ($pkg) { Write-Host "        installed: $($pkg.PackageFamilyName) $($pkg.Version)" } else { Write-Host '        not installed here (GitHub''s server may have no Store access)' }
-}
-else { Write-Host '        no winget on this machine' }
+Check 'the dock is still running' ((Get-DockProcs).Count -gt 0)
 
 Write-Host 'Uninstall'
 $extra = Join-Path $programs 'Glow - Test.lnk'
@@ -96,6 +91,9 @@ Check 'Glow folder removed' (Wait-Until { -not (Test-Path $dir) } 60)
 Check 'Start menu shortcut removed' (-not (Test-Path $startLnk))
 Check 'Glow - shortcuts removed' (-not (Test-Path $extra))
 Check 'gone from Apps' (-not (Test-Path $uninstallKey))
+Check 'the dock stopped' (Wait-Until { (Get-DockProcs).Count -eq 0 } 30)
+$run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
+Check 'the dock no longer starts at sign-in' (-not ($run -and $run.PSObject.Properties['Glow glass dock']))
 Check 'your Glow data kept' (Test-Path (Join-Path $env:LOCALAPPDATA 'Glow'))
 
 if ($script:Failed) { Write-Host "$script:Failed check(s) failed"; exit 1 }

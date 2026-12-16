@@ -14,7 +14,7 @@ AppName=Glow
 AppVersion={#AppVersion}
 AppVerName=Glow {#AppVersion}
 AppPublisher=Glow
-AppComments=Make Windows look better
+AppComments=A glass dock for Windows
 DefaultDirName={autopf}\Glow
 DefaultGroupName=Glow
 DisableProgramGroupPage=yes
@@ -45,11 +45,11 @@ Source: "{#SourceDir}\Glow.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\Glow.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Glow"; Filename: "{app}\Glow.exe"; WorkingDir: "{app}"; Comment: "Make Windows look better"; AppUserModelID: "Glow.App"
-Name: "{autodesktop}\Glow"; Filename: "{app}\Glow.exe"; WorkingDir: "{app}"; Comment: "Make Windows look better"; AppUserModelID: "Glow.App"; Tasks: desktopicon
+Name: "{autoprograms}\Glow"; Filename: "{app}\Glow.exe"; WorkingDir: "{app}"; Comment: "A glass dock for Windows"; AppUserModelID: "Glow.App"
+Name: "{autodesktop}\Glow"; Filename: "{app}\Glow.exe"; WorkingDir: "{app}"; Comment: "A glass dock for Windows"; AppUserModelID: "Glow.App"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Glow.exe"; Description: "Open Glow now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Glow.exe"; Description: "Start the glass dock now"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; Left behind by automatic updates.
@@ -57,17 +57,13 @@ Type: files; Name: "{app}\Glow.ps1.bak"
 Type: files; Name: "{app}\Glow.ps1.new"
 
 [Code]
+// A running dock keeps Glow.exe busy: let it go so setup can replace it.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  UndoChanges: Boolean;
-
-function InitializeUninstall(): Boolean;
+  Code: Integer;
 begin
-  UndoChanges := SuppressibleMsgBox(
-    'Put Windows back the way it was before Glow changed it?' + #13#10 + #13#10 +
-    'Yes: undo every change Glow made.' + #13#10 +
-    'No: keep your current look and settings.',
-    mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
-  Result := True;
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM Glow.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Result := '';
 end;
 
 procedure RunGlow(Arguments: String);
@@ -83,7 +79,6 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
-    if UndoChanges then RunGlow('-Undo');
     RunGlow('-Cleanup');
   end;
 end;
