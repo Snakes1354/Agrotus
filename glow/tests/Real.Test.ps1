@@ -136,7 +136,11 @@ Check 'microphone: a bad -Mic value is refused' ($micRes.Code -eq 1) $micRes.Tex
 
 # === Real: glass dock ===
 
-Write-Host 'The glass dock'
+Write-Host 'The glass dock, as the taskbar'
+Add-Type -AssemblyName PresentationFramework
+[void](Initialize-DockBar)
+$autoHideBefore = [GlowBar.Native]::GetAutoHide()
+$workBefore = [Windows.SystemParameters]::WorkArea.Bottom
 $dockOn = Invoke-Glow @('-Dock', 'on')
 Check 'dock: -Dock on works' ($dockOn.Code -eq 0) $dockOn.Text
 Start-Sleep -Seconds 8
@@ -146,14 +150,24 @@ $dockRun = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'G
 Check 'dock: starts at sign-in' ($dockRun.Exists -and "$($dockRun.Value)" -like '*-Dock start*') "$($dockRun.Value)"
 $dockStatus = Invoke-Glow @('-Dock', 'status')
 Check 'dock: status says on' ($dockStatus.Text -like '*glass dock is on*') $dockStatus.Text
-try { (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep -Seconds 2 } catch { }
+$tbState = Join-Path $env:LOCALAPPDATA 'Glow\taskbar.json'
+Check 'dock: the Windows taskbar is hidden' (-not [GlowBar.Native]::TaskbarVisible())
+Check 'dock: it remembers how the taskbar was' (Test-Path -LiteralPath $tbState)
+$workNow = [Windows.SystemParameters]::WorkArea.Bottom
+Write-Host "        work area bottom: before $workBefore, with the dock $workNow, screen $([Windows.SystemParameters]::PrimaryScreenHeight)"
+Check 'dock: it keeps the bottom of the screen' ($workNow -lt [Windows.SystemParameters]::PrimaryScreenHeight - 40) "work area bottom $workNow"
+Start-Process notepad.exe
+Start-Sleep -Seconds 4
 Show-Screen 'real-8-dock'
-try { (New-Object -ComObject Shell.Application).UndoMinimizeALL() } catch { }
 $dockOff = Invoke-Glow @('-Dock', 'off')
 Check 'dock: -Dock off works' ($dockOff.Code -eq 0) $dockOff.Text
 Start-Sleep -Seconds 3
 $dockProc = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*-Dock start*' -and $_.ProcessId -ne $PID })
 Check 'dock: the process is gone' ($dockProc.Count -eq 0) "$($dockProc.Count) left"
+Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Check 'dock: the Windows taskbar is back' ([GlowBar.Native]::TaskbarVisible())
+Check 'dock: auto-hide is as it was' ([GlowBar.Native]::GetAutoHide() -eq $autoHideBefore) "auto-hide: $([GlowBar.Native]::GetAutoHide()), before: $autoHideBefore"
+Check 'dock: the saved taskbar state is used up' (-not (Test-Path -LiteralPath $tbState))
 $dockRun = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'Glow glass dock'
 Check 'dock: no longer starts at sign-in' (-not $dockRun.Exists) ''
 

@@ -136,8 +136,14 @@ $script:TaskPath = '\Glow\'
 
 # What changed in each version, newest first. Shown in the settings window
 # once after Glow updates itself.
-$script:GlowVersion = '2026.12.16.3'
+$script:GlowVersion = '2026.12.16.4'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.16.4'; Items = @(
+            'The dock is now your taskbar: it hides the Windows taskbar, keeps the bottom of the screen, and shows your taskbar pins and every open window',
+            'Click an app to bring it forward, click again to minimize it; right-click for its windows, a new window, close and pin',
+            'Turn it off in Glow settings to get the Windows taskbar back'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.16.3'; Items = @(
             'Glow is now a glass dock: click its buttons for your apps, the control centre, music with live lyrics, the calendar, your Discord call and your phone',
             'Opening Glow shows a small settings window for the dock, the look and updates',
@@ -361,7 +367,9 @@ function Install-GlowUpdate {
     param([string]$Text, [string]$ScriptPath = $script:GlowPath)
     if (-not $ScriptPath) { throw "Can't tell where Glow is." }
     $new = ($Text.TrimStart([char]0xFEFF) -replace "`r`n", "`n")
-    if ($new.Length -lt 50000 -or $new -notmatch 'function Get-WindowXaml' -or $new -notmatch 'function Invoke-GlowCommand') {
+    # The real definitions, at the start of a line (Invoke-GlowCommand is near
+    # the end, so a download cut short fails here).
+    if ($new.Length -lt 50000 -or $new -notmatch '(?m)^function Get-WindowXaml\b' -or $new -notmatch '(?m)^function Invoke-GlowCommand\b') {
         throw "The download isn't a whole copy of Glow."
     }
     if ($new -match '[^\x00-\x7F]') { throw "The download has characters Glow can't use." }
@@ -1907,18 +1915,21 @@ function Get-DockPath { Join-Path $script:DataDir 'dock.json' }
 # What dock.json holds: @{ On; Pins } where Pins is $null until the user (or
 # the first start) has decided on the pins.
 function Read-DockSettings {
-    $result = @{ On = $false; Pins = $null }
+    $result = @{ On = $false; Pins = $null; Taskbar = $true; Hidden = @() }
     $path = Get-DockPath
     if (-not (Test-Path -LiteralPath $path)) { return $result }
     try {
         $j = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
         if ($j.PSObject.Properties['on']) { $result.On = [bool]$j.on }
+        if ($j.PSObject.Properties['taskbar']) { $result.Taskbar = [bool]$j.taskbar }
+        if ($j.PSObject.Properties['hidden'] -and $null -ne $j.hidden) { $result.Hidden = @(@($j.hidden) | ForEach-Object { [string]$_ }) }
         if ($j.PSObject.Properties['pins'] -and $null -ne $j.pins) {
             $result.Pins = @(@($j.pins) | Where-Object { $_ -and $_.PSObject.Properties['name'] } | ForEach-Object {
                     @{
                         Name  = [string]$_.name
                         AppId = $(if ($_.PSObject.Properties['appId']) { [string]$_.appId } else { '' })
                         Exe   = $(if ($_.PSObject.Properties['exe']) { [string]$_.exe } else { '' })
+                        Path  = $(if ($_.PSObject.Properties['path']) { [string]$_.path } else { '' })
                     }
                 })
         }
@@ -1927,12 +1938,21 @@ function Read-DockSettings {
     $result
 }
 
-function Save-DockSettings([bool]$On, $Pins) {
+# -Taskbar and -Hidden keep what dock.json has when they're left out.
+function Save-DockSettings {
+    param([bool]$On, $Pins, $Taskbar = $null, $Hidden = $null)
     if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+    $old = Read-DockSettings
     $data = [ordered]@{ on = $On }
+    $data.taskbar = $(if ($null -ne $Taskbar) { [bool]$Taskbar } else { $old.Taskbar })
+    $data.hidden = @($(if ($null -ne $Hidden) { @($Hidden) } else { @($old.Hidden) }) | Where-Object { $_ })
     # No pins key until they're decided, so the defaults can still be found.
     if ($null -ne $Pins) {
-        $data.pins = @(@($Pins) | Where-Object { $_ } | ForEach-Object { [ordered]@{ name = $_.Name; appId = $_.AppId; exe = $_.Exe } })
+        $data.pins = @(@($Pins) | Where-Object { $_ } | ForEach-Object {
+                $o = [ordered]@{ name = $_.Name; appId = $_.AppId; exe = $_.Exe }
+                if ($_.ContainsKey('Path') -and $_.Path) { $o.path = $_.Path }
+                $o
+            })
     }
     ConvertTo-Json -InputObject $data -Depth 4 | Set-Content -LiteralPath (Get-DockPath) -Encoding UTF8
 }
@@ -2089,6 +2109,8 @@ function Stop-DockProcess {
         }
         catch { }
     }
+    # A dock that was stopped by force can't give the taskbar back itself.
+    if (-not (Test-DockRunning)) { try { Restore-GlowTaskbar } catch { } }
 }
 
 # Switches the dock on or off for good: remembers it, sets or removes the
@@ -2159,6 +2181,618 @@ function Get-DockIcon($Pin) {
     $source
 }
 
+# --- The dock as the taskbar -----------------------------------------------------
+# With "Use the dock as the taskbar" on (the default), the dock hides the
+# Windows taskbar while it runs, keeps the bottom of the screen for itself
+# (maximized windows stop above it, like with the taskbar) and shows what
+# the taskbar shows: your taskbar pins and every open window, the active one
+# lit up. When the dock closes, the taskbar comes back as it was; if the dock
+# ever stops without closing, the next Glow start puts it back
+# (taskbar.json remembers how it was).
+$script:DockBarSource = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+namespace GlowBar {
+public class Win {
+    public IntPtr Handle; public int Pid; public string Title; public string Path; public bool Minimized;
+}
+public static class Native {
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    delegate void WinEventProc(IntPtr hook, uint ev, IntPtr h, int obj, int child, uint thread, uint time);
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge; public RECT rc; public IntPtr lParam; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct SHFILEINFO {
+        public IntPtr hIcon; public int iIcon; public uint attr;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string type;
+    }
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, EnumProc f, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr h, int i);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr h, bool alt);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string s);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc f, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder s, ref int size);
+    [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint msg, ref APPBARDATA d);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SHGetFileInfo(string path, uint attr, ref SHFILEINFO fi, uint size, uint flags);
+    [DllImport("shell32.dll")] static extern int SHGetImageList(int list, ref Guid riid, out IntPtr ppv);
+    [DllImport("comctl32.dll")] static extern IntPtr ImageList_GetIcon(IntPtr himl, int i, int flags);
+
+    static string ClassOf(IntPtr h) { StringBuilder sb = new StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
+
+    public static string ProcessPath(int pid) {
+        IntPtr h = OpenProcess(0x1000, false, pid);
+        if (h == IntPtr.Zero) { return ""; }
+        try { StringBuilder sb = new StringBuilder(1024); int n = sb.Capacity; return QueryFullProcessImageName(h, 0, sb, ref n) ? sb.ToString() : ""; }
+        finally { CloseHandle(h); }
+    }
+
+    // The windows the Windows taskbar would show, in Z order.
+    public static List<Win> TaskbarWindows() {
+        List<Win> list = new List<Win>();
+        int me = System.Diagnostics.Process.GetCurrentProcess().Id;
+        EnumWindows(delegate (IntPtr h, IntPtr l) {
+            if (!IsWindowVisible(h)) { return true; }
+            int ex = GetWindowLong(h, -20);
+            bool appWin = (ex & 0x40000) != 0;
+            if (!appWin && ((ex & 0x80) != 0 || (ex & 0x08000000) != 0 || GetWindow(h, 4) != IntPtr.Zero)) { return true; }
+            int cloaked;
+            if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) { return true; }
+            int len = GetWindowTextLength(h);
+            if (len == 0) { return true; }
+            string c = ClassOf(h);
+            if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") { return true; }
+            int pid; GetWindowThreadProcessId(h, out pid);
+            if (pid == me) { return true; }
+            StringBuilder sb = new StringBuilder(len + 1); GetWindowText(h, sb, len + 1);
+            string path = ProcessPath(pid);
+            if (path.EndsWith("ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase)) {
+                // A Store app: the real app is a child window of another process.
+                string inner = "";
+                EnumChildWindows(h, delegate (IntPtr ch, IntPtr l2) {
+                    int cp; GetWindowThreadProcessId(ch, out cp);
+                    if (cp != pid) { inner = ProcessPath(cp); return false; }
+                    return true;
+                }, IntPtr.Zero);
+                if (inner.Length > 0) { path = inner; }
+            }
+            Win w = new Win(); w.Handle = h; w.Pid = pid; w.Title = sb.ToString(); w.Path = path; w.Minimized = IsIconic(h);
+            list.Add(w);
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    // The last window outside the dock that had the focus (a click on the
+    // dock takes it, so this is how the dock knows the active app).
+    public static IntPtr LastForeground = IntPtr.Zero;
+    static WinEventProc fgProc;
+    static IntPtr fgHook = IntPtr.Zero;
+    public static void WatchForeground() {
+        if (fgHook != IntPtr.Zero) { return; }
+        int me = System.Diagnostics.Process.GetCurrentProcess().Id;
+        LastForeground = GetForegroundWindow();
+        fgProc = delegate (IntPtr hook, uint ev, IntPtr h, int obj, int child, uint thread, uint time) {
+            if (h == IntPtr.Zero) { return; }
+            int p; GetWindowThreadProcessId(h, out p);
+            if (p != me) { LastForeground = h; }
+        };
+        fgHook = SetWinEventHook(3, 3, IntPtr.Zero, fgProc, 0, 0, 0);
+    }
+
+    public static void Activate(IntPtr h) {
+        if (IsIconic(h)) { ShowWindow(h, 9); }
+        if (!SetForegroundWindow(h)) { SwitchToThisWindow(h, true); }
+        LastForeground = h;
+    }
+    public static void Minimize(IntPtr h) { ShowWindow(h, 6); }
+    public static void Close(IntPtr h) { PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); }
+
+    // A 48 pixel icon (32 when Windows has no bigger one) for a file, shortcut or program.
+    public static IntPtr BigIcon(string path) {
+        SHFILEINFO fi = new SHFILEINFO();
+        if (SHGetFileInfo(path, 0, ref fi, (uint)Marshal.SizeOf(fi), 0x4000) != IntPtr.Zero) {
+            Guid g = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
+            IntPtr il;
+            try {
+                if (SHGetImageList(2, ref g, out il) == 0) {
+                    IntPtr icon = ImageList_GetIcon(il, fi.iIcon, 1);
+                    if (icon != IntPtr.Zero) { return icon; }
+                }
+            }
+            catch { }
+        }
+        fi = new SHFILEINFO();
+        SHGetFileInfo(path, 0, ref fi, (uint)Marshal.SizeOf(fi), 0x100);
+        return fi.hIcon;
+    }
+
+    // --- The Windows taskbar ---
+    static List<IntPtr> Trays() {
+        List<IntPtr> list = new List<IntPtr>();
+        EnumWindows(delegate (IntPtr h, IntPtr l) {
+            string c = ClassOf(h);
+            if (c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") { list.Add(h); }
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+    static APPBARDATA Bar(IntPtr h) { APPBARDATA d = new APPBARDATA(); d.cbSize = Marshal.SizeOf(d); d.hWnd = h; return d; }
+    static IntPtr Tray() { foreach (IntPtr t in Trays()) { if (ClassOf(t) == "Shell_TrayWnd") { return t; } } return IntPtr.Zero; }
+    public static bool GetAutoHide() { APPBARDATA d = Bar(Tray()); return (SHAppBarMessage(4, ref d).ToInt64() & 1) != 0; }
+    public static void SetAutoHide(bool on) { APPBARDATA d = Bar(Tray()); d.lParam = (IntPtr)(on ? 1 : 2); SHAppBarMessage(10, ref d); }
+    public static bool TaskbarVisible() { foreach (IntPtr t in Trays()) { if (IsWindowVisible(t)) { return true; } } return false; }
+    public static void ShowTaskbars(bool show) { foreach (IntPtr t in Trays()) { ShowWindow(t, show ? 5 : 0); } }
+
+    // --- The dock's own space at the bottom of the screen (an app bar) ---
+    static uint barMsg = 0;
+    public static volatile bool PosChanged = false;
+    public static volatile int FullScreen = -1;
+    public static void RegisterBar(IntPtr h) {
+        barMsg = RegisterWindowMessage("GlowDockAppBar");
+        APPBARDATA d = Bar(h); d.uCallbackMessage = barMsg;
+        SHAppBarMessage(0, ref d);
+        System.Windows.Interop.HwndSource src = System.Windows.Interop.HwndSource.FromHwnd(h);
+        if (src != null) { src.AddHook(Hook); }
+    }
+    static IntPtr Hook(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled) {
+        if (barMsg != 0 && (uint)msg == barMsg) {
+            int code = w.ToInt32();
+            if (code == 1) { PosChanged = true; }
+            else if (code == 2) { FullScreen = l != IntPtr.Zero ? 1 : 0; }
+        }
+        return IntPtr.Zero;
+    }
+    // Keeps $height pixels along the bottom of the main screen. Returns the top edge.
+    public static int SetBarBottom(IntPtr h, int height) {
+        APPBARDATA d = Bar(h);
+        d.uEdge = 3;
+        d.rc.Left = 0; d.rc.Right = GetSystemMetrics(0);
+        d.rc.Bottom = GetSystemMetrics(1); d.rc.Top = d.rc.Bottom - height;
+        SHAppBarMessage(2, ref d);
+        d.rc.Top = d.rc.Bottom - height;
+        SHAppBarMessage(3, ref d);
+        return d.rc.Top;
+    }
+    public static void RemoveBar(IntPtr h) { APPBARDATA d = Bar(h); SHAppBarMessage(1, ref d); barMsg = 0; }
+}
+}
+'@
+
+function Initialize-DockBar {
+    if ('GlowBar.Native' -as [type]) { return $true }
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+    $refs = @([Windows.Interop.HwndSource].Assembly.Location, [Windows.Threading.Dispatcher].Assembly.Location)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:DockBarSource))[0..5] | ForEach-Object { $_.ToString('x2') })
+        $dll = Join-Path $script:DataDir "GlowBar-$hash.dll"
+        if (-not (Test-Path -LiteralPath $dll)) {
+            if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+            Add-Type -TypeDefinition $script:DockBarSource -ReferencedAssemblies $refs -OutputAssembly $dll -OutputType Library
+        }
+        if (-not ('GlowBar.Native' -as [type])) { Add-Type -Path $dll }
+        return $true
+    }
+    catch {
+        try { Add-Type -TypeDefinition $script:DockBarSource -ReferencedAssemblies $refs; return $true } catch { return $false }
+    }
+}
+
+# The windows the taskbar would show: @{ Handle; Pid; Title; Path; Minimized }.
+# Behind a function so tests can stand in.
+# 'chrome' for C:\...\chrome.exe (or a shortcut's name without .lnk).
+function Get-DockExeName([string]$Path) { (("$Path" -split '[\\/]')[-1]) -replace '\.[^.]*$', '' }
+
+function Get-DockWindows {
+    if (-not (Initialize-DockBar)) { return @() }
+    try {
+        @([GlowBar.Native]::TaskbarWindows() | ForEach-Object {
+                @{ Handle = $_.Handle; Pid = $_.Pid; Title = [string]$_.Title; Path = [string]$_.Path; Minimized = [bool]$_.Minimized }
+            })
+    }
+    catch { @() }
+}
+
+function Get-DockForeground {
+    if (-not ('GlowBar.Native' -as [type])) { return [IntPtr]::Zero }
+    [GlowBar.Native]::LastForeground
+}
+
+# What a taskbar shortcut opens, as a pin: Exe is the program's name without
+# .exe, used to match its windows. Discord's shortcut starts Update.exe with
+# --processStart Discord.exe; that counts as Discord.
+function ConvertTo-DockLnkPin([string]$LnkPath, [string]$Target, [string]$Arguments) {
+    $exe = ''
+    if ($Target) { $exe = Get-DockExeName ($Target) }
+    if ($Arguments -match '--processStart\s+"?([^"\s]+)\.exe') { $exe = $Matches[1] }
+    @{
+        Name   = Get-DockExeName ($LnkPath)
+        AppId  = ''
+        Exe    = $exe
+        Path   = $LnkPath
+        Target = $(if ($exe -eq (Get-DockExeName $Target)) { [string]$Target } else { '' })
+        Source = 'taskbar'
+    }
+}
+
+# The order of the taskbar's pins: Windows keeps the shortcut names, in
+# order, inside the Taskband value. Names it doesn't mention go last.
+function Get-DockTaskbandOrder([byte[]]$Bytes, [string[]]$Names) {
+    $text = ''
+    if ($Bytes) {
+        $text = [Text.Encoding]::Unicode.GetString($Bytes)
+        if ($Bytes.Length -gt 1) { $text += '|' + [Text.Encoding]::Unicode.GetString($Bytes, 1, $Bytes.Length - 1) }
+    }
+    $i = 0
+    @($Names | ForEach-Object {
+            $at = $text.IndexOf("$_", [StringComparison]::OrdinalIgnoreCase)
+            [pscustomobject]@{ Name = $_; At = $(if ($at -ge 0) { $at } else { [int]::MaxValue }); I = $i++ }
+        } | Sort-Object At, I | ForEach-Object { $_.Name })
+}
+
+# The apps pinned to the Windows taskbar, in its order.
+function Get-DockTaskbarPins {
+    $dir = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+    if (-not (Test-Path -LiteralPath $dir)) { return @() }
+    $files = @(Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -ErrorAction SilentlyContinue)
+    if (-not $files.Count) { return @() }
+    $bytes = $null
+    try { $bytes = [byte[]](Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband' -Name Favorites -ErrorAction Stop).Favorites } catch { }
+    $order = Get-DockTaskbandOrder $bytes @($files | ForEach-Object { $_.Name })
+    $shell = New-Object -ComObject WScript.Shell
+    @(foreach ($n in $order) {
+            $f = $files | Where-Object { $_.Name -eq $n } | Select-Object -First 1
+            try {
+                $l = $shell.CreateShortcut($f.FullName)
+                ConvertTo-DockLnkPin $f.FullName ([string]$l.TargetPath) ([string]$l.Arguments)
+            }
+            catch { }
+        })
+}
+
+# The dock's apps in taskbar mode: the taskbar's pins, then the dock's own
+# pins that aren't on the taskbar, without the ones you hid.
+function Get-DockBarPins {
+    param($TaskbarPins, $DockPins, $Hidden)
+    $out = @()
+    foreach ($p in @($TaskbarPins) + @($DockPins)) {
+        if (-not $p -or @($Hidden) -contains $p.Name) { continue }
+        $dupe = $out | Where-Object { $_.Name -eq $p.Name -or ($p.Exe -and $_.Exe -eq $p.Exe) }
+        if (-not $dupe) { $out += $p }
+    }
+    $out
+}
+
+# What the dock shows: each pin with its open windows, then every other app
+# with windows open, grouped by program like the taskbar does.
+# Returns @{ Key; Name; Pin; Windows; Path; Active } in order. Apps keep
+# the place they had ($Order: the keys last time), new ones go last, and an
+# app's windows stay in one order, so nothing jumps around as focus moves.
+function Get-DockBarItems {
+    param($Pins, $Windows, $Foreground = [IntPtr]::Zero, $Order = @())
+    $left = [Collections.ArrayList]::new()
+    foreach ($w in @(@($Windows) | Where-Object { $_ } | Sort-Object { [int64]$_.Handle })) { [void]$left.Add($w) }
+    $items = @()
+    foreach ($pin in @($Pins)) {
+        if (-not $pin) { continue }
+        $plain = ($pin.Name -replace '\s', '')
+        $mine = @($left | Where-Object {
+                $exe = Get-DockExeName ([string]$_.Path)
+                ($pin.ContainsKey('Target') -and $pin.Target -and [string]$_.Path -eq $pin.Target) -or
+                ($pin.Exe -and $exe -eq $pin.Exe) -or (-not $pin.Exe -and $exe -eq $plain)
+            })
+        foreach ($m in $mine) { $left.Remove($m) }
+        $items += @{
+            Key = "pin:$($pin.Name)"; Name = $pin.Name; Pin = $pin; Windows = $mine
+            Path = $(if ($pin.ContainsKey('Path') -and $pin.Path) { $pin.Path } elseif ($mine.Count) { $mine[0].Path } else { '' })
+            Active = [bool]($mine | Where-Object { $_.Handle -eq $Foreground })
+        }
+    }
+    $groups = [ordered]@{}
+    foreach ($w in $left) {
+        $key = $(if ($w.Path) { ([string]$w.Path).ToLowerInvariant() } else { "pid:$($w.Pid)" })
+        if (-not $groups.Contains($key)) { $groups[$key] = @() }
+        $groups[$key] += $w
+    }
+    $known = @($Order)
+    $keys = @($groups.Keys | Sort-Object { $i = [array]::IndexOf($known, "app:$_"); if ($i -lt 0) { [int]::MaxValue } else { $i } })
+    foreach ($key in $keys) {
+        $ws = @($groups[$key])
+        $items += @{
+            Key = "app:$key"; Name = $ws[0].Title; Pin = $null; Windows = $ws; Path = $ws[0].Path
+            Active = [bool]($ws | Where-Object { $_.Handle -eq $Foreground })
+        }
+    }
+    $items
+}
+
+# Which window a click brings forward: the one after the active one (so
+# clicks cycle through an app's windows). 'minimize' when the app's only
+# window is the active one and not minimized, as with the taskbar.
+function Get-DockClickTarget($Windows, $Foreground) {
+    $ws = @($Windows)
+    if (-not $ws.Count) { return $null }
+    $at = -1
+    for ($i = 0; $i -lt $ws.Count; $i++) { if ($ws[$i].Handle -eq $Foreground) { $at = $i } }
+    if ($at -lt 0) { return $ws[0] }
+    if ($ws.Count -eq 1) { if ($ws[0].Minimized) { return $ws[0] } return 'minimize' }
+    $ws[($at + 1) % $ws.Count]
+}
+
+# Icons by path (a shortcut or a program), cached.
+function Get-DockPathIcon([string]$Path) {
+    if (-not $Path) { return $null }
+    if ($script:DockIconCache.ContainsKey($Path)) { return $script:DockIconCache[$Path] }
+    $source = $null
+    try {
+        if ((Initialize-DockBar) -and (Test-Path -LiteralPath $Path)) {
+            $h = [GlowBar.Native]::BigIcon($Path)
+            if ($h -ne [IntPtr]::Zero) {
+                $source = [Windows.Interop.Imaging]::CreateBitmapSourceFromHIcon($h, [Windows.Int32Rect]::Empty,
+                    [Windows.Media.Imaging.BitmapSizeOptions]::FromEmptyOptions())
+                $source.Freeze()
+                [void][GlowBar.Native]::DestroyIcon($h)
+            }
+        }
+    }
+    catch { $source = $null }
+    $script:DockIconCache[$Path] = $source
+    $source
+}
+
+# --- Taking over from the Windows taskbar -----------------------------------
+function Get-DockTaskbarStatePath { Join-Path $script:DataDir 'taskbar.json' }
+$script:DockTaskbarOn = $false
+
+function Enable-DockTaskbar {
+    if ($script:DockTaskbarOn -or -not $script:DockUi) { return }
+    if (-not (Initialize-DockBar)) { return }
+    $path = Get-DockTaskbarStatePath
+    # Remember how the taskbar was, once (a restart of the dock keeps the first).
+    if (-not (Test-Path -LiteralPath $path)) {
+        ConvertTo-Json -InputObject @{ autoHide = [GlowBar.Native]::GetAutoHide() } | Set-Content -LiteralPath $path -Encoding UTF8
+    }
+    [GlowBar.Native]::SetAutoHide($true)
+    [GlowBar.Native]::ShowTaskbars($false)
+    $hwnd = [Windows.Interop.WindowInteropHelper]::new($script:DockUi.Window).Handle
+    [GlowBar.Native]::RegisterBar($hwnd)
+    $script:DockTaskbarOn = $true
+    Set-DockBarSpace
+}
+
+# Keeps the dock's height (plus a gap above and below) along the bottom.
+function Set-DockBarSpace {
+    $ui = $script:DockUi
+    if (-not $script:DockTaskbarOn -or -not $ui -or $ui.Window.ActualHeight -le 0) { return }
+    $scale = 1.0
+    try { $scale = [Windows.PresentationSource]::FromVisual($ui.Window).CompositionTarget.TransformToDevice.M22 } catch { }
+    $dip = $ui.Window.ActualHeight - 2 * 16 + 2 * 8
+    $hwnd = [Windows.Interop.WindowInteropHelper]::new($ui.Window).Handle
+    [void][GlowBar.Native]::SetBarBottom($hwnd, [int][Math]::Ceiling($dip * $scale))
+    Set-DockWindowPosition
+}
+
+function Disable-DockTaskbar {
+    if ($script:DockTaskbarOn -and $script:DockUi) {
+        try { [GlowBar.Native]::RemoveBar([Windows.Interop.WindowInteropHelper]::new($script:DockUi.Window).Handle) } catch { }
+    }
+    $script:DockTaskbarOn = $false
+    Restore-GlowTaskbar
+}
+
+# Puts the Windows taskbar back as it was before the dock took over. Safe to
+# call any time: does nothing unless taskbar.json says the dock changed it.
+function Restore-GlowTaskbar {
+    $path = Get-DockTaskbarStatePath
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    $autoHide = $false
+    try { $autoHide = [bool](Get-Content -LiteralPath $path -Raw | ConvertFrom-Json).autoHide } catch { }
+    if (Initialize-DockBar) {
+        try { [GlowBar.Native]::SetAutoHide($autoHide); [GlowBar.Native]::ShowTaskbars($true) } catch { }
+    }
+    Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+}
+
+# Each second while the dock is the taskbar: keep the Windows taskbar hidden
+# (Windows shows it again after Explorer restarts), make room again when
+# Windows asks, and step aside for full-screen games and videos.
+function Step-DockTaskbar {
+    if (-not $script:DockTaskbarOn) { return }
+    if ([GlowBar.Native]::TaskbarVisible()) { [GlowBar.Native]::ShowTaskbars($false) }
+    if ([GlowBar.Native]::PosChanged) { [GlowBar.Native]::PosChanged = $false; Set-DockBarSpace }
+    $fs = [GlowBar.Native]::FullScreen
+    if ($fs -ge 0) {
+        [GlowBar.Native]::FullScreen = -1
+        $w = $script:DockUi.Window
+        if ($fs -eq 1) { Hide-DockPanel; $w.Topmost = $false; $w.Visibility = 'Hidden' }
+        else { $w.Visibility = 'Visible'; $w.Topmost = $true; Set-DockWindowPosition }
+    }
+}
+
+# One app on the dock: its icon, and under it a dot while it has windows
+# open (a wider bar when it is the active app). Tag is the item from
+# Get-DockBarItems; Update-DockWindow swaps in a fresh one every second.
+function New-DockPinButton($Item) {
+    if ($Item -and -not $Item.ContainsKey('Key')) {
+        $Item = @{ Key = "pin:$($Item.Name)"; Name = $Item.Name; Pin = $Item; Windows = @(); Path = ''; Active = $false }
+    }
+    $cell = [Windows.Controls.Grid]::new()
+    $cell.Width = 52
+    $cell.Height = 56
+    $cell.Cursor = 'Hand'
+    $cell.Background = [Windows.Media.Brushes]::Transparent
+    $cell.ToolTip = $Item.Name
+    $cell.Tag = $Item
+    $holder = [Windows.Controls.Grid]::new()
+    $holder.Width = 44
+    $holder.Height = 44
+    $holder.VerticalAlignment = 'Top'
+    $holder.Margin = '0,3,0,0'
+    $holder.RenderTransformOrigin = [Windows.Point]::new(0.5, 0.5)
+    $holder.RenderTransform = [Windows.Media.ScaleTransform]::new(1, 1)
+    $icon = $null
+    if ($Item.Path) { $icon = Get-DockPathIcon $Item.Path }
+    if (-not $icon -and $Item.Pin) { $icon = Get-DockIcon $Item.Pin }
+    if ($icon) {
+        $img = [Windows.Controls.Image]::new()
+        $img.Source = $icon
+        $img.Stretch = 'Uniform'
+        $img.Width = 40
+        $img.Height = 40
+        [void]$holder.Children.Add($img)
+    }
+    else {
+        $circle = [Windows.Controls.Border]::new()
+        $circle.CornerRadius = 22
+        $circle.Background = ConvertTo-Brush '#26FFFFFF'
+        $letter = [Windows.Controls.TextBlock]::new()
+        $name = "$($Item.Name)".Trim()
+        $letter.Text = $(if ($name) { $name.Substring(0, 1).ToUpper() } else { '?' })
+        $letter.FontSize = 20
+        $letter.FontWeight = 'SemiBold'
+        $letter.Foreground = ConvertTo-Brush '#FFFFFF'
+        $letter.HorizontalAlignment = 'Center'
+        $letter.VerticalAlignment = 'Center'
+        $circle.Child = $letter
+        [void]$holder.Children.Add($circle)
+    }
+    [void]$cell.Children.Add($holder)
+    $dot = [Windows.Controls.Border]::new()
+    $dot.Width = 5
+    $dot.Height = 4
+    $dot.CornerRadius = 2
+    $dot.Background = ConvertTo-Brush '#FFFFFF'
+    $dot.VerticalAlignment = 'Bottom'
+    $dot.HorizontalAlignment = 'Center'
+    $dot.Margin = '0,0,0,1'
+    $dot.Visibility = 'Hidden'
+    $dot.Name = 'RunningDot'
+    [void]$cell.Children.Add($dot)
+    Set-DockItemLook $cell
+    $cell.Add_MouseEnter({ param($s, $e) Set-DockIconScale $s 1.15 })
+    $cell.Add_MouseLeave({ param($s, $e) Set-DockIconScale $s 1 })
+    $cell.Add_MouseLeftButtonUp({ param($s, $e) try { Invoke-DockItemClick $s } catch { } })
+    $menu = [Windows.Controls.ContextMenu]::new()
+    $menu.Add_Opened({ param($m, $e) try { Update-DockItemMenu $m } catch { } })
+    [void]$menu.Items.Add([Windows.Controls.MenuItem]::new())
+    $cell.ContextMenu = $menu
+    $cell
+}
+
+# The dot: hidden with no windows, a dot when open, a bar when active.
+function Set-DockItemLook($Cell) {
+    $item = $Cell.Tag
+    $n = @($item.Windows).Count
+    $tip = $item.Name
+    if ($n -eq 1) { $tip = $item.Windows[0].Title }
+    elseif ($n -gt 1) { $tip = "$($item.Name) ($n windows)" }
+    $Cell.ToolTip = $tip
+    foreach ($c in $Cell.Children) {
+        if ($c.Name -ne 'RunningDot') { continue }
+        $c.Visibility = $(if ($n) { 'Visible' } else { 'Hidden' })
+        $c.Width = $(if ($item.Active) { 16 } else { 5 })
+        $c.Opacity = $(if ($item.Active) { 1 } else { 0.75 })
+    }
+    $Cell.Background = $(if ($item.Active) { ConvertTo-Brush '#1FFFFFFF' } else { [Windows.Media.Brushes]::Transparent })
+}
+
+# Opens what an item opens: its panel (Discord, Spotify), otherwise the
+# app (when nothing is open), or brings its window forward, or minimizes it
+# when it is already in front.
+function Invoke-DockItemClick($Cell) {
+    $item = $Cell.Tag
+    $panel = $(if ($item.Pin) { Get-DockPinPanel $item.Pin.Name } else { '' })
+    if ($panel -and @($item.Windows).Count -and (Show-DockPanel $panel $Cell)) { return }
+    if (-not @($item.Windows).Count) { Start-DockItem $item; return }
+    $target = Get-DockClickTarget $item.Windows (Get-DockForeground)
+    if ($target -eq 'minimize') { [GlowBar.Native]::Minimize($item.Windows[0].Handle); [GlowBar.Native]::LastForeground = [IntPtr]::Zero }
+    elseif ($target) { [GlowBar.Native]::Activate($target.Handle) }
+    Update-DockWindow
+}
+
+# Starts an item's app (another window of it, when it is open already).
+function Start-DockItem($Item) {
+    $pin = $Item.Pin
+    if ($pin -and $pin.ContainsKey('Path') -and $pin.Path) { Start-Process -FilePath $pin.Path; return }
+    if ($pin -and $pin.AppId) { $l = Get-DockLaunch $pin; Start-Process -FilePath $l.File -ArgumentList $l.Arguments; return }
+    if ($Item.Path) { Start-Process -FilePath $Item.Path }
+}
+
+# The right-click menu, made fresh each time: the app's windows, a new
+# window, close, and pin or remove.
+function Update-DockItemMenu($Menu) {
+    $item = $Menu.PlacementTarget.Tag
+    $Menu.Items.Clear()
+    function Add-Entry([string]$Header, $Tag, [scriptblock]$Click) {
+        $mi = [Windows.Controls.MenuItem]::new()
+        $mi.Header = $Header
+        $mi.Tag = $Tag
+        $mi.Add_Click($Click)
+        [void]$Menu.Items.Add($mi)
+    }
+    foreach ($w in @($item.Windows)) {
+        $title = "$($w.Title)"
+        if ($title.Length -gt 48) { $title = $title.Substring(0, 47) + '...' }
+        Add-Entry $title $w { param($s, $e) try { [GlowBar.Native]::Activate($s.Tag.Handle) } catch { } }
+    }
+    if (@($item.Windows).Count) { [void]$Menu.Items.Add([Windows.Controls.Separator]::new()) }
+    Add-Entry $(if (@($item.Windows).Count) { 'New window' } else { "Open $($item.Name)" }) $item { param($s, $e) try { Start-DockItem $s.Tag } catch { } }
+    if (@($item.Windows).Count) {
+        $label = $(if (@($item.Windows).Count -gt 1) { 'Close all windows' } else { 'Close window' })
+        Add-Entry $label $item { param($s, $e) foreach ($w in @($s.Tag.Windows)) { try { [GlowBar.Native]::Close($w.Handle) } catch { } } }
+    }
+    [void]$Menu.Items.Add([Windows.Controls.Separator]::new())
+    if (-not $item.Pin) {
+        Add-Entry 'Pin to dock' $item {
+            param($s, $e)
+            try {
+                $name = Get-DockExeName $s.Tag.Path
+                [void](Add-DockPin @{ Name = $name; AppId = ''; Exe = $name; Path = [string]$s.Tag.Path })
+                Update-DockWindow -Pins (Get-DockShownPins)
+            }
+            catch { }
+        }
+    }
+    elseif ($item.Pin.ContainsKey('Source') -and $item.Pin.Source -eq 'taskbar') {
+        Add-Entry 'Hide from dock' $item { param($s, $e) try { Hide-DockPin $s.Tag.Pin.Name } catch { } }
+    }
+    else {
+        Add-Entry 'Remove from dock' $item { param($s, $e) try { Remove-DockPin $s.Tag.Pin.Name } catch { } }
+    }
+}
+
+# The pins the dock shows: in taskbar mode the taskbar's pins come first.
+function Get-DockShownPins {
+    $s = Read-DockSettings
+    if ($s.Taskbar) { return @(Get-DockBarPins (Get-DockTaskbarPins) (Get-DockPins) $s.Hidden) }
+    @(Get-DockPins | Where-Object { @($s.Hidden) -notcontains $_.Name })
+}
+
+function Hide-DockPin([string]$Name) {
+    $s = Read-DockSettings
+    Save-DockSettings $s.On $s.Pins -Hidden (@($s.Hidden) + $Name | Select-Object -Unique)
+    if ($script:DockUi) { Update-DockWindow -Pins (Get-DockShownPins) }
+}
+
 function New-DockGlyphButton([string]$Glyph, [string]$Tip) {
     $b = [Windows.Controls.Border]::new()
     $b.Width = 40
@@ -2189,80 +2823,6 @@ function Set-DockIconScale($Cell, [double]$To) {
     }
 }
 
-function New-DockPinButton($Pin) {
-    $cell = [Windows.Controls.Grid]::new()
-    $cell.Width = 52
-    $cell.Height = 56
-    $cell.Cursor = 'Hand'
-    $cell.Background = [Windows.Media.Brushes]::Transparent
-    $cell.ToolTip = $Pin.Name
-    $cell.Tag = $Pin
-    $holder = [Windows.Controls.Grid]::new()
-    $holder.Width = 44
-    $holder.Height = 44
-    $holder.VerticalAlignment = 'Top'
-    $holder.Margin = '0,3,0,0'
-    $holder.RenderTransformOrigin = [Windows.Point]::new(0.5, 0.5)
-    $holder.RenderTransform = [Windows.Media.ScaleTransform]::new(1, 1)
-    $icon = Get-DockIcon $Pin
-    if ($icon) {
-        $img = [Windows.Controls.Image]::new()
-        $img.Source = $icon
-        $img.Stretch = 'Uniform'
-        $img.Width = 40
-        $img.Height = 40
-        [void]$holder.Children.Add($img)
-    }
-    else {
-        $circle = [Windows.Controls.Border]::new()
-        $circle.CornerRadius = 22
-        $circle.Background = ConvertTo-Brush '#26FFFFFF'
-        $letter = [Windows.Controls.TextBlock]::new()
-        $letter.Text = $Pin.Name.Substring(0, 1).ToUpper()
-        $letter.FontSize = 20
-        $letter.FontWeight = 'SemiBold'
-        $letter.Foreground = ConvertTo-Brush '#FFFFFF'
-        $letter.HorizontalAlignment = 'Center'
-        $letter.VerticalAlignment = 'Center'
-        $circle.Child = $letter
-        [void]$holder.Children.Add($circle)
-    }
-    [void]$cell.Children.Add($holder)
-    $dot = [Windows.Shapes.Ellipse]::new()
-    $dot.Width = 5
-    $dot.Height = 5
-    $dot.Fill = ConvertTo-Brush '#FFFFFF'
-    $dot.VerticalAlignment = 'Bottom'
-    $dot.HorizontalAlignment = 'Center'
-    $dot.Margin = '0,0,0,1'
-    $dot.Visibility = 'Hidden'
-    $dot.Name = 'RunningDot'
-    [void]$cell.Children.Add($dot)
-    $cell.Add_MouseEnter({ param($s, $e) Set-DockIconScale $s 1.15 })
-    $cell.Add_MouseLeave({ param($s, $e) Set-DockIconScale $s 1 })
-    $cell.Add_MouseLeftButtonUp({
-            param($s, $e)
-            try {
-                $running = Get-DockRunning
-                $panel = Get-DockPinPanel $s.Tag.Name
-                $isOn = $panel -and (Get-DockRunningMap @($s.Tag) $running)[$s.Tag.Name]
-                if ($isOn -and (Show-DockPanel $panel $s)) { return }
-                Start-DockApp $s.Tag $running
-            }
-            catch { }
-        })
-    $menu = [Windows.Controls.ContextMenu]::new()
-    $remove = [Windows.Controls.MenuItem]::new()
-    $remove.Header = 'Remove from dock'
-    $remove.Tag = $Pin
-    $remove.Add_Click({
-            param($s, $e)
-            try { Remove-DockPin $s.Tag.Name } catch { }
-        })
-    [void]$menu.Items.Add($remove)
-    $cell.ContextMenu = $menu
-    $cell
-}
 
 # Builds the dock window (not shown yet). Returns the window; $script:DockUi
 # holds the parts the timers update.
@@ -2345,10 +2905,10 @@ function New-DockWindow {
 
     $script:DockUi = [pscustomobject]@{
         Window = $w; PinPanel = $pinPanel; Time = $timeText; Date = $dateText
-        Pins = @(); Running = @(); Stamp = $null
+        Pins = @(); Stamp = $null; Signature = ''; Order = @()
     }
-    $w.Add_SizeChanged({ param($s, $e) Set-DockWindowPosition })
-    Update-DockWindow -Pins @(Get-DockPins)
+    $w.Add_SizeChanged({ param($s, $e) if ($script:DockTaskbarOn) { Set-DockBarSpace } else { Set-DockWindowPosition } })
+    Update-DockWindow -Pins @(Get-DockShownPins)
     Update-DockClock
     $w
 }
@@ -2357,27 +2917,35 @@ function Set-DockWindowPosition {
     $ui = $script:DockUi
     if (-not $ui -or $ui.Window.ActualWidth -le 0) { return }
     $wa = [Windows.SystemParameters]::WorkArea
-    $pos = Get-DockPosition -WorkArea @{ X = $wa.Left; Y = $wa.Top; Width = $wa.Width; Height = $wa.Height } `
-        -Width $ui.Window.ActualWidth -Height $ui.Window.ActualHeight -Gap 8 -Pad 16
+    $area = @{ X = $wa.Left; Y = $wa.Top; Width = $wa.Width; Height = $wa.Height }
+    # As the taskbar, the dock sits in the space it keeps at the bottom of the screen.
+    if ($script:DockTaskbarOn) { $area = @{ X = 0; Y = 0; Width = [Windows.SystemParameters]::PrimaryScreenWidth; Height = [Windows.SystemParameters]::PrimaryScreenHeight } }
+    $pos = Get-DockPosition -WorkArea $area -Width $ui.Window.ActualWidth -Height $ui.Window.ActualHeight -Gap 8 -Pad 16
     $ui.Window.Left = $pos.Left
     $ui.Window.Top = $pos.Top
 }
 
-# Fills the pin icons (when $Pins is given) and the running dots.
+# Shows the apps: rebuilt when the list changes (an app opens or closes, or
+# $Pins is given), else each one's dot, active bar and tooltip refresh.
 function Update-DockWindow {
     param($Pins)
     $ui = $script:DockUi
     if (-not $ui) { return }
-    if ($PSBoundParameters.ContainsKey('Pins')) {
-        $ui.Pins = @($Pins)
+    $rebuild = $PSBoundParameters.ContainsKey('Pins')
+    if ($rebuild) { $ui.Pins = @($Pins) }
+    $items = @(Get-DockBarItems $ui.Pins (Get-DockWindows) (Get-DockForeground) $ui.Order)
+    $ui.Order = @($items | ForEach-Object { $_.Key })
+    $sig = $ui.Order -join '|'
+    if ($rebuild -or $sig -ne $ui.Signature -or $ui.PinPanel.Children.Count -ne $items.Count) {
+        $ui.Signature = $sig
         $ui.PinPanel.Children.Clear()
-        foreach ($pin in $ui.Pins) { [void]$ui.PinPanel.Children.Add((New-DockPinButton $pin)) }
+        foreach ($it in $items) { [void]$ui.PinPanel.Children.Add((New-DockPinButton $it)) }
+        return
     }
-    $ui.Running = @(Get-DockRunning)
-    $map = Get-DockRunningMap $ui.Pins $ui.Running
-    foreach ($cell in $ui.PinPanel.Children) {
-        $on = $map.ContainsKey($cell.Tag.Name) -and $map[$cell.Tag.Name]
-        foreach ($c in $cell.Children) { if ($c.Name -eq 'RunningDot') { $c.Visibility = $(if ($on) { 'Visible' } else { 'Hidden' }) } }
+    for ($i = 0; $i -lt $items.Count; $i++) {
+        $cell = $ui.PinPanel.Children[$i]
+        $cell.Tag = $items[$i]
+        Set-DockItemLook $cell
     }
 }
 
@@ -2393,14 +2961,14 @@ function Remove-DockPin([string]$Name) {
     $s = Read-DockSettings
     $pins = @(Get-DockPins | Where-Object { $_.Name -ne $Name })
     Save-DockSettings $s.On $pins
-    if ($script:DockUi) { Update-DockWindow -Pins $pins }
+    if ($script:DockUi) { Update-DockWindow -Pins (Get-DockShownPins) }
 }
 
 function Add-DockPin($App) {
     $s = Read-DockSettings
     $pins = @(Get-DockPins)
     if ($pins | Where-Object { $_.Name -eq $App.Name }) { return $false }
-    $pins += @{ Name = $App.Name; AppId = $App.AppId; Exe = '' }
+    $pins += @{ Name = $App.Name; AppId = $App.AppId; Exe = $(if ($App.ContainsKey('Exe')) { $App.Exe } else { '' }); Path = $(if ($App.ContainsKey('Path')) { $App.Path } else { '' }) }
     Save-DockSettings $s.On $pins
     $true
 }
@@ -2423,6 +2991,9 @@ function Invoke-DockRun {
         $script:GlassUi = $true
         $w = New-DockWindow
         $w.Show()
+        try { if (Initialize-DockBar) { [GlowBar.Native]::WatchForeground() } } catch { }
+        # As the taskbar: hide the Windows one and keep the bottom of the screen.
+        if ((Read-DockSettings).Taskbar) { try { Enable-DockTaskbar } catch { Write-Warning "The dock couldn't take over the taskbar: $($_.Exception.Message)"; Restore-GlowTaskbar } }
         try { if (Get-Command Restore-DockLyrics -ErrorAction SilentlyContinue) { Restore-DockLyrics } } catch { }
         $script:DockTick = 0
         $script:DockRestart = $false
@@ -2433,6 +3004,7 @@ function Invoke-DockRun {
         $timer.Interval = [TimeSpan]::FromSeconds(1)
         $timer.Add_Tick({
                 if ($script:DockQuit.WaitOne(0)) {
+                    try { Disable-DockTaskbar } catch { }
                     $script:DockUi.Window.Close()
                     [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown()
                     return
@@ -2444,6 +3016,7 @@ function Invoke-DockRun {
                     try { $now = [string](Get-Item -LiteralPath $script:GlowPath).LastWriteTimeUtc.Ticks } catch { }
                     if ($now -and $script:DockScriptStamp -and $now -ne $script:DockScriptStamp) {
                         $script:DockRestart = $true
+                        try { Disable-DockTaskbar } catch { }
                         $script:DockUi.Window.Close()
                         [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown()
                         return
@@ -2452,14 +3025,24 @@ function Invoke-DockRun {
                 Update-DockPanel
                 # Stay light: give memory back now and then while no panel is open.
                 if ($script:DockTick % 60 -eq 0 -and -not $script:DockPanelOpen) { try { [void](Optimize-GlowMemory) } catch { } }
-                # A change made in Glow (add or remove an app) shows up here.
+                # A change made in Glow (add or remove an app, taskbar on or
+                # off) or to the taskbar's pins shows up here.
                 $stamp = ''
                 if (Test-Path -LiteralPath (Get-DockPath)) { $stamp = [string](Get-Item -LiteralPath (Get-DockPath)).LastWriteTimeUtc.Ticks }
-                if ($stamp -ne [string]$script:DockUi.Stamp) {
-                    $script:DockUi.Stamp = $stamp
-                    Update-DockWindow -Pins @(Get-DockPins)
+                $pinDir = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+                if (Test-Path -LiteralPath $pinDir) { $stamp += '|' + [string](Get-Item -LiteralPath $pinDir).LastWriteTimeUtc.Ticks }
+                try {
+                    if ($stamp -ne [string]$script:DockUi.Stamp) {
+                        $script:DockUi.Stamp = $stamp
+                        $want = [bool](Read-DockSettings).Taskbar
+                        if ($want -and -not $script:DockTaskbarOn) { Enable-DockTaskbar }
+                        elseif (-not $want -and $script:DockTaskbarOn) { Disable-DockTaskbar; Set-DockWindowPosition }
+                        Update-DockWindow -Pins @(Get-DockShownPins)
+                    }
+                    else { Update-DockWindow }
+                    Step-DockTaskbar
                 }
-                elseif ($script:DockTick % 5 -eq 0) { Update-DockWindow }
+                catch { }
                 if ($script:DockTick % 15 -eq 0) { Update-DockClock }
             })
         $timer.Start()
@@ -2468,6 +3051,8 @@ function Invoke-DockRun {
     }
     catch { Write-Warning "The glass dock stopped: $($_.Exception.Message)"; return 1 }
     finally {
+        # Whatever happened, the Windows taskbar comes back.
+        try { Restore-GlowTaskbar } catch { }
         try { $mutex.ReleaseMutex() } catch { }
         $mutex.Dispose()
     }
@@ -5307,6 +5892,21 @@ function Initialize-GlowWindow {
             catch { Set-Status "Couldn't switch the dock: $($_.Exception.Message)" }
         })
     [void]$dock.Children.Add($on)
+    $bar = [Windows.Controls.CheckBox]::new()
+    $bar.Content = 'Use the dock as the taskbar (hides the Windows taskbar while the dock runs)'
+    $bar.IsChecked = [bool](Read-DockSettings).Taskbar
+    $bar.Add_Click({
+            param($src, $e)
+            $want = [bool]$src.IsChecked
+            try {
+                $s = Read-DockSettings
+                Save-DockSettings $s.On $s.Pins -Taskbar $want
+                Set-Status $(if ($want) { 'The dock is your taskbar now.' } else { 'The Windows taskbar is back.' })
+            }
+            catch { Set-Status "Couldn't change it: $($_.Exception.Message)" }
+        })
+    $script:SettingsTaskbarBox = $bar
+    [void]$dock.Children.Add($bar)
     $pinsTitle = [Windows.Controls.TextBlock]::new()
     $pinsTitle.Text = 'Apps on the dock'
     $pinsTitle.FontWeight = 'SemiBold'
@@ -5456,6 +6056,8 @@ function Remove-GlowExtras {
 # the settings window (and starts the dock if it should be running).
 function Start-GlowApp {
     try { [void](Remove-GlowLegacy) } catch { }
+    # The dock stopped without giving the taskbar back: do it now.
+    try { if (-not (Test-DockRunning)) { Restore-GlowTaskbar } } catch { }
     try { Sync-UpdateTask } catch { }
     $first = -not (Test-Path -LiteralPath (Get-DockPath))
     if ($first) {

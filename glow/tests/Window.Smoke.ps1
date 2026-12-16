@@ -234,28 +234,48 @@ function Invoke-TileClick($Tile) {
     Wait-Ui
 }
 
-Step 'glass dock: the dock window' {
-    # The real app list and running programs are swapped for stand-ins.
-    $realApps = ${function:Get-DockStartApps}
-    $realRunning = ${function:Get-DockRunning}
-    $realIcon = ${function:Get-DockIcon}
+Step 'glass dock: the native taskbar helper builds and reads windows and icons' {
+    if (-not (Initialize-DockBar)) { throw 'GlowBar did not compile' }
+    $wins = @([GlowBar.Native]::TaskbarWindows())
+    Note "Windows the taskbar would show here: $($wins.Count)"
+    $h = [GlowBar.Native]::BigIcon((Join-Path $env:WINDIR 'System32\notepad.exe'))
+    if ($h -eq [IntPtr]::Zero) { throw 'no icon for Notepad' }
+    [void][GlowBar.Native]::DestroyIcon($h)
+    [void](Get-DockTaskbarPins)
+    [GlowBar.Native]::WatchForeground()
+}
+
+Step 'glass dock: pins and open windows, like the taskbar' {
+    # The real app list and windows are swapped for stand-ins.
+    $real = @{}
+    foreach ($n in 'Get-DockStartApps', 'Get-DockTaskbarPins', 'Get-DockWindows', 'Get-DockForeground', 'Get-DockIcon') { $real[$n] = (Get-Item "function:$n").ScriptBlock }
     $dockWindow = $null
     try {
-        function Get-DockStartApps { @(@{ Name = 'Spotify'; AppId = 'Spotify.id' }, @{ Name = 'Steam'; AppId = 'Steam.id' }) }
-        function Get-DockRunning { @(@{ Name = 'steam'; Id = 4; MainWindowTitle = 'Steam' }) }
-        function Get-DockIcon($Pin) { $null }
+        $notepad = Join-Path $env:WINDIR 'System32\notepad.exe'
+        function script:Get-DockStartApps { @(@{ Name = 'Spotify'; AppId = 'Spotify.id' }, @{ Name = 'Steam'; AppId = 'Steam.id' }) }
+        function script:Get-DockTaskbarPins { @() }
+        function script:Get-DockWindows {
+            @(@{ Handle = [IntPtr]4; Pid = 4; Title = 'Steam'; Path = 'C:\Steam\steam.exe'; Minimized = $false },
+                @{ Handle = [IntPtr]5; Pid = 5; Title = 'Notes - Notepad'; Path = (Join-Path $env:WINDIR 'System32\notepad.exe'); Minimized = $false })
+        }
+        function script:Get-DockForeground { [IntPtr]4 }
+        function script:Get-DockIcon($Pin) { $null }
         $script:DockUi = $null
         $dockWindow = New-DockWindow
         $dockWindow.ShowActivated = $false
         $dockWindow.Show()
         Wait-Ui
-        $pins = $script:DockUi.PinPanel.Children.Count
-        if ($pins -ne 3) { throw "the dock should show 3 pins (File Explorer, Spotify, Steam), shows $pins" }
+        $cells = @($script:DockUi.PinPanel.Children)
+        $names = ($cells | ForEach-Object { $_.Tag.Key }) -join ','
+        if ($names -notlike 'pin:File Explorer,pin:Spotify,pin:Steam,app:*notepad.exe') { throw "items: $names" }
+        $dots = @($cells | ForEach-Object { "$($_.Children[1].Visibility)/$($_.Children[1].Width)" }) -join ','
+        if ($dots -ne 'Hidden/5,Hidden/5,Visible/16,Visible/5') { throw "dots: $dots" }
         if (-not $script:DockUi.Time.Text) { throw 'the dock clock is empty' }
-        $dots = @($script:DockUi.PinPanel.Children | ForEach-Object { $_.Children[1].Visibility })
-        if (($dots -join ',') -ne 'Hidden,Hidden,Visible') { throw "running dots: $($dots -join ',')" }
-        $wa = [Windows.SystemParameters]::WorkArea
-        if ($dockWindow.Top + $dockWindow.ActualHeight -gt $wa.Bottom + 16 -or $dockWindow.Top -lt $wa.Top) { throw "the dock is off screen at $($dockWindow.Top)" }
+        $menu = $cells[3].ContextMenu
+        $menu.PlacementTarget = $cells[3]
+        Update-DockItemMenu $menu
+        $headers = @($menu.Items | Where-Object { $_ -is [Windows.Controls.MenuItem] } | ForEach-Object { $_.Header }) -join ','
+        if ($headers -ne 'Notes - Notepad,New window,Close window,Pin to dock') { throw "menu: $headers" }
         # Its own picture (the window is not Glow's main window).
         $root = $dockWindow.Content
         $bmp = [Windows.Media.Imaging.RenderTargetBitmap]::new([int]$root.ActualWidth, [int]$root.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
@@ -266,13 +286,12 @@ Step 'glass dock: the dock window' {
         $stream = [IO.File]::Create($file)
         try { $png.Save($stream) } finally { $stream.Dispose() }
         Note "Saved 0i-dock.png ($($bmp.PixelWidth) x $($bmp.PixelHeight))"
+        Save-Picture '0i-dock-bar' $dockWindow
     }
     finally {
         if ($dockWindow) { $dockWindow.Close() }
         $script:DockUi = $null
-        Set-Item function:Get-DockStartApps $realApps
-        Set-Item function:Get-DockRunning $realRunning
-        Set-Item function:Get-DockIcon $realIcon
+        foreach ($n in $real.Keys) { Set-Item "function:script:$n" $real[$n] }
     }
 }
 

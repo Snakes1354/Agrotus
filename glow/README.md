@@ -17,12 +17,24 @@ Opening **Glow** from the Start menu again shows a small settings window (see be
 
 Download this repository (**Code → Download ZIP**), unzip it, open the `glow` folder and double-click **`Glow.cmd`**.
 
+## The dock is your taskbar
+
+While the dock runs, it takes over from the Windows taskbar:
+
+- The Windows taskbar is hidden, and the dock keeps the bottom of the screen for itself, so maximized windows stop above it.
+- It shows what the taskbar shows: the apps pinned to your Windows taskbar (in the same order), then any apps you pinned on the dock, then every other app with a window open.
+- A dot under an app means it's open; a wider bar means it's the app you're using.
+- Click an app to bring it forward, click it again to minimize it. With several windows open, clicks go through them in turn. Right-click for its windows, **New window**, **Close window**, and **Pin to dock** / **Remove from dock** / **Hide from dock**.
+- Full-screen games and videos get the whole screen: the dock steps aside until they close.
+
+When the dock closes, the Windows taskbar comes back exactly as it was. If the dock ever stops without closing, opening Glow puts the taskbar back. Don't want it? Untick **Use the dock as the taskbar** in Glow's settings.
+
 ## The dock
 
 From left to right:
 
 - **Apps**: a glass panel with a **Search apps** box and a grid of all your apps and games with their icons. Type to find one; Enter opens the first match. At the bottom: **Link a phone**, Wi-Fi, Settings and a power menu. Right-click the button to open Glow's settings.
-- **Your apps**: the apps you pinned, with a dot under the ones that are running. Click one to bring it forward or start it. **Discord** and **Spotify** open their own panels while they're running.
+- **Your apps**: your pins and open apps (see above). **Discord** and **Spotify** open their own panels while they're running.
 - **Wi-Fi and volume**: open the **control centre**:
   - a Wi-Fi card and a mini player,
   - tall brightness and volume sliders (drag or scroll them),
@@ -44,7 +56,7 @@ Click anywhere outside a panel to close it. While no panel is open, the dock giv
 
 Open **Glow** from the Start menu while the dock is running:
 
-- **Glass dock**: switch the dock on or off, see the apps on it, remove one, or add any app from the Start menu.
+- **Glass dock**: switch the dock on or off, use it as the taskbar or not, see the apps on it, remove one, or add any app from the Start menu.
 - **Look**: **Sunset glass** (warm amber glass, the default) or **Night** (dark purple). The dock starts again in the new look.
 - **Updates**: which version you have, when Glow last checked, **Check now**, and automatic updates on or off.
 

@@ -276,7 +276,7 @@ Test "what's new: nothing the first time, news once after an update" {
     Assert (@(Get-UpdateNews).Count -eq 0) 'second open shows nothing'
     Set-Content -LiteralPath (Get-SeenVersionPath) -Value '2026.12.16.1'
     $news = @(Get-UpdateNews)
-    $expected = @($script:WhatsNew[0].Items)
+    $expected = @($script:WhatsNew[0].Items) + @($script:WhatsNew[1].Items)
     Assert (($news -join '|') -eq ($expected -join '|')) "news: $($news -join ' | ')"
     Assert (@(Get-UpdateNews).Count -eq 0) 'only once'
 }
@@ -947,6 +947,74 @@ Test 'phone panel: status text' {
 #
 #
 #
+# === Tests: the dock as the taskbar ===
+Test 'dock taskbar: shortcuts become pins, Discord counts as Discord' {
+    $p = ConvertTo-DockLnkPin 'C:\x\Google Chrome.lnk' 'C:\Program Files\Google\Chrome\Application\chrome.exe' ''
+    Assert ($p.Name -eq 'Google Chrome' -and $p.Exe -eq 'chrome' -and $p.Target -like '*chrome.exe' -and $p.Source -eq 'taskbar') "chrome: $($p.Exe) $($p.Target)"
+    $d = ConvertTo-DockLnkPin 'C:\x\Discord.lnk' 'C:\Users\me\AppData\Local\Discord\Update.exe' '--processStart Discord.exe'
+    Assert ($d.Exe -eq 'Discord' -and -not $d.Target) "discord: $($d.Exe) '$($d.Target)'"
+    $e = ConvertTo-DockLnkPin 'C:\x\File Explorer.lnk' 'C:\Windows\explorer.exe' ''
+    Assert ($e.Exe -eq 'explorer') "explorer: $($e.Exe)"
+}
+Test 'dock taskbar: pins follow the taskbar order' {
+    $bytes = [Text.Encoding]::Unicode.GetBytes('xxxFile Explorer.lnk..Discord.lnk..Google Chrome.lnk')
+    $o = @(Get-DockTaskbandOrder $bytes @('Google Chrome.lnk', 'YouTube.lnk', 'Discord.lnk', 'File Explorer.lnk'))
+    Assert (($o -join ',') -eq 'File Explorer.lnk,Discord.lnk,Google Chrome.lnk,YouTube.lnk') ($o -join ',')
+    $odd = [byte[]](@(0) + [Text.Encoding]::Unicode.GetBytes('B.lnk A.lnk'))
+    Assert ((@(Get-DockTaskbandOrder $odd @('A.lnk', 'B.lnk')) -join ',') -eq 'B.lnk,A.lnk') 'odd offset'
+    Assert ((@(Get-DockTaskbandOrder $null @('A.lnk', 'B.lnk')) -join ',') -eq 'A.lnk,B.lnk') 'no taskband keeps file order'
+}
+Test 'dock taskbar: taskbar pins first, then dock pins, without doubles or hidden ones' {
+    $tb = @(@{ Name = 'File Explorer'; Exe = 'explorer' }, @{ Name = 'Discord'; Exe = 'Discord' }, @{ Name = 'YouTube'; Exe = 'chrome_proxy' })
+    $dock = @(@{ Name = 'File Explorer'; Exe = 'explorer' }, @{ Name = 'Discord'; Exe = 'Discord' }, @{ Name = 'Spotify'; Exe = 'Spotify' }, @{ Name = 'Steam'; Exe = 'steam' })
+    $names = @(Get-DockBarPins $tb $dock @('Steam') | ForEach-Object { $_.Name }) -join ','
+    Assert ($names -eq 'File Explorer,Discord,YouTube,Spotify') $names
+}
+Test 'dock taskbar: windows group under their pin or their program, the active one lit' {
+    $pins = @(@{ Name = 'File Explorer'; Exe = 'explorer' }, @{ Name = 'Google Chrome'; Exe = 'chrome'; Target = 'C:\c\chrome.exe' }, @{ Name = 'Spotify'; Exe = 'Spotify' })
+    $wins = @(
+        @{ Handle = [IntPtr]30; Pid = 1; Title = 'YouTube - Chrome'; Path = 'C:\c\chrome.exe'; Minimized = $false }
+        @{ Handle = [IntPtr]10; Pid = 1; Title = 'Gmail - Chrome'; Path = 'C:\c\chrome.exe'; Minimized = $false }
+        @{ Handle = [IntPtr]20; Pid = 2; Title = 'Notes.txt - Notepad'; Path = 'C:\w\notepad.exe'; Minimized = $false }
+        @{ Handle = [IntPtr]40; Pid = 3; Title = 'Steam'; Path = 'C:\s\steam.exe'; Minimized = $true }
+    )
+    $items = @(Get-DockBarItems $pins $wins ([IntPtr]30))
+    Assert (($items | ForEach-Object { $_.Key }) -join ',' -eq 'pin:File Explorer,pin:Google Chrome,pin:Spotify,app:c:\w\notepad.exe,app:c:\s\steam.exe') (($items | ForEach-Object { $_.Key }) -join ',')
+    Assert (@($items[1].Windows).Count -eq 2 -and $items[1].Active) 'chrome has both windows and is active'
+    Assert (($items[1].Windows | ForEach-Object { [int]$_.Handle }) -join ',' -eq '10,30') 'windows in a steady order'
+    Assert (@($items[0].Windows).Count -eq 0 -and -not $items[2].Active) 'explorer and spotify closed'
+    $again = @(Get-DockBarItems $pins @($wins[3], $wins[2]) ([IntPtr]0) @($items | ForEach-Object { $_.Key }))
+    Assert ($again[3].Key -eq 'app:c:\w\notepad.exe') 'apps keep their place when the window order changes'
+}
+Test 'dock taskbar: a click cycles windows and minimizes the active one' {
+    $a = @{ Handle = [IntPtr]1; Minimized = $false }; $b = @{ Handle = [IntPtr]2; Minimized = $false }
+    Assert ((Get-DockClickTarget @($a) ([IntPtr]9)).Handle -eq [IntPtr]1) 'not in front: bring it forward'
+    Assert ((Get-DockClickTarget @($a) ([IntPtr]1)) -eq 'minimize') 'in front: minimize'
+    Assert ((Get-DockClickTarget @(@{ Handle = [IntPtr]1; Minimized = $true }) ([IntPtr]1)).Handle -eq [IntPtr]1) 'minimized: restore'
+    Assert ((Get-DockClickTarget @($a, $b) ([IntPtr]1)).Handle -eq [IntPtr]2) 'two windows: the next one'
+    Assert ((Get-DockClickTarget @($a, $b) ([IntPtr]2)).Handle -eq [IntPtr]1) 'and round again'
+    Assert ($null -eq (Get-DockClickTarget @() ([IntPtr]1))) 'nothing open'
+}
+Test 'dock taskbar: on by default, the switch and hidden pins are kept' {
+    Assert ((Read-DockSettings).Taskbar) 'on by default'
+    Save-DockSettings $true @(@{ Name = 'A'; AppId = 'a'; Exe = '' }) -Taskbar $false -Hidden @('YouTube')
+    $s = Read-DockSettings
+    Assert (-not $s.Taskbar -and ($s.Hidden -join ',') -eq 'YouTube') "taskbar=$($s.Taskbar) hidden=$($s.Hidden -join ',')"
+    Save-DockSettings $true @(@{ Name = 'B'; AppId = 'b'; Exe = 'b'; Path = 'C:\b.exe' })
+    $s = Read-DockSettings
+    Assert (-not $s.Taskbar -and ($s.Hidden -join ',') -eq 'YouTube' -and $s.Pins[0].Path -eq 'C:\b.exe') 'kept when left out, path saved'
+}
+Test 'dock taskbar: the Windows taskbar is put back once, from what was saved' {
+    New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    $script:Calls = @()
+    function Initialize-DockBar { $false }
+    Restore-GlowTaskbar
+    Set-Content -LiteralPath (Get-DockTaskbarStatePath) -Value '{"autoHide":true}'
+    Restore-GlowTaskbar
+    Assert (-not (Test-Path -LiteralPath (Get-DockTaskbarStatePath))) 'the saved state is used up'
+}
+# === End tests: the dock as the taskbar ===
+
 # === Tests: the dock app ===
 Test 'dock app: the first start switches the dock on, later starts open settings' {
     $script:Calls = @()
