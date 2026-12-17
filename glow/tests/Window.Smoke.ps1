@@ -295,6 +295,66 @@ Step 'glass dock: pins and open windows, like the taskbar' {
     }
 }
 
+Step 'glass dock: tray icons show on the dock and clicks reach their app' {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $real = @{}
+    foreach ($n in 'Get-DockStartApps', 'Get-DockTaskbarPins', 'Get-DockWindows', 'Get-DockForeground', 'Get-DockIcon') { $real[$n] = (Get-Item "function:$n").ScriptBlock }
+    $dockWindow = $null
+    $icon = $null
+    $clicks = [Collections.ArrayList]::new()
+    try {
+        function script:Get-DockStartApps { @() }
+        function script:Get-DockTaskbarPins { @() }
+        function script:Get-DockWindows { @() }
+        function script:Get-DockForeground { [IntPtr]::Zero }
+        function script:Get-DockIcon($Pin) { $null }
+        $script:DockUi = $null
+        $dockWindow = New-DockWindow
+        $dockWindow.ShowActivated = $false
+        $dockWindow.Show()
+        Wait-Ui
+        Start-DockTray
+        if (-not [GlowBar.Tray]::Running) { throw 'the tray window did not start' }
+        # An app with a tray icon (here: this test itself).
+        $icon = [Windows.Forms.NotifyIcon]::new()
+        $icon.Icon = [Drawing.SystemIcons]::Information
+        $icon.Text = 'Glow tray test'
+        $icon.Add_MouseUp({ param($s, $e) [void]$clicks.Add([string]$e.Button) }.GetNewClosure())
+        $icon.Visible = $true
+        $found = $null
+        for ($i = 0; $i -lt 50 -and -not $found; $i++) {
+            [Windows.Forms.Application]::DoEvents()
+            $found = @(Get-DockTrayIcons) | Where-Object { $_.Tip -eq 'Glow tray test' } | Select-Object -First 1
+            if (-not $found) { Start-Sleep -Milliseconds 100 }
+        }
+        if (-not $found) { throw "the dock never heard the tray icon (it has: $((@(Get-DockTrayIcons) | ForEach-Object { $_.Tip }) -join ', '))" }
+        Note "Tray icons on the dock: $(@(Get-DockTrayIcons).Count)"
+        Update-DockTray
+        Wait-Ui
+        $cell = @($script:DockUi.TrayPanel.Children | Where-Object { $_.Tag -eq $found.Key })[0]
+        if (-not $cell) { throw 'no button for the tray icon on the dock' }
+        if (-not $cell.Children[0].Source) { throw 'the tray icon has no picture' }
+        if ($cell.ToolTip -ne 'Glow tray test') { throw "tooltip: $($cell.ToolTip)" }
+        if (-not [GlowBar.Tray]::Click($found.Key, 0, 10, 10)) { throw 'the left click was not sent' }
+        [void][GlowBar.Tray]::Click($found.Key, 1, 10, 10)
+        for ($i = 0; $i -lt 30 -and $clicks.Count -lt 2; $i++) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }
+        if (($clicks -join ',') -ne 'Left,Right') { throw "the app got: $($clicks -join ',')" }
+        Save-Picture '0j-dock-tray' $dockWindow
+        # The icon goes away with its app.
+        $icon.Visible = $false
+        [Windows.Forms.Application]::DoEvents()
+        if (@(Get-DockTrayIcons) | Where-Object { $_.Key -eq $found.Key }) { throw 'the icon stayed after its app removed it' }
+    }
+    finally {
+        if ($icon) { $icon.Dispose() }
+        Stop-DockTray
+        if ($dockWindow) { $dockWindow.Close() }
+        $script:DockUi = $null
+        foreach ($n in $real.Keys) { Set-Item "function:script:$n" $real[$n] }
+    }
+    if ([GlowBar.Tray]::Running) { throw 'the tray window is still there after stopping' }
+}
+
 # === End smoke: glass dock ===
 
 # === Smoke: dock panels host ===

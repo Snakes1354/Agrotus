@@ -138,8 +138,12 @@ $script:TaskPath = '\Glow\'
 
 # What changed in each version, newest first. Shown in the settings window
 # once after Glow updates itself.
-$script:GlowVersion = '2026.12.16.5'
+$script:GlowVersion = '2026.12.16.6'
 $script:WhatsNew = @(
+    [pscustomobject]@{ Version = '2026.12.16.6'; Items = @(
+            'Tray icons are on the dock now, next to Wi-Fi and the clock: click or right-click one just like on the Windows taskbar'
+        )
+    }
     [pscustomobject]@{ Version = '2026.12.16.5'; Items = @(
             'Uninstalling Glow puts Windows back to default: the taskbar comes back, and every setting an older Glow changed goes back to how it was'
         )
@@ -2200,6 +2204,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 namespace GlowBar {
 public class Win {
     public IntPtr Handle; public int Pid; public string Title; public string Path; public bool Minimized;
@@ -2336,7 +2341,7 @@ public static class Native {
         List<IntPtr> list = new List<IntPtr>();
         EnumWindows(delegate (IntPtr h, IntPtr l) {
             string c = ClassOf(h);
-            if (c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") { list.Add(h); }
+            if ((c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") && !GlowBar.Tray.IsOurs(h)) { list.Add(h); }
             return true;
         }, IntPtr.Zero);
         return list;
@@ -2379,6 +2384,292 @@ public static class Native {
         return d.rc.Top;
     }
     public static void RemoveBar(IntPtr h) { APPBARDATA d = Bar(h); SHAppBarMessage(1, ref d); barMsg = 0; }
+}
+
+// --- Tray icons -------------------------------------------------------------
+// Apps add their tray icons by sending them to the window of class
+// Shell_TrayWnd that comes first. While the dock is the taskbar it keeps a
+// hidden window of that class on top, so it hears every icon, and passes
+// every message on to the Windows taskbar, so Windows keeps working as before.
+public class TrayIcon {
+    public string Key = ""; public IntPtr Owner; public uint Id; public uint CallbackMessage; public uint Version;
+    public string Tip = ""; public bool Hidden; public IntPtr Icon; public string Path = "";
+    public TrayIcon Copy() { TrayIcon t = (TrayIcon)MemberwiseClone(); t.Icon = IntPtr.Zero; return t; }
+}
+public static class Tray {
+    delegate IntPtr WndProc(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct WNDCLASS {
+        public uint style; public WndProc lpfnWndProc; public int cbClsExtra, cbWndExtra;
+        public IntPtr hInstance, hIcon, hCursor, hbrBackground; public string lpszMenuName, lpszClassName;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct COPYDATA { public IntPtr dwData; public int cbData; public IntPtr lpData; }
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public int x, y; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClassW(ref WNDCLASS c);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowExW(uint ex, string cls, string title, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
+    [DllImport("user32.dll")] static extern IntPtr DefWindowProcW(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetMessageW(out MSG m, IntPtr h, uint min, uint max);
+    [DllImport("user32.dll")] static extern bool TranslateMessage(ref MSG m);
+    [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(ref MSG m);
+    [DllImport("user32.dll")] static extern void PostQuitMessage(int code);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool SendNotifyMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr CopyIcon(IntPtr h);
+    [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessageW(string s);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandleW(string name);
+
+    const string Title = "GlowTray";
+    static readonly object gate = new object();
+    static List<TrayIcon> icons = new List<TrayIcon>();
+    static IntPtr hwnd = IntPtr.Zero;
+    static Thread thread;
+    static WndProc proc;
+    static uint taskbarCreated;
+    static IntPtr explorer = IntPtr.Zero;
+    // Goes up by one each time an icon is added, changed or removed.
+    public static volatile int Changes = 0;
+    // Where the icons are on screen (what apps get when they ask where their icon is).
+    public static int Left, Top, Right, Bottom;
+
+    public static bool Running { get { return hwnd != IntPtr.Zero; } }
+    public static bool IsOurs(IntPtr h) {
+        if (h == IntPtr.Zero) { return false; }
+        if (h == hwnd) { return true; }
+        StringBuilder sb = new StringBuilder(16);
+        GetWindowTextW(h, sb, 16);
+        return sb.ToString() == Title;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+
+    public static bool Start() {
+        if (hwnd != IntPtr.Zero) { return true; }
+        taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
+        ManualResetEvent ready = new ManualResetEvent(false);
+        thread = new Thread(Loop);
+        thread.IsBackground = true;
+        thread.Start(ready);
+        ready.WaitOne(5000);
+        if (hwnd == IntPtr.Zero) { return false; }
+        explorer = Explorer();
+        // Every app adds its icons again (as when Explorer restarts), now to us.
+        Broadcast();
+        return true;
+    }
+    public static void Stop() {
+        IntPtr h = hwnd;
+        if (h == IntPtr.Zero) { return; }
+        PostMessageW(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
+        if (thread != null) { thread.Join(3000); }
+        hwnd = IntPtr.Zero;
+        thread = null;
+        lock (gate) {
+            foreach (TrayIcon t in icons) { if (t.Icon != IntPtr.Zero) { DestroyIcon(t.Icon); } }
+            icons.Clear();
+            Changes++;
+        }
+        // The icons go back to the Windows taskbar.
+        Broadcast();
+    }
+    static void Broadcast() { SendNotifyMessageW((IntPtr)0xFFFF, taskbarCreated, IntPtr.Zero, IntPtr.Zero); }
+
+    static void Loop(object o) {
+        try {
+            IntPtr inst = GetModuleHandleW(null);
+            if (proc == null) {
+                proc = WindowProc;
+                WNDCLASS wc = new WNDCLASS();
+                wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = "Shell_TrayWnd";
+                RegisterClassW(ref wc);
+            }
+            // Hidden, always on top (so it comes first), never in Alt+Tab.
+            hwnd = CreateWindowExW(0x88, "Shell_TrayWnd", Title, 0x80000000, Left, Top, Math.Max(0, Right - Left), Math.Max(0, Bottom - Top), IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
+        }
+        catch { hwnd = IntPtr.Zero; }
+        ((ManualResetEvent)o).Set();
+        if (hwnd == IntPtr.Zero) { return; }
+        SetWindowPos(hwnd, (IntPtr)(-1), 0, 0, 0, 0, 0x13);
+        MSG m;
+        while (GetMessageW(out m, IntPtr.Zero, 0, 0) > 0) { TranslateMessage(ref m); DispatchMessageW(ref m); }
+    }
+
+    static IntPtr Explorer() {
+        IntPtr h = IntPtr.Zero;
+        while ((h = FindWindowExW(IntPtr.Zero, h, "Shell_TrayWnd", null)) != IntPtr.Zero) {
+            if (!IsOurs(h)) { return h; }
+        }
+        return IntPtr.Zero;
+    }
+    static IntPtr Forward(uint m, IntPtr w, IntPtr l) {
+        if (explorer == IntPtr.Zero || !IsWindow(explorer)) { explorer = Explorer(); }
+        if (explorer == IntPtr.Zero) { return IntPtr.Zero; }
+        IntPtr r;
+        SendMessageTimeoutW(explorer, m, w, l, 0x2, 2000, out r);
+        return r;
+    }
+
+    static IntPtr WindowProc(IntPtr h, uint m, IntPtr w, IntPtr l) {
+        try {
+            if (m == 0x0010) { DestroyWindow(h); return IntPtr.Zero; }
+            if (m == 0x0002) { PostQuitMessage(0); return IntPtr.Zero; }
+            if (m == 0x004A) {
+                COPYDATA cd = (COPYDATA)Marshal.PtrToStructure(l, typeof(COPYDATA));
+                long kind = cd.dwData.ToInt64();
+                if (kind == 1) {
+                    try { OnIcon(cd); } catch { }
+                    Forward(m, w, l);
+                    return (IntPtr)1;
+                }
+                if (kind == 3) { IntPtr r; if (IconRect(cd, out r)) { return r; } }
+                return Forward(m, w, l);
+            }
+            if (m == taskbarCreated) { return IntPtr.Zero; }
+            if (m == 0x0111 || (m >= 0x0400 && m < 0x8000) || m >= 0xC000) { return Forward(m, w, l); }
+        }
+        catch { }
+        return DefWindowProcW(h, m, w, l);
+    }
+
+    static TrayIcon Find(string key) { foreach (TrayIcon t in icons) { if (t.Key == key) { return t; } } return null; }
+
+    // Shell_NotifyIcon: [signature, NIM_ code, NOTIFYICONDATA with 32 bit handles].
+    static void OnIcon(COPYDATA cd) {
+        int n = cd.cbData; IntPtr p = cd.lpData;
+        if (n < 32) { return; }
+        uint msg = (uint)Marshal.ReadInt32(p, 4);
+        IntPtr owner = new IntPtr(Marshal.ReadInt32(p, 12));
+        uint id = (uint)Marshal.ReadInt32(p, 16);
+        uint flags = (uint)Marshal.ReadInt32(p, 20);
+        Guid guid = Guid.Empty;
+        if ((flags & 0x20) != 0 && n >= 960) { byte[] b = new byte[16]; Marshal.Copy(new IntPtr(p.ToInt64() + 944), b, 0, 16); guid = new Guid(b); }
+        string key = guid != Guid.Empty ? guid.ToString() : owner.ToInt64() + ":" + id;
+        lock (gate) {
+            TrayIcon t = Find(key);
+            if (msg == 2) {
+                if (t != null) { if (t.Icon != IntPtr.Zero) { DestroyIcon(t.Icon); } icons.Remove(t); Changes++; }
+                return;
+            }
+            if (msg == 4) {
+                if (t != null && n >= 812) { t.Version = (uint)Marshal.ReadInt32(p, 808); }
+                return;
+            }
+            if (msg != 0 && msg != 1) { return; }
+            if (t == null) {
+                // An icon changed that we never saw added: only worth keeping with a picture.
+                if (msg == 1 && (flags & 2) == 0) { return; }
+                t = new TrayIcon();
+                t.Key = key;
+                int pid; GetWindowThreadProcessId(owner, out pid);
+                t.Path = Native.ProcessPath(pid);
+                icons.Add(t);
+            }
+            if (owner != IntPtr.Zero) { t.Owner = owner; }
+            t.Id = id;
+            if ((flags & 1) != 0) { t.CallbackMessage = (uint)Marshal.ReadInt32(p, 24); }
+            if ((flags & 2) != 0) {
+                IntPtr hi = new IntPtr(Marshal.ReadInt32(p, 28));
+                IntPtr copy = hi == IntPtr.Zero ? IntPtr.Zero : CopyIcon(hi);
+                if (t.Icon != IntPtr.Zero) { DestroyIcon(t.Icon); }
+                t.Icon = copy;
+            }
+            if ((flags & 4) != 0 && n >= 288) {
+                string tip = Marshal.PtrToStringUni(new IntPtr(p.ToInt64() + 32), 128);
+                int z = tip.IndexOf('\0');
+                t.Tip = z >= 0 ? tip.Substring(0, z) : tip;
+            }
+            if ((flags & 8) != 0 && n >= 296) {
+                int state = Marshal.ReadInt32(p, 288), mask = Marshal.ReadInt32(p, 292);
+                if ((mask & 1) != 0) { t.Hidden = (state & 1) != 0; }
+            }
+            Changes++;
+        }
+    }
+
+    // Shell_NotifyIconGetRect: 1 asks for the top left corner, 2 the bottom right.
+    static IntPtr Pack(int x, int y) { return (IntPtr)((y << 16) | (x & 0xFFFF)); }
+    static bool IconRect(COPYDATA cd, out IntPtr r) {
+        r = IntPtr.Zero;
+        if (cd.cbData < 24 || Right <= Left) { return false; }
+        int msg = Marshal.ReadInt32(cd.lpData, 4);
+        string key = new IntPtr(Marshal.ReadInt32(cd.lpData, 16)).ToInt64() + ":" + (uint)Marshal.ReadInt32(cd.lpData, 20);
+        if (cd.cbData >= 40) {
+            byte[] b = new byte[16]; Marshal.Copy(new IntPtr(cd.lpData.ToInt64() + 24), b, 0, 16);
+            Guid g = new Guid(b);
+            if (g != Guid.Empty) { key = g.ToString(); }
+        }
+        lock (gate) { if (Find(key) == null) { return false; } }
+        if (msg == 1) { r = Pack(Left, Top); return true; }
+        if (msg == 2) { r = Pack(Right, Bottom); return true; }
+        return false;
+    }
+
+    // Once a second: stay first, follow the dock, drop icons of apps that
+    // closed, and ask for the icons again when Explorer started over.
+    public static void Keep() {
+        if (hwnd == IntPtr.Zero) { return; }
+        SetWindowPos(hwnd, (IntPtr)(-1), Left, Top, Math.Max(0, Right - Left), Math.Max(0, Bottom - Top), 0x10);
+        lock (gate) {
+            int before = icons.Count;
+            icons.RemoveAll(delegate (TrayIcon t) {
+                if (t.Owner != IntPtr.Zero && IsWindow(t.Owner)) { return false; }
+                if (t.Icon != IntPtr.Zero) { DestroyIcon(t.Icon); }
+                return true;
+            });
+            if (icons.Count != before) { Changes++; }
+        }
+        IntPtr now = Explorer();
+        if (now != IntPtr.Zero && now != explorer) {
+            bool restarted = explorer != IntPtr.Zero && !IsWindow(explorer);
+            explorer = now;
+            if (restarted) { Broadcast(); }
+        }
+    }
+
+    public static List<TrayIcon> Icons() {
+        List<TrayIcon> list = new List<TrayIcon>();
+        lock (gate) { foreach (TrayIcon t in icons) { TrayIcon c = t.Copy(); c.Hidden = t.Hidden || t.Icon == IntPtr.Zero; list.Add(c); } }
+        return list;
+    }
+    public static System.Windows.Media.ImageSource Image(string key) {
+        lock (gate) {
+            TrayIcon t = Find(key);
+            if (t == null || t.Icon == IntPtr.Zero) { return null; }
+            try {
+                System.Windows.Media.Imaging.BitmapSource s = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(t.Icon,
+                    System.Windows.Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+                s.Freeze();
+                return s;
+            }
+            catch { return null; }
+        }
+    }
+
+    // A click on an icon, as the Windows taskbar sends it: 0 left, 1 right,
+    // 2 double. x and y are where on screen (pixels).
+    public static bool Click(string key, int button, int x, int y) {
+        TrayIcon t;
+        lock (gate) { t = Find(key); if (t != null) { t = t.Copy(); } }
+        if (t == null || t.CallbackMessage == 0 || !IsWindow(t.Owner)) { return false; }
+        int pid; GetWindowThreadProcessId(t.Owner, out pid);
+        AllowSetForegroundWindow(pid);
+        uint[] msgs;
+        if (button == 1) { msgs = t.Version >= 3 ? new uint[] { 0x204, 0x205, 0x7B } : new uint[] { 0x204, 0x205 }; }
+        else if (button == 2) { msgs = new uint[] { 0x201, 0x202, 0x203, 0x202 }; }
+        else { msgs = t.Version >= 3 ? new uint[] { 0x201, 0x202, 0x400 } : new uint[] { 0x201, 0x202 }; }
+        foreach (uint m in msgs) {
+            IntPtr w, l;
+            if (t.Version >= 4) { w = Pack(x, y); l = (IntPtr)(((long)(t.Id & 0xFFFF) << 16) | (m & 0xFFFF)); }
+            else { w = (IntPtr)(long)t.Id; l = (IntPtr)(long)m; }
+            SendNotifyMessageW(t.Owner, t.CallbackMessage, w, l);
+        }
+        return true;
+    }
 }
 }
 '@
@@ -2584,6 +2875,7 @@ function Enable-DockTaskbar {
     }
     [GlowBar.Native]::SetAutoHide($true)
     [GlowBar.Native]::ShowTaskbars($false)
+    Start-DockTray
     $hwnd = [Windows.Interop.WindowInteropHelper]::new($script:DockUi.Window).Handle
     [GlowBar.Native]::RegisterBar($hwnd)
     $script:DockTaskbarOn = $true
@@ -2603,6 +2895,7 @@ function Set-DockBarSpace {
 }
 
 function Disable-DockTaskbar {
+    Stop-DockTray
     if ($script:DockTaskbarOn -and $script:DockUi) {
         try { [GlowBar.Native]::RemoveBar([Windows.Interop.WindowInteropHelper]::new($script:DockUi.Window).Handle) } catch { }
     }
@@ -2637,6 +2930,96 @@ function Step-DockTaskbar {
         if ($fs -eq 1) { Hide-DockPanel; $w.Topmost = $false; $w.Visibility = 'Hidden' }
         else { $w.Visibility = 'Visible'; $w.Topmost = $true; Set-DockWindowPosition }
     }
+}
+
+# --- Tray icons ---------------------------------------------------------------
+# While the dock is the taskbar, the apps' tray icons (the ones by the clock)
+# show on the dock: GlowBar.Tray hears them instead of the hidden Windows
+# taskbar, and passes everything on to it, so they go back when the dock stops.
+function Start-DockTray {
+    try { if (Initialize-DockBar) { [void][GlowBar.Tray]::Start() } }
+    catch { Write-Warning "The dock couldn't show the tray icons: $($_.Exception.Message)" }
+}
+
+function Stop-DockTray {
+    if (-not ('GlowBar.Tray' -as [type])) { return }
+    try { [GlowBar.Tray]::Stop() } catch { }
+    if ($script:DockUi) {
+        $script:DockUi.TrayPanel.Children.Clear()
+        $script:DockUi.TrayPanel.Visibility = 'Collapsed'
+        $script:DockUi.TrayChanges = -1
+    }
+}
+
+# The icons to show: @{ Key; Tip; Path }, without hidden ones. $Icons stands
+# in for the live list in tests.
+function Get-DockTrayIcons($Icons = $null) {
+    if ($null -eq $Icons) {
+        if (-not ('GlowBar.Tray' -as [type]) -or -not [GlowBar.Tray]::Running) { return @() }
+        $Icons = @([GlowBar.Tray]::Icons())
+    }
+    @($Icons | Where-Object { $_ -and -not $_.Hidden } | ForEach-Object {
+            $tip = [string]$_.Tip
+            if (-not $tip.Trim()) { $tip = Get-DockExeName $_.Path }
+            @{ Key = [string]$_.Key; Tip = $tip; Path = [string]$_.Path }
+        })
+}
+
+# One tray icon: a click goes to its app, as a click on the Windows taskbar would.
+function New-DockTrayButton($Icon) {
+    $cell = [Windows.Controls.Grid]::new()
+    $cell.Width = 26
+    $cell.Height = 40
+    $cell.Background = [Windows.Media.Brushes]::Transparent
+    $cell.Cursor = 'Hand'
+    $cell.Tag = $Icon.Key
+    if ($Icon.Tip) { $cell.ToolTip = $Icon.Tip }
+    $img = [Windows.Controls.Image]::new()
+    $img.Width = 18
+    $img.Height = 18
+    $img.Stretch = 'Uniform'
+    [Windows.Media.RenderOptions]::SetBitmapScalingMode($img, 'HighQuality')
+    try { $img.Source = [GlowBar.Tray]::Image($Icon.Key) } catch { }
+    [void]$cell.Children.Add($img)
+    $send = {
+        param($s, [int]$Button)
+        $pt = $s.PointToScreen([Windows.Point]::new($s.ActualWidth / 2, $s.ActualHeight / 2))
+        [void][GlowBar.Tray]::Click([string]$s.Tag, $Button, [int]$pt.X, [int]$pt.Y)
+    }.GetNewClosure()
+    # A double click is sent whole when it starts; its second release sends nothing.
+    $state = @{ Double = $false }
+    $cell.Add_MouseLeftButtonDown({
+            param($s, $e)
+            $state.Double = $e.ClickCount -ge 2
+            if ($state.Double) { try { & $send $s 2 } catch { } }
+            $e.Handled = $true
+        }.GetNewClosure())
+    $cell.Add_MouseLeftButtonUp({ param($s, $e) if (-not $state.Double) { try { & $send $s 0 } catch { } }; $e.Handled = $true }.GetNewClosure())
+    $cell.Add_MouseRightButtonUp({ param($s, $e) try { & $send $s 1 } catch { }; $e.Handled = $true }.GetNewClosure())
+    $cell
+}
+
+# Each second: rebuild the icons when one was added, changed or removed, and
+# tell Windows where they are (apps put their pop-ups next to them).
+function Update-DockTray {
+    $ui = $script:DockUi
+    if (-not $ui -or -not ('GlowBar.Tray' -as [type]) -or -not [GlowBar.Tray]::Running) { return }
+    $changes = [GlowBar.Tray]::Changes
+    if ($changes -ne $ui.TrayChanges) {
+        $ui.TrayChanges = $changes
+        $ui.TrayPanel.Children.Clear()
+        foreach ($icon in @(Get-DockTrayIcons)) { [void]$ui.TrayPanel.Children.Add((New-DockTrayButton $icon)) }
+        $ui.TrayPanel.Visibility = $(if ($ui.TrayPanel.Children.Count) { 'Visible' } else { 'Collapsed' })
+    }
+    $target = $(if ($ui.TrayPanel.Visibility -eq 'Visible' -and $ui.TrayPanel.ActualWidth -gt 0) { $ui.TrayPanel } else { $ui.Window })
+    try {
+        $a = $target.PointToScreen([Windows.Point]::new(0, 0))
+        $b = $target.PointToScreen([Windows.Point]::new($target.ActualWidth, $target.ActualHeight))
+        [GlowBar.Tray]::Left = [int]$a.X; [GlowBar.Tray]::Top = [int]$a.Y
+        [GlowBar.Tray]::Right = [int]$b.X; [GlowBar.Tray]::Bottom = [int]$b.Y
+    }
+    catch { }
+    [GlowBar.Tray]::Keep()
 }
 
 # One app on the dock: its icon, and under it a dot while it has windows
@@ -2889,6 +3272,13 @@ function New-DockWindow {
     $sep.Margin = '8,0'
     $sep.Background = ConvertTo-Brush '#33FFFFFF'
     [void]$row.Children.Add($sep)
+    # The apps' tray icons (while the dock is the taskbar).
+    $trayPanel = [Windows.Controls.StackPanel]::new()
+    $trayPanel.Orientation = 'Horizontal'
+    $trayPanel.VerticalAlignment = 'Center'
+    $trayPanel.Margin = '0,0,6,0'
+    $trayPanel.Visibility = 'Collapsed'
+    [void]$row.Children.Add($trayPanel)
     $wifi = New-DockGlyphButton ([string][char]0xE701) 'Wi-Fi'
     $wifi.Add_MouseLeftButtonUp({ param($s, $e) try { if (-not (Show-DockPanel 'control' $s)) { Start-Process 'ms-availablenetworks:' } } catch { } })
     [void]$row.Children.Add($wifi)
@@ -2917,6 +3307,7 @@ function New-DockWindow {
     $script:DockUi = [pscustomobject]@{
         Window = $w; PinPanel = $pinPanel; Time = $timeText; Date = $dateText
         Pins = @(); Stamp = $null; Signature = ''; Order = @()
+        TrayPanel = $trayPanel; TrayChanges = -1
     }
     $w.Add_SizeChanged({ param($s, $e) if ($script:DockTaskbarOn) { Set-DockBarSpace } else { Set-DockWindowPosition } })
     Update-DockWindow -Pins @(Get-DockShownPins)
@@ -3052,6 +3443,7 @@ function Invoke-DockRun {
                     }
                     else { Update-DockWindow }
                     Step-DockTaskbar
+                    Update-DockTray
                 }
                 catch { }
                 if ($script:DockTick % 15 -eq 0) { Update-DockClock }
@@ -3062,7 +3454,8 @@ function Invoke-DockRun {
     }
     catch { Write-Warning "The glass dock stopped: $($_.Exception.Message)"; return 1 }
     finally {
-        # Whatever happened, the Windows taskbar comes back.
+        # Whatever happened, the Windows taskbar comes back (with its tray icons).
+        try { Stop-DockTray } catch { }
         try { Restore-GlowTaskbar } catch { }
         try { $mutex.ReleaseMutex() } catch { }
         $mutex.Dispose()

@@ -29,6 +29,7 @@ While the dock runs, it takes over from the Windows taskbar:
 - It shows what the taskbar shows: the apps pinned to your Windows taskbar (in the same order), then any apps you pinned on the dock, then every other app with a window open.
 - A dot under an app means it's open; a wider bar means it's the app you're using.
 - Click an app to bring it forward, click it again to minimize it. With several windows open, clicks go through them in turn. Right-click for its windows, **New window**, **Close window**, and **Pin to dock** / **Remove from dock** / **Hide from dock**.
+- The apps' tray icons (the little ones that sit by the clock) show on the dock, next to Wi-Fi and Sound. Click, double-click or right-click one just as on the Windows taskbar; hover for its tooltip. Windows' own volume, network and battery icons aren't among them: the dock's Wi-Fi and Sound buttons do that job.
 - Full-screen games and videos get the whole screen: the dock steps aside until they close.
 
 When the dock closes, the Windows taskbar comes back exactly as it was. If the dock ever stops without closing, opening Glow puts the taskbar back. Don't want it? Untick **Use the dock as the taskbar** in Glow's settings.
@@ -39,6 +40,7 @@ From left to right:
 
 - **Apps**: a glass panel with a **Search apps** box and a grid of all your apps and games with their icons. Type to find one; Enter opens the first match. At the bottom: **Link a phone**, Wi-Fi, Settings and a power menu. Right-click the button to open Glow's settings.
 - **Your apps**: your pins and open apps (see above). **Discord** and **Spotify** open their own panels while they're running.
+- **Tray icons**: the apps' tray icons, while the dock is the taskbar.
 - **Wi-Fi and volume**: open the **control centre**:
   - a Wi-Fi card and a mini player,
   - tall brightness and volume sliders (drag or scroll them),

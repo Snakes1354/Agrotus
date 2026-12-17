@@ -141,6 +141,10 @@ Add-Type -AssemblyName PresentationFramework
 [void](Initialize-DockBar)
 $autoHideBefore = [GlowBar.Native]::GetAutoHide()
 $workBefore = [Windows.SystemParameters]::WorkArea.Bottom
+# An app with a tray icon, started before the dock: the dock has to ask for it.
+$trayApp = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList @('-NoProfile', '-Command',
+    'Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $n = New-Object Windows.Forms.NotifyIcon; $n.Icon = [Drawing.SystemIcons]::Information; $n.Text = ''Glow tray test''; $n.Visible = $true; [Windows.Forms.Application]::Run()')
+Start-Sleep -Seconds 3
 $dockOn = Invoke-Glow @('-Dock', 'on')
 Check 'dock: -Dock on works' ($dockOn.Code -eq 0) $dockOn.Text
 Start-Sleep -Seconds 8
@@ -165,6 +169,7 @@ Start-Sleep -Seconds 3
 $dockProc = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*-Dock start*' -and $_.ProcessId -ne $PID })
 Check 'dock: the process is gone' ($dockProc.Count -eq 0) "$($dockProc.Count) left"
 Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+if ($trayApp) { Stop-Process -Id $trayApp.Id -Force -ErrorAction SilentlyContinue }
 Check 'dock: the Windows taskbar is back' ([GlowBar.Native]::TaskbarVisible())
 Check 'dock: auto-hide is as it was' ([GlowBar.Native]::GetAutoHide() -eq $autoHideBefore) "auto-hide: $([GlowBar.Native]::GetAutoHide()), before: $autoHideBefore"
 Check 'dock: the saved taskbar state is used up' (-not (Test-Path -LiteralPath $tbState))

@@ -276,7 +276,7 @@ Test "what's new: nothing the first time, news once after an update" {
     Assert (@(Get-UpdateNews).Count -eq 0) 'second open shows nothing'
     Set-Content -LiteralPath (Get-SeenVersionPath) -Value '2026.12.16.1'
     $news = @(Get-UpdateNews)
-    $expected = @($script:WhatsNew[0].Items) + @($script:WhatsNew[1].Items) + @($script:WhatsNew[2].Items)
+    $expected = @($script:WhatsNew | Where-Object { [version]$_.Version -gt [version]'2026.12.16.1' } | ForEach-Object { $_.Items })
     Assert (($news -join '|') -eq ($expected -join '|')) "news: $($news -join ' | ')"
     Assert (@(Get-UpdateNews).Count -eq 0) 'only once'
 }
@@ -985,6 +985,17 @@ Test 'dock taskbar: windows group under their pin or their program, the active o
     Assert (@($items[0].Windows).Count -eq 0 -and -not $items[2].Active) 'explorer and spotify closed'
     $again = @(Get-DockBarItems $pins @($wins[3], $wins[2]) ([IntPtr]0) @($items | ForEach-Object { $_.Key }))
     Assert ($again[3].Key -eq 'app:c:\w\notepad.exe') 'apps keep their place when the window order changes'
+}
+Test 'dock taskbar: tray icons skip hidden ones and fall back to the app name' {
+    $icons = @(
+        [pscustomobject]@{ Key = '1:1'; Tip = 'Discord'; Path = 'C:\d\Discord.exe'; Hidden = $false }
+        [pscustomobject]@{ Key = '2:1'; Tip = 'Hidden one'; Path = 'C:\h\h.exe'; Hidden = $true }
+        [pscustomobject]@{ Key = '3:7'; Tip = '  '; Path = 'C:\s\steam.exe'; Hidden = $false }
+    )
+    $shown = @(Get-DockTrayIcons $icons)
+    Assert (($shown | ForEach-Object { $_.Key }) -join ',' -eq '1:1,3:7') 'hidden icons are left out'
+    Assert ($shown[1].Tip -eq 'steam') 'no tooltip: the app name'
+    Assert (@(Get-DockTrayIcons @()).Count -eq 0) 'none'
 }
 Test 'dock taskbar: a click cycles windows and minimizes the active one' {
     $a = @{ Handle = [IntPtr]1; Minimized = $false }; $b = @{ Handle = [IntPtr]2; Minimized = $false }
